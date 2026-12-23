@@ -1,0 +1,49 @@
+{% extends "base.html" %}
+{% import "_when.html" as w %}
+{% block title %}{{ ctx.t("admin-users") }}{% endblock %}
+{% block content %}
+{% include "_admin_tabs.html" %}
+{% if let Some(error) = error %}<p class="error" role="alert">{{ ctx.t(error) }}</p>{% endif %}
+
+<section class="panel">
+  <h2 class="visually-hidden">{{ ctx.t("admin-users") }}</h2>
+  <ul class="rows links">
+    {% for u in users %}
+    <li{% if u.disabled_at.is_some() %} class="off"{% endif %}>
+      <span class="mark" aria-hidden="true">{{ crate::web::initial(u.display_name) }}</span>
+      <div>
+        <strong><a href="/admin/users/{{ u.id }}">{{ u.display_name }}</a></strong>{% if u.is_admin() %}<em>{{ ctx.t("role-admin") }}</em>{% endif %}{% if u.disabled_at.is_some() %}<em class="muted">{{ ctx.t("user-disabled") }}</em>{% endif %}
+        <small>{{ u.email }} · {{ ctx.t(u.login_key()) }}
+          · {% if let Some(at) = u.last_active_at %}{{ ctx.t("session-last-seen") }} {% call w::when(ctx, at) %}{% endcall %}{% else %}{{ ctx.t("user-never-active") }}{% endif %}
+          {%- if u.lists > 0 %} · {{ ctx.lang.t_n("user-lists", *u.lists) }}{% endif %}
+          {%- if u.items > 0 %} · {{ ctx.lang.t_n("user-items", *u.items) }}{% endif %}</small>
+      </div>
+    </li>
+    {% endfor %}
+  </ul>
+  <details class="fold new"{% if error.is_some() %} open{% endif %}>
+    <summary>{{ ctx.t("user-create-title") }}</summary>
+    <form method="post" action="/admin/users">
+      <input type="hidden" name="csrf" value="{{ ctx.csrf }}">
+      <div class="field-grid">
+        <label>{{ ctx.t("field-email") }}
+          <input name="email" type="email" value="{{ email }}" required maxlength="254" autocomplete="off" autocapitalize="none" spellcheck="false">
+        </label>
+        <label>{{ ctx.t("field-role") }}
+          <select name="role">
+            <option value="user">{{ ctx.t("role-user") }}</option>
+            <option value="admin">{{ ctx.t("role-admin") }}</option>
+          </select>
+        </label>
+      </div>
+      {% if local %}
+      <label>{{ ctx.t("user-password-optional") }}
+        <input name="password" type="password" minlength="8" autocomplete="new-password" aria-describedby="password-hint">
+      </label>
+      {% endif %}
+      <p class="hint" id="password-hint">{{ ctx.t("user-create-hint") }}</p>
+      <div class="form-actions"><button class="primary" type="submit">{{ ctx.t("user-create") }}</button></div>
+    </form>
+  </details>
+</section>
+{% endblock %}

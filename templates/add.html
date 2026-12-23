@@ -1,0 +1,17 @@
+{% extends "base.html" %}
+{% block title %}{{ ctx.t("add-title") }}{% endblock %}
+{% block content %}
+<h1 class="page-title">{{ ctx.t("add-title") }}</h1>
+{% if writable.is_empty() %}
+<p class="empty">{{ ctx.t("add-forbidden") }}</p>
+{% else %}
+<form class="panel item-form" method="post" action="/items">
+  <input type="hidden" name="csrf" value="{{ ctx.csrf }}">
+  <input type="hidden" name="quick" value="true">
+  {% if let Some(error) = error %}<p class="error" role="alert">{{ ctx.t(error) }}</p>{% endif %}
+  {% let adding = true %}
+  {% include "_item_fields.html" %}
+  <div class="form-actions"><button class="primary" type="submit" data-busy="{{ ctx.t("add-busy") }}">{{ ctx.t("add-submit") }}</button></div>
+</form>
+{% endif %}
+{% endblock %}

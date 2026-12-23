@@ -1,0 +1,62 @@
+{#- Shared by the add forms (`adding`: the URL first, what the page tells folded) and the edit form. -#}
+{% if adding %}
+<label>{{ ctx.t("field-url") }}
+  <input name="url" type="url" value="{{ form.url }}" required placeholder="https://" autocomplete="url" aria-describedby="url-hint">
+</label>
+<p class="hint" id="url-hint">{{ ctx.t("add-url-hint") }}</p>
+{% else %}
+<label>{{ ctx.t("field-title") }}
+  <textarea class="line" name="title" rows="2" required maxlength="500">{{ form.title }}</textarea>
+</label>
+{% endif %}
+{% if writable.len() > 1 %}
+<label>{{ ctx.t("field-list") }}
+  <select name="list_id">
+    {% for l in writable %}<option value="{{ l.id }}"{% if l.id == form.list_id %} selected{% endif %}{% for i in Importance::ALL %} data-{{ i.code() }}="{{ ctx.ttl(writable, l.id, i) }}"{% endfor %}>{{ l.name }}</option>{% endfor %}
+  </select>
+</label>
+{% else if adding %}
+{% for l in writable %}<input type="hidden" name="list_id" value="{{ l.id }}">{% endfor %}
+{% endif %}
+<fieldset class="chips">
+  <legend>{{ ctx.t("field-importance") }} <span>{{ ctx.t("importance-hint") }}</span></legend>
+  {% for i in Importance::ALL %}
+  <label class="chip imp-{{ i.code() }}"><input type="radio" name="importance" value="{{ i.code() }}"{% if i == form.importance %} checked{% endif %}><span>{{ ctx.t(i.key()) }} <small data-ttl="{{ i.code() }}">{{ ctx.ttl(writable, form.list_id, i) }}</small></span></label>
+  {% endfor %}
+</fieldset>
+{% if !adding %}<p class="hint">{{ ctx.t("importance-edit-hint") }}</p>{% endif %}
+<label>{{ ctx.t("field-why") }}
+  <textarea name="why" rows="2" maxlength="500" placeholder="{{ ctx.t("why-placeholder") }}">{{ form.why }}</textarea>
+</label>
+{% if adding %}<details class="more"{% if error.is_some() %} open{% endif %}>
+<summary>{{ ctx.t("add-more") }}</summary>{% endif %}
+<div class="field-grid">
+  {% if adding %}
+  <label class="wide">{{ ctx.t("field-title") }}
+    <input name="title" value="{{ form.title }}" maxlength="500" placeholder="{{ ctx.t("add-from-page") }}">
+  </label>
+  {% endif %}
+  <label class="wide">{{ ctx.t("field-summary") }}
+    <textarea name="summary" rows="3" maxlength="5000"{% if adding %} placeholder="{{ ctx.t("add-from-page") }}"{% endif %}>{{ form.summary }}</textarea>
+  </label>
+  <div class="wide">
+    <label>{{ ctx.t("field-tags") }}
+      <textarea class="line" name="tags" rows="2" autocapitalize="none" autocomplete="off" hx-get="/tags/complete" hx-trigger="input changed delay:150ms" hx-target="#tag-choices" hx-sync="this:replace">{{ form.tags }}</textarea>
+    </label>
+    <div class="tag-choices" id="tag-choices" role="group" aria-label="{{ ctx.t("tags-title") }}" aria-live="polite"></div>
+  </div>
+  <label>{{ ctx.t("field-type") }}
+    <select name="type">
+      {% for k in ItemType::ALL %}
+      <option value="{{ k.code() }}"{% if k == form.kind %} selected{% endif %}>{{ ctx.t(k.key()) }}</option>
+      {% endfor %}
+    </select>
+  </label>
+  <label>{{ ctx.t("field-read-minutes") }}
+    <input name="read_minutes" type="number" min="0" max="10000" inputmode="numeric" value="{{ form.read_minutes }}"{% if adding %} placeholder="{{ ctx.t("add-from-page") }}"{% endif %}>
+  </label>
+  <label class="wide">{{ ctx.t("field-source") }}
+    <input name="source" value="{{ form.source }}" maxlength="200"{% if adding %} placeholder="{{ ctx.t("add-from-page") }}"{% endif %}>
+  </label>
+</div>
+{% if adding %}</details>{% endif %}

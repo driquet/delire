@@ -1,0 +1,31 @@
+{%- import "_icons.html" as icons -%}
+{%- if let Some(nav) = ctx.nav %}
+<nav class="nav">
+  <ul>
+    <li><a href="/"{% if nav.here == "unread" %} aria-current="page"{% endif %}>{{ ctx.t("nav-unread") }}</a></li>
+    <li><a href="/?q=is:fav"{% if nav.here == "favourites" %} aria-current="page"{% endif %}>{{ ctx.t("nav-favourites") }}</a></li>
+    <li><a href="/?q=is:archived"{% if nav.here == "archive" %} aria-current="page"{% endif %}>{{ ctx.t("nav-archive") }}</a></li>
+    <li><a href="/?q="{% if nav.here == "browse" %} aria-current="page"{% endif %}>{{ ctx.t("nav-browse") }}</a></li>
+  </ul>
+  {% for (owned, key, lists) in nav.groups() %}
+  {% if owned || !lists.is_empty() %}
+  <h2>
+    <span>{{ ctx.t(key) }}</span>
+    {% if owned %}
+    <a class="manage" href="/lists"{% if nav.here == "lists" %} aria-current="page"{% endif %} aria-label="{{ ctx.t("nav-lists-manage") }}" title="{{ ctx.t("nav-lists-manage") }}">
+      {% call icons::gear(18) %}{% endcall %}
+    </a>
+    {% endif %}
+  </h2>
+  <ul>
+    {% for (list, unread) in lists %}
+    <li><a href="/?list={{ list.id }}"{% if nav.is_list(list.id) %} aria-current="page"{% endif %}>{% if let Some(icon) = list.icon %}{% call icons::list_icon(icon) %}{% endcall %}{% endif %}<span>{{ list.name }}</span>{% if *unread > 0 %} <span class="count">{{ unread }}</span>{% endif %}</a></li>
+    {% endfor %}
+  </ul>
+  {% endif %}
+  {% endfor %}
+  <ul>
+    <li><a href="/tags"{% if nav.here == "tags" %} aria-current="page"{% endif %}>{{ ctx.t("nav-tags") }}</a></li>
+  </ul>
+</nav>
+{%- endif %}

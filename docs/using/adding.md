@@ -1,0 +1,32 @@
+# Adding links
+
+## From délire
+
+Click **Add**, paste the address, choose the list and the importance, and say why it is worth reading if you like. délire reads the title, source, summary, reading time and image from the page. To set them yourself, open **More details**.
+
+You need to be an editor or owner of the list.
+
+## From your phone
+
+On Android:
+
+1. Open your instance in Chrome. It has to be on https.
+2. Choose **Add to home screen**, then **Install**.
+
+délire then shows in the share sheet of other apps. Sharing a page opens the add form with the link filled in; nothing is added until you press **Add**.
+
+## From your computer
+
+Under Settings, Connections, drag the bookmarklet to your bookmarks bar. On any page, click it to open the add form with that page's address.
+
+## From feeds, scripts and agents
+
+- [Sources](feeds.md#read-feeds-into-a-list) add the new entries of a feed.
+- The [REST API](../integrations/api.md) adds items from a script.
+- An [agent](../integrations/agents.md) can look for things worth reading and add them.
+
+## The same link twice
+
+A list has each page once. Adding a link it already has shows the existing item, unchanged, even if you archived it. délire sees through the usual differences between addresses, such as tracking parameters, or the many forms of a YouTube or arXiv link.
+
+The same page can be in several lists.

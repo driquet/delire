@@ -1,0 +1,12 @@
+{% extends "base.html" %}
+{% block title %}{{ ctx.t("setup-title") }}{% endblock %}
+{% block content %}
+{% let focus = crate::account::focus(email, error, oidc) %}
+<p class="tagline">{{ ctx.t("tagline") }}</p>
+<div class="panel auth">
+  <h1>{{ ctx.t("setup-title") }}</h1>
+  <p class="intro">{% if oidc %}{{ ctx.t("setup-intro-oidc") }}{% else %}{{ ctx.t("setup-intro") }}{% endif %}</p>
+  {% include "_sso.html" %}
+  {% if local %}<form method="post" action="/setup">{% include "_new_account.html" %}</form>{% endif %}
+</div>
+{% endblock %}

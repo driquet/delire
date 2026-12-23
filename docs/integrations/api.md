@@ -1,0 +1,72 @@
+# API and tokens
+
+Everything délire does with lists and items is available over a REST API, in JSON, under `/api/v1`.
+
+## Get a token
+
+Create one under Settings, Connections, or [on the server](cli.md#delire-token). It starts with `tsk_` and is shown once.
+
+A token acts as you, with your permissions on each list, except that it cannot create tokens, change your account or administer the instance.
+
+## A first request
+
+```sh
+export DELIRE_URL=https://read.example.com
+export DELIRE_TOKEN=tsk_…
+
+curl -H "Authorization: Bearer $DELIRE_TOKEN" "$DELIRE_URL/api/v1/lists"
+```
+
+## Add an item
+
+Only `url` is required: what you leave out is read from the page.
+
+```sh
+curl -H "Authorization: Bearer $DELIRE_TOKEN" -H "Content-Type: application/json" \
+  -d '{"url": "https://example.org/post", "importance": "high", "why": "Follows up on last week", "tags": ["nlp"]}' \
+  "$DELIRE_URL/api/v1/lists/$LIST_ID/items"
+```
+
+The answer is the item, with status 201, or 200 if the list already had it: it is then returned unchanged.
+
+## Search items
+
+`q` takes the same [filters](../using/search.md#filters) as the search box:
+
+```sh
+curl -G -H "Authorization: Bearer $DELIRE_TOKEN" \
+  --data-urlencode "q=is:unread tag:nlp" "$DELIRE_URL/api/v1/lists/$LIST_ID/items"
+```
+
+| Parameter | Does |
+|---|---|
+| `q` | Searches; empty for every item, archived ones included |
+| `sort` | `score` (the default), `importance`, `date` or `archived` |
+| `include=states` | Adds every member's status, favourite and note |
+| `updated_since` | Only what changed since then |
+
+To follow a list, keep the `X-As-Of` header of each answer and pass it as `updated_since` the next time. An item may come back twice; none is missed.
+
+## Archive an item
+
+```sh
+curl -X PUT -H "Authorization: Bearer $DELIRE_TOKEN" -H "Content-Type: application/json" \
+  -d '{"status": "archived", "reason": "read"}' "$DELIRE_URL/api/v1/items/$ITEM_ID/status"
+```
+
+The other reason is `not_interesting`. `{"status": "unread"}` unarchives, or snoozes an unread item.
+
+## Every endpoint
+
+Your instance describes its whole API, with every field, in an OpenAPI document at `/api/v1/openapi.json`. Open it with any OpenAPI viewer.
+
+## Errors and limits
+
+| Status | Means |
+|---|---|
+| 401 | No token, or one that is wrong, expired or revoked |
+| 403 | Your permission on the list does not allow it, or a token cannot do this |
+| 404 | It does not exist, or you cannot see it |
+| 409 | It conflicts with what is there, such as moving an item to a list that has the link |
+| 422 | A value is not valid, such as an unknown filter |
+| 429 | Over 60 writes in a minute with one token |

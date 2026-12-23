@@ -1,0 +1,12 @@
+{% extends "base.html" %}
+{% block title %}{{ ctx.t("signup-title") }}{% endblock %}
+{% block content %}
+{% let oidc = false %}
+{% let focus = crate::account::focus(email, error, oidc) %}
+<p class="tagline">{{ ctx.t("tagline") }}</p>
+<div class="panel auth">
+  <h1>{{ ctx.t("signup-title") }}</h1>
+  <form method="post" action="/signup">{% include "_new_account.html" %}</form>
+</div>
+<p class="auth-other">{{ ctx.t("login-ask") }} <a href="/login">{{ ctx.t("login-submit") }}</a></p>
+{% endblock %}

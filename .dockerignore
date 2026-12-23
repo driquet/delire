@@ -1,0 +1,10 @@
+# Only what the build needs: never data/, .git or notes.
+*
+!Cargo.toml
+!Cargo.lock
+!assets
+!locales
+!migrations
+!src
+!templates
+**/.DS_Store

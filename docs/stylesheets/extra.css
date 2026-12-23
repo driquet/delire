@@ -1,0 +1,6 @@
+/* délire's violet for links, as the header is plain for the logo to show. */
+[data-md-color-primary="white"] { --md-typeset-a-color: #5a4ec2; }
+[data-md-color-scheme="slate"][data-md-color-primary="black"] { --md-typeset-a-color: #aaa1f4; }
+
+/* Setting and variable names stay whole; a table too wide scrolls. */
+.md-typeset td code { white-space: nowrap; }

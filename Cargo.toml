@@ -1,0 +1,49 @@
+[package]
+name = "delire"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.100"
+description = "A self-hosted reading queue that cleans itself"
+license = "AGPL-3.0-or-later"
+homepage = "https://driquet.github.io/delire/"
+repository = "https://github.com/driquet/delire"
+publish = false
+
+[dependencies]
+anyhow = "1.0.105"
+argon2 = "0.6.0"
+askama = "0.16.1"
+axum = "0.8.9"
+clap = { version = "4.6.10", features = ["derive", "env"] }
+feed-rs = "3.1.0"
+figment = { version = "0.10.19", features = ["toml", "env"] }
+fluent-templates = "0.15.1"
+getrandom = "0.4.4"
+image = { version = "0.25.10", default-features = false, features = ["jpeg", "png", "gif", "webp"] }
+jiff = "1.1.1"
+openidconnect = { version = "4.1.0", default-features = false }
+reqwest = { version = "0.13.5", default-features = false, features = ["rustls"] }
+rmcp = { version = "3.16.0", default-features = false, features = ["base64", "macros", "server", "transport-io", "transport-streamable-http-server"] }
+rust-embed = { version = "8.14.0", features = ["mime-guess"] }
+scraper = "0.29.0"
+serde = { version = "1.0.230", features = ["derive"] }
+serde_json = "1.0.157"
+sha2 = "0.11.3"
+sqlx = { version = "0.9.1", default-features = false, features = ["runtime-tokio", "sqlite", "migrate", "macros", "json"] }
+tokio = { version = "1.54.2", features = ["macros", "net", "rt-multi-thread", "signal", "time"] }
+tower = { version = "0.5.3", features = ["util"] }
+tower-http = { version = "0.7.1", features = ["compression-gzip", "set-header"] }
+tracing = "0.1.45"
+tracing-subscriber = { version = "0.3.24", features = ["env-filter", "json"] }
+ulid = "3.0.0"
+url = "2.5.9"
+utoipa = "6.0.0"
+utoipa-axum = "0.3.0"
+
+[dev-dependencies]
+http-body-util = "0.1.5"
+serde_urlencoded = "0.7.1"
+
+# Password hashing is slow unoptimised; keep tests fast.
+[profile.dev.package.argon2]
+opt-level = 3

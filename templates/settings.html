@@ -1,0 +1,184 @@
+{% extends "base.html" %}
+{% import "_when.html" as w %}
+{% block title %}{{ ctx.t("settings-title") }}{% endblock %}
+{% block content %}
+<h1 class="page-title">{{ ctx.t("settings-title") }}</h1>
+<nav class="tabs" aria-label="{{ ctx.t("settings-title") }}">
+  <a href="/settings"{% if tab == "preferences" %} aria-current="page"{% endif %}>{{ ctx.t("settings-preferences") }}</a>
+  <a href="/settings/security"{% if tab == "security" %} aria-current="page"{% endif %}>{{ ctx.t("settings-security") }}</a>
+  <a href="/settings/tokens"{% if tab == "connections" %} aria-current="page"{% endif %}>{{ ctx.t("settings-connections") }}</a>
+</nav>
+{% if ctx.saved %}<p class="notice" role="status">{{ ctx.t("settings-saved") }}</p>{% endif %}
+{#- A refused password shows in its form. -#}
+{% if let Some(error) = error %}{% if tab != "security" || !has_password %}<p class="error" role="alert">{{ ctx.t(error) }}</p>{% endif %}{% endif %}
+
+{% if tab == "preferences" %}
+<section class="panel">
+  <h2 class="visually-hidden">{{ ctx.t("settings-preferences") }}</h2>
+  <form method="post" action="/settings">
+    <input type="hidden" name="csrf" value="{{ ctx.csrf }}">
+    <label>{{ ctx.t("field-display-name") }}
+      <input name="display_name" value="{{ user.display_name }}" required maxlength="100">
+    </label>
+    <fieldset class="segments">
+      <legend>{{ ctx.t("field-layout") }}</legend>
+      <div>
+      {% for (code, key) in [("cards", "layout-cards"), ("dense", "layout-dense"), ("grid", "layout-grid")] %}
+      <label class="chip"><input type="radio" name="layout" value="{{ code }}"{% if user.layout.code() == *code %} checked{% endif %}><span>{{ ctx.t(key) }}</span></label>
+      {% endfor %}
+      </div>
+    </fieldset>
+    <fieldset class="segments">
+      <legend>{{ ctx.t("field-theme") }}</legend>
+      <div>
+      {% for (code, key) in [("system", "theme-system"), ("light", "theme-light"), ("dark", "theme-dark")] %}
+      <label class="chip"><input type="radio" name="theme" value="{{ code }}"{% if user.theme.code() == *code %} checked{% endif %}><span>{{ ctx.t(key) }}</span></label>
+      {% endfor %}
+      </div>
+    </fieldset>
+    <fieldset class="palettes">
+      <legend>{{ ctx.t("field-palette") }}</legend>
+      {% for p in crate::palette::Palette::ALL %}
+      <label class="chip" data-palette="{{ p.code() }}"><input type="radio" name="palette" value="{{ p.code() }}"{% if user.palette == p %} checked{% endif %}><span>{{ p.name() }}</span></label>
+      {% endfor %}
+    </fieldset>
+    <div class="field-grid">
+      <label>{{ ctx.t("field-language") }}
+        <select name="language">
+          <option value="en"{% if user.language.code() == "en" %} selected{% endif %}>English</option>
+          <option value="fr"{% if user.language.code() == "fr" %} selected{% endif %}>Français</option>
+        </select>
+      </label>
+      <label>{{ ctx.t("field-timezone") }}
+        <select name="timezone">
+          {% for (name, offset) in timezones %}<option value="{{ name }}"{% if *name == user.timezone %} selected{% endif %}>{{ name }}{% if !offset.is_empty() %} (UTC{{ offset }}){% endif %}</option>
+          {% endfor %}
+        </select>
+      </label>
+    </div>
+    <div class="form-actions"><button class="primary" type="submit">{{ ctx.t("settings-save") }}</button></div>
+  </form>
+</section>
+
+<section class="panel">
+  <h2>{{ ctx.t("settings-export") }}</h2>
+  <p class="hint" id="export-hint">{{ ctx.t("export-hint") }}</p>
+  <div class="form-actions"><a class="button" href="/api/v1/export" download aria-describedby="export-hint">{{ ctx.t("export-download") }}</a></div>
+</section>
+{% endif %}
+
+{% if tab == "security" %}
+<section class="panel">
+  <h2>{{ ctx.t("settings-sessions") }}</h2>
+  <ul class="rows">
+    {% for s in sessions %}
+    {% let current = user.on_session(s.id.as_str()) %}
+    <li>
+      <span class="mark">{% call w::device(crate::web::is_mobile(s.user_agent)) %}{% endcall %}</span>
+      <div>
+        <strong{% if let Some(ua) = s.user_agent %} title="{{ ua }}"{% endif %}>{{ ctx.device(s.user_agent) }}</strong>{% if current %}<em>{{ ctx.t("session-current") }}</em>{% endif %}
+        <small>{{ ctx.t("session-started") }} {% call w::when(ctx, s.created_at) %}{% endcall %} · {{ ctx.t("session-last-seen") }} {% call w::when(ctx, s.last_seen_at) %}{% endcall %}</small>
+      </div>
+      <form method="post" action="{% if current %}/logout{% else %}/settings/sessions/{{ s.id }}/revoke{% endif %}">
+        <input type="hidden" name="csrf" value="{{ ctx.csrf }}">
+        <button class="quiet" type="submit">{% if current %}{{ ctx.t("nav-logout") }}{% else %}{{ ctx.t("session-revoke") }}{% endif %}</button>
+      </form>
+    </li>
+    {% endfor %}
+  </ul>
+</section>
+
+{% if has_password %}
+<section class="panel">
+  <details class="fold"{% if error.is_some() %} open{% endif %}>
+    <summary>{{ ctx.t("settings-change-password") }}</summary>
+    <form method="post" action="/settings/password">
+      {% if let Some(error) = error %}<p class="error" role="alert">{{ ctx.t(error) }}</p>{% endif %}
+      <input type="hidden" name="csrf" value="{{ ctx.csrf }}">
+      <input name="email" value="{{ user.email }}" autocomplete="username" hidden>
+      <div class="field-grid">
+        <label class="wide">{{ ctx.t("field-current-password") }}
+          <input name="current_password" type="password" required autocomplete="current-password"{% if error.is_some() %} autofocus{% endif %}>
+        </label>
+        <label>{{ ctx.t("field-new-password") }}
+          <input name="password" type="password" required minlength="8" autocomplete="new-password" aria-describedby="password-hint">
+        </label>
+        <label>{{ ctx.t("field-password-repeat") }}
+          <input name="repeat" type="password" required autocomplete="new-password">
+        </label>
+      </div>
+      <p class="hint" id="password-hint">{{ ctx.t("password-hint") }}</p>
+      <div class="form-actions"><button class="primary" type="submit">{{ ctx.t("settings-change-password") }}</button></div>
+    </form>
+  </details>
+</section>
+{% endif %}
+{% endif %}
+
+{% if tab == "connections" %}
+<section class="panel">
+  <h2>{{ ctx.t("settings-tokens") }}</h2>
+  {% if let Some(secret) = new_token %}
+  <p class="notice" role="status">{{ ctx.t("token-created") }}<code class="secret">{{ secret }}</code></p>
+  <div class="connect">
+    <h3>{{ ctx.t("token-connect") }}</h3>
+    {% if let Some(config) = mcp_config %}
+    <p class="hint">{{ ctx.t("token-connect-hint") }}</p>
+    <pre class="secret"><code>{{ config }}</code></pre>
+    {% endif %}
+    <p><a href="{{ agents_docs_url }}">{{ ctx.t("token-connect-docs") }}</a> · <a href="{{ agents_docs_url }}#agent-skill">{{ ctx.t("token-connect-skill") }}</a></p>
+  </div>
+  {% endif %}
+  <ul class="rows">
+    {% for t in tokens %}
+    <li>
+      <span class="mark">{% call w::key() %}{% endcall %}</span>
+      <div>
+        <strong>{{ t.name }}</strong> <code>{{ t.prefix }}…</code>
+        <small>{{ ctx.t("token-created-at") }} {% call w::when(ctx, t.created_at) %}{% endcall %}
+          · {% if let Some(used) = t.last_used_at %}{{ ctx.t("token-last-used") }} {% call w::when(ctx, used) %}{% endcall %}{% else %}{{ ctx.t("token-never-used") }}{% endif %}
+          · {% if let Some(exp) = t.expires_at %}{{ ctx.t("token-expires") }} {% call w::when(ctx, exp) %}{% endcall %}{% else %}{{ ctx.t("token-never-expires") }}{% endif %}</small>
+      </div>
+      <button class="quiet" type="button" popovertarget="revoke-{{ t.id }}">{{ ctx.t("session-revoke") }}</button>
+      <div class="panel ask" id="revoke-{{ t.id }}" popover role="dialog" aria-labelledby="revoke-{{ t.id }}-title">
+        <h2 id="revoke-{{ t.id }}-title">{{ ctx.lang.t_args("token-revoke-title", [("name", t.name.as_str())]) }}</h2>
+        <p>{{ ctx.t("token-revoke-warning") }}</p>
+        <form class="form-actions" method="post" action="/settings/tokens/{{ t.id }}/revoke">
+          <input type="hidden" name="csrf" value="{{ ctx.csrf }}">
+          <button type="button" popovertarget="revoke-{{ t.id }}" popovertargetaction="hide">{{ ctx.t("cancel") }}</button>
+          <button class="primary destroy" type="submit">{{ ctx.t("session-revoke") }}</button>
+        </form>
+      </div>
+    </li>
+    {% else %}
+    <li class="none">{{ ctx.t("token-none") }}</li>
+    {% endfor %}
+  </ul>
+  <details class="fold new"{% if error.is_some() %} open{% endif %}>
+    <summary>{{ ctx.t("token-new") }}</summary>
+    <form method="post" action="/settings/tokens">
+      <input type="hidden" name="csrf" value="{{ ctx.csrf }}">
+      <div class="field-grid">
+        <label>{{ ctx.t("token-name") }}
+          <input name="name" required maxlength="100" autocomplete="off">
+        </label>
+        <label>{{ ctx.t("token-expires-in-days") }}
+          <input name="expires_in_days" type="number" min="1" max="3650" inputmode="numeric">
+        </label>
+      </div>
+      <div class="form-actions"><button class="primary" type="submit">{{ ctx.t("token-create") }}</button></div>
+    </form>
+  </details>
+</section>
+
+{% if let Some(link) = bookmarklet %}
+<section class="panel">
+  <h2>{{ ctx.t("settings-bookmarklet") }}</h2>
+  <div class="setting">
+    <p class="hint">{{ ctx.t("bookmarklet-hint") }}</p>
+    <a class="button bookmarklet" href="{{ link }}">{{ ctx.lang.t_args("bookmarklet-name", [("name", ctx.instance.name.as_str())]) }}</a>
+  </div>
+</section>
+{% endif %}
+{% endif %}
+{% endblock %}

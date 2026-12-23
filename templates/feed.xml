@@ -1,0 +1,28 @@
+<?xml version="1.0" encoding="utf-8"?>
+{#- No rel="self": it would copy the secret into every place the feed ends up in. #}
+<feed xmlns="http://www.w3.org/2005/Atom">
+  <id>urn:ulid:{{ list.id }}</id>
+  <title>{{ list.name }}</title>
+  <updated>{{ updated }}</updated>
+  <author><name>{{ instance }}</name></author>
+  <link rel="alternate" type="text/html" href="{{ origin }}/?list={{ list.id }}"/>
+  {%- for e in entries %}
+  <entry>
+    <id>urn:ulid:{{ e.id }}</id>
+    <title>{{ e.title }}</title>
+    <link rel="alternate" href="{{ e.link() }}"/>
+    <published>{{ e.created_at }}</published>
+    <updated>{{ e.updated_at }}</updated>
+    {%- if let Some(source) = e.source %}
+    <author><name>{{ source }}</name></author>
+    {%- endif %}
+    {%- for tag in e.tags %}
+    <category term="{{ tag }}"/>
+    {%- endfor %}
+    {%- let text = e.text() %}
+    {%- if !text.is_empty() %}
+    <summary>{{ text }}</summary>
+    {%- endif %}
+  </entry>
+  {%- endfor %}
+</feed>

@@ -1,0 +1,26 @@
+{% extends "base.html" %}
+{% block title %}{{ ctx.t("login-title") }}{% endblock %}
+{% block content %}
+{% let focus = crate::account::focus(email, error, oidc) %}
+<p class="tagline">{{ ctx.t("tagline") }}</p>
+<div class="panel auth">
+  <h1>{{ ctx.t("login-title") }}</h1>
+  {#- What went wrong shows by what to correct: the password form, or SSO. -#}
+  {% if let Some(error) = error %}{% if focus.is_empty() %}<p class="error" role="alert">{{ ctx.t(error) }}</p>{% endif %}{% endif %}
+  {% include "_sso.html" %}
+  {% if local %}
+  <form method="post" action="/login">
+    {% if let Some(error) = error %}{% if !focus.is_empty() %}<p class="error" id="auth-error" role="alert">{{ ctx.t(error) }}</p>{% endif %}{% endif %}
+    <input type="hidden" name="csrf" value="{{ ctx.csrf }}">
+    <label>{{ ctx.t("field-email") }}
+      <input name="email" type="email" value="{{ email }}" required autocomplete="username" autocapitalize="none" spellcheck="false"{% if focus == "email" %} autofocus{% endif %}>
+    </label>
+    <label>{{ ctx.t("field-password") }}
+      <input name="password" type="password" required autocomplete="current-password"{% if focus == "password" %} aria-describedby="auth-error" autofocus{% endif %}>
+    </label>
+    <button{% if !oidc %} class="primary"{% endif %} type="submit">{{ ctx.t("login-submit") }}</button>
+  </form>
+  {% endif %}
+</div>
+{% if local && ctx.instance.signup %}<p class="auth-other">{{ ctx.t("signup-ask") }} <a href="/signup">{{ ctx.t("signup-title") }}</a></p>{% endif %}
+{% endblock %}

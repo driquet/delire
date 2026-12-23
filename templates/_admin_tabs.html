@@ -1,0 +1,6 @@
+<h1 class="page-title">{{ ctx.t("admin-title") }}</h1>
+<nav class="tabs" aria-label="{{ ctx.t("admin-title") }}">
+  <a href="/admin"{% if tab == "settings" %} aria-current="page"{% endif %}>{{ ctx.t("admin-settings") }}</a>
+  <a href="/admin/users"{% if tab == "users" %} aria-current="page"{% endif %}>{{ ctx.t("admin-users") }}</a>
+</nav>
+{% if ctx.saved %}<p class="notice" role="status">{{ ctx.t("settings-saved") }}</p>{% endif %}

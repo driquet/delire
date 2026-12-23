@@ -1,0 +1,63 @@
+# Publishes a version when its tag is pushed. RELEASING.md explains how to make one.
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+env:
+  TAG: ${{ github.ref_name }}
+
+jobs:
+  version:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      # Fails if the tag is not the version in Cargo.toml, or if the changelog has nothing on it.
+      - run: make release-notes
+
+  checks:
+    uses: ./.github/workflows/ci.yml
+
+  publish:
+    needs: [version, checks]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      packages: write
+    env:
+      IMAGE: ghcr.io/driquet/delire
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: docker/setup-buildx-action@v4
+      - name: Build the binaries
+        run: |
+          docker buildx build --platform linux/amd64,linux/arm64 --target binary \
+            --output type=local,dest=dist,platform-split=false .
+          cd dist && sha256sum -c ./*.sha256
+      # The compiled code comes from the step above, through the builder's cache.
+      - name: Push the image
+        run: |
+          version=${TAG#v}
+          tags=(--tag "$IMAGE:$version")
+          case $version in
+            *-*) ;; # 1.0.0-rc.1: only its own tag
+            0.*) tags+=(--tag "$IMAGE:${version%.*}") ;;
+            *) tags+=(--tag "$IMAGE:${version%.*}" --tag "$IMAGE:latest") ;;
+          esac
+          echo "$GH_TOKEN" | docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
+          docker buildx build --platform linux/amd64,linux/arm64 --provenance=false "${tags[@]}" --push .
+      # Last, so that a release only shows once everything it names exists.
+      - name: Create the release
+        run: |
+          make --silent release-notes > "$RUNNER_TEMP/notes.md"
+          case $TAG in
+            v0.*|*-*) kind=--prerelease ;;
+            *) kind=--latest ;;
+          esac
+          gh release create "$TAG" --verify-tag --title "délire ${TAG#v}" \
+            --notes-file "$RUNNER_TEMP/notes.md" "$kind" dist/delire-linux-*

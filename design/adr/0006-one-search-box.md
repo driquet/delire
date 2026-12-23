@@ -1,0 +1,3 @@
+# One search box with filters
+
+Browse finds items through one search box that takes filters as words (`tag:nlp is:fav -source:medium by:alice`) instead of a form of dropdowns. Unread, Favourites and Archive are that same search with a filter set. The REST API's `q` and the MCP `list_items` tool take the same syntax, so people and agents ask for items the same way, and a search lives in the URL. We chose it over a filter form because it grows by adding a word rather than a field, and over a full query language because AND, `-` and quotes cover what people ask; OR and parentheses can come later if needed. The cost is a small parser and a help popover, and filters people must learn.

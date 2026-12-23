@@ -1,0 +1,18 @@
+{% extends "base.html" %}
+{% block title %}{{ ctx.t("item-edit-title") }}{% endblock %}
+{% block content %}
+<h1 class="page-title">{{ ctx.t("item-edit-title") }}</h1>
+<p class="item-url"><a href="{{ form.url }}" target="_blank" rel="noopener noreferrer">{{ form.url }}</a></p>
+{% if let Some(error) = error %}<p class="error" role="alert">{{ ctx.t(error) }}</p>{% endif %}
+<form class="panel item-form" method="post" action="/items/{{ id }}/edit">
+  <input type="hidden" name="csrf" value="{{ ctx.csrf }}">
+  {% let adding = false %}
+  {% include "_item_fields.html" %}
+  <div class="form-actions">
+    <button class="danger" type="button" popovertarget="delete-item">{{ ctx.t("item-delete") }}</button>
+    <a class="button" href="/items/{{ id }}">{{ ctx.t("cancel") }}</a>
+    <button class="primary" type="submit">{{ ctx.t("item-save") }}</button>
+  </div>
+</form>
+{% include "_delete_item.html" %}
+{% endblock %}

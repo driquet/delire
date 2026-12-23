@@ -1,0 +1,26 @@
+délire
+Copyright (C) 2026 Damien Riquet
+
+This program is free software: you can redistribute it and/or modify it under
+the terms of the GNU Affero General Public License as published by the Free
+Software Foundation, either version 3 of the License, or (at your option) any
+later version. See the LICENSE file.
+
+Additional terms under section 7(b) of the GNU Affero General Public License:
+
+  Any interactive user interface of this program or of a work based on it must
+  keep, in its "About" page or an equivalent place where the Appropriate Legal
+  Notices are displayed, the author attribution "délire by Damien Riquet"
+  (or its translation) with a working link to https://github.com/driquet.
+
+Third-party components bundled in the binary:
+
+  htmx (assets/htmx.min.js), Copyright (c) 2020 Big Sky Software, BSD-2-Clause.
+
+  Baloo 2 (assets/baloo2-extrabold.woff2, its ExtraBold weight cut down to Latin
+  characters), Copyright 2019 The Baloo 2 Project Authors, SIL Open Font License 1.1
+  (assets/baloo2-OFL.txt).
+
+  Lucide (assets/list-icons.svg, 50 of its icons), Copyright (c) 2026 Lucide Icons and
+  Contributors, ISC; some icons derive from Feather, Copyright (c) 2013-present Cole Bemis,
+  MIT. Both licences are in assets/lucide-LICENSE.txt.

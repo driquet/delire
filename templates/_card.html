@@ -1,0 +1,23 @@
+{% let id = card.item.id.as_str() %}
+<li class="card{% if card.new %} new{% endif %} imp-{{ card.item.importance.code() }}">
+  {% include "_meta.html" %}
+  <h2><a class="title" href="/items/{{ card.item.id }}">{{ card.item.title }}</a></h2>
+  {% if card.item.thumbnail %}<img class="thumb" src="/api/v1/items/{{ id }}/thumbnail" alt="" width="72" height="72" loading="lazy">{% endif %}
+  {% if let Some(why) = card.item.why %}
+  <p class="why"><span class="visually-hidden">{{ ctx.t("field-why") }}: </span>{{ why }}</p>
+  {% else if let Some(excerpt) = card.excerpt %}
+  <p class="excerpt"><span class="visually-hidden">{{ ctx.t("field-summary") }}: </span>{{ excerpt }}</p>
+  {% endif %}
+  <div class="card-foot">
+    <ul class="tags">
+      {% for (tag, href) in card.tags.iter().take(3) %}<li><a href="{{ href }}">{{ tag }}</a></li>{% endfor %}
+      {% if card.tags.len() > 3 %}<li class="more-tags">+{{ card.tags.len() - 3 }}</li>{% endif %}
+    </ul>
+    {% if card.soon %}{% include "_snooze.html" %}{% endif %}
+    {% let favourite = card.favourite %}
+    {% include "_star.html" %}
+    {% let unread = card.status == Status::Unread %}
+    {% let undo = false %}
+    {% include "_actions.html" %}
+  </div>
+</li>

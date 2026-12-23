@@ -1,0 +1,67 @@
+{% extends "base.html" %}
+{% import "_when.html" as w %}
+{% block title %}{{ user.display_name }}{% endblock %}
+{% block content %}
+{% include "_admin_tabs.html" %}
+{% if let Some(error) = error %}<p class="error" role="alert">{{ ctx.t(error) }}</p>{% endif %}
+<p class="back"><a href="/admin/users">{{ ctx.t("admin-users") }}</a></p>
+
+<section class="panel">
+  <div class="user-head">
+    <span class="mark" aria-hidden="true">{{ crate::web::initial(user.display_name) }}</span>
+    <div>
+      <h2>{{ user.display_name }}</h2>
+      <p class="meta">
+        <span>{{ user.email }}</span>
+        <span>{{ ctx.t(user.login_key()) }}</span>
+        <span>{{ ctx.t("user-created") }} {% call w::when(ctx, user.created_at) %}{% endcall %}</span>
+        <span>{% if let Some(at) = user.last_active_at %}{{ ctx.t("user-last-active") }} {% call w::when(ctx, at) %}{% endcall %}{% else %}{{ ctx.t("user-never-active") }}{% endif %}</span>
+        {% if let Some(at) = user.disabled_at %}<span class="off">{{ ctx.t("user-disabled") }} {% call w::when(ctx, at) %}{% endcall %}</span>{% endif %}
+      </p>
+    </div>
+  </div>
+  <form method="post" action="/admin/users/{{ user.id }}">
+    <input type="hidden" name="csrf" value="{{ ctx.csrf }}">
+    <fieldset class="segments">
+      <legend>{{ ctx.t("field-role") }}</legend>
+      <div>
+      <label class="chip"><input type="radio" name="role" value="user"{% if !user.is_admin() %} checked{% endif %}><span>{{ ctx.t("role-user") }}</span></label>
+      <label class="chip"><input type="radio" name="role" value="admin"{% if user.is_admin() %} checked{% endif %}><span>{{ ctx.t("role-admin") }}</span></label>
+      </div>
+    </fieldset>
+    {% if role_from_groups %}<p class="hint">{{ ctx.t("user-role-from-groups") }}</p>{% endif %}
+    <div class="form-actions"><button class="primary" type="submit">{{ ctx.t("settings-save") }}</button></div>
+  </form>
+</section>
+
+<section class="panel">
+  {% if sessions > 0 %}
+  <form class="setting" method="post" action="/admin/users/{{ user.id }}/logout">
+    <input type="hidden" name="csrf" value="{{ ctx.csrf }}">
+    <p class="hint">{{ ctx.lang.t_n("user-sessions", *sessions) }} {{ ctx.t("user-logout-hint") }}</p>
+    <button type="submit">{{ ctx.t("user-logout") }}</button>
+  </form>
+  {% endif %}
+  <form class="setting" method="post" action="/admin/users/{{ user.id }}">
+    <input type="hidden" name="csrf" value="{{ ctx.csrf }}">
+    <input type="hidden" name="disabled" value="{{ user.disabled_at.is_none() }}">
+    {% if user.disabled_at.is_some() %}
+    <p class="hint">{{ ctx.t("user-enable-hint") }}</p>
+    <button type="submit">{{ ctx.t("user-enable") }}</button>
+    {% else %}
+    <p class="hint">{{ ctx.t("user-disable-hint") }}</p>
+    <button type="submit">{{ ctx.t("user-disable") }}</button>
+    {% endif %}
+  </form>
+  <details class="fold destroy">
+    <summary>{{ ctx.t("user-delete") }}</summary>
+    <p>{{ ctx.t("user-delete-warning") }}</p>
+    {% if user.lists_deleted > 0 %}<p>{{ ctx.lang.t_n("user-delete-lists", *user.lists_deleted) }}</p>{% endif %}
+    {% if user.lists_handed_over > 0 %}<p>{{ ctx.lang.t_n("user-delete-handover", *user.lists_handed_over) }}</p>{% endif %}
+    <form method="post" action="/admin/users/{{ user.id }}/delete">
+      <input type="hidden" name="csrf" value="{{ ctx.csrf }}">
+      <div class="form-actions"><button class="primary destroy" type="submit">{{ ctx.t("user-delete-confirm") }}</button></div>
+    </form>
+  </details>
+</section>
+{% endblock %}

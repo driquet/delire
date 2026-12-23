@@ -1,0 +1,46 @@
+{% extends "base.html" %}
+{% import "_icons.html" as icons %}
+{% block title %}{{ ctx.t("lists-title") }}{% endblock %}
+{% block content %}
+<h1 class="page-title">{{ ctx.t("lists-title") }}</h1>
+{% if let Some(error) = error %}<p class="error" role="alert">{{ ctx.t(error) }}</p>{% endif %}
+
+{% if let Some(nav) = ctx.nav %}
+{% for (owned, key, lists) in nav.groups() %}
+{% if owned || !lists.is_empty() %}
+<section class="panel">
+  <h2>{{ ctx.t(key) }}</h2>
+  <ul class="rows links">
+    {% for (l, unread) in lists %}
+    {% let facts = self.facts(l, unread) %}
+    <li>
+      <span class="mark square" aria-hidden="true">{% if let Some(icon) = l.icon %}{% call icons::list_icon(icon) %}{% endcall %}{% else %}{{ crate::web::initial(l.name) }}{% endif %}</span>
+      <div>
+        <strong><a href="/lists/{{ l.id }}">{{ l.name }}</a></strong>
+        {% if !facts.is_empty() %}<small>{{ facts }}</small>{% endif %}
+        {% if let Some(d) = l.description %}<small class="clamp">{{ d }}</small>{% endif %}
+      </div>
+    </li>
+    {% else %}
+    <li class="none">{{ ctx.t("lists-none") }}</li>
+    {% endfor %}
+  </ul>
+  {% if owned %}
+  <details class="fold new"{% if error.is_some() %} open{% endif %}>
+    <summary>{{ ctx.t("list-new") }}</summary>
+    <form method="post" action="/lists">
+      <input type="hidden" name="csrf" value="{{ ctx.csrf }}">
+      {% include "_list_name.html" %}
+      <label>{{ ctx.t("field-description") }}
+        <textarea name="description" rows="2" maxlength="500" aria-describedby="description-hint">{{ form.description }}</textarea>
+      </label>
+      <p class="hint" id="description-hint">{{ ctx.t("list-description-hint") }}</p>
+      <div class="form-actions"><button class="primary" type="submit">{{ ctx.t("list-create") }}</button></div>
+    </form>
+  </details>
+  {% endif %}
+</section>
+{% endif %}
+{% endfor %}
+{% endif %}
+{% endblock %}

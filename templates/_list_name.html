@@ -1,0 +1,20 @@
+{#- A list's name, after a button that opens the choice of its icon. The choice is part of the
+    form: it is saved with the rest. app.js shows it on the button at once and closes the dialog. -#}
+{%- import "_icons.html" as icons -%}
+<div class="list-name">
+  <button type="button" class="icon-choice" popovertarget="icon-picker" data-label="{{ ctx.t("field-icon") }}" aria-label="{{ ctx.t("field-icon") }}, {{ ctx.t(&form.icon_key()) }}" title="{{ ctx.t("field-icon") }}">{% if !form.icon.is_empty() %}{% call icons::list_icon(form.icon) %}{% endcall %}{% endif %}</button>
+  <label>{{ ctx.t("field-list-name") }}
+    <input name="name" value="{{ form.name }}" required maxlength="100" autocomplete="off">
+  </label>
+  <div class="panel ask icon-dialog" id="icon-picker" popover role="dialog" aria-label="{{ ctx.t("field-icon") }}">
+    <fieldset class="icon-picker">
+      <legend>{{ ctx.t("field-icon") }}</legend>
+      <label class="chip none"><input type="radio" name="icon" value="" aria-label="{{ ctx.t("icon-none") }}"{% if form.icon.is_empty() %} checked{% endif %}><span>{{ ctx.t("icon-none") }}</span></label>
+      {% for name in crate::lists::icons() %}
+      {% let label = ctx.t(&format!("icon-{name}")) %}
+      <label class="chip" title="{{ label }}"><input type="radio" name="icon" value="{{ name }}" aria-label="{{ label }}"{% if form.icon == name %} checked{% endif %}><span>{% call icons::list_icon(name) %}{% endcall %}</span></label>
+      {% endfor %}
+    </fieldset>
+    <div class="form-actions"><button type="button" popovertarget="icon-picker" popovertargetaction="hide">{{ ctx.t("ok") }}</button></div>
+  </div>
+</div>

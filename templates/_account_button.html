@@ -1,0 +1,1 @@
+<button type="button" class="account-button" popovertarget="account-menu" aria-label="{{ ctx.t("nav-account") }}"{% if let Some(user) = ctx.user %} title="{{ user.display_name }}"><span class="mark" aria-hidden="true">{{ crate::web::initial(user.display_name) }}</span>{% else %}>{% endif %}</button>

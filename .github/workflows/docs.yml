@@ -1,0 +1,35 @@
+# Publishes the documentation on GitHub Pages.
+# Needs, once: Settings > Pages > Source: GitHub Actions.
+name: Documentation
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+# One deployment at a time; one under way is left to finish.
+concurrency:
+  group: pages
+
+jobs:
+  deploy:
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/configure-pages@v6
+      - uses: actions/checkout@v7
+      # The Makefile runs Zensical with uv, at the version it pins.
+      - run: pipx install uv
+      - run: make docs
+      - uses: actions/upload-pages-artifact@v5
+        with:
+          path: site
+      - uses: actions/deploy-pages@v5
+        id: deployment

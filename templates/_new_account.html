@@ -1,0 +1,15 @@
+{#- The fields of a new local account, on sign-up and setup. `focus`: the field to start in. -#}
+{% if let Some(error) = error %}<p class="error" id="auth-error" role="alert">{{ ctx.t(error) }}</p>{% endif %}
+<input type="hidden" name="csrf" value="{{ ctx.csrf }}">
+<label>{{ ctx.t("field-email") }}
+  <input name="email" type="email" value="{{ email }}" required maxlength="254" autocomplete="username" autocapitalize="none" spellcheck="false" aria-describedby="{% if focus == "email" && error.is_some() %}auth-error {% endif %}email-hint"{% if focus == "email" %} autofocus{% endif %}>
+</label>
+<p class="hint" id="email-hint">{{ ctx.t("email-hint") }}</p>
+<label>{{ ctx.t("field-password") }}
+  <input name="password" type="password" required minlength="8" autocomplete="new-password" aria-describedby="{% if focus == "password" %}auth-error {% endif %}password-hint"{% if focus == "password" %} autofocus{% endif %}>
+</label>
+<p class="hint" id="password-hint">{{ ctx.t("password-hint") }}</p>
+<label>{{ ctx.t("field-password-repeat") }}
+  <input name="repeat" type="password" required autocomplete="new-password">
+</label>
+<button{% if !oidc %} class="primary"{% endif %} type="submit">{{ ctx.t("setup-submit") }}</button>

@@ -1,0 +1,489 @@
+# délire — specification
+
+What délire does and why, for those who work on it; the documentation for users is in [docs/](../docs/index.md). Vocabulary follows [CONTEXT.md](CONTEXT.md); key decisions are recorded in [adr/](adr/).
+
+## 1. Overview
+
+délire is a self-hosted, multi-user reading queue. Users add items to lists, each list ranks its items by importance and age, and anything left unread past its time to live is archived on its own. Lists can be shared, and each member has their own status, favourites and notes on each item.
+
+Anyone can feed a list: a person through the web UI, the bookmarklet or the phone's share sheet, or an agent through the REST API or MCP. A list can also read remote feeds by itself (§2.9). An agent is an ordinary user ([ADR 0001](adr/0001-agents-are-ordinary-users.md)) and délire works the same without one. What members do with items (done, not for me, expired untouched, favourite, note) is readable by every member, so whoever curates a list, a person or an agent, can see what landed and adjust ([ADR 0005](adr/0005-feedback-is-what-members-do.md)). All curation logic lives with the curator, not in délire ([ADR 0002](adr/0002-no-curation-logic-on-the-server.md)).
+
+The name is a French pun: « dé-lire », un-reading. délire is the cure for a pile of unread links: the pile cleans itself, without you reading it.
+
+### Goals
+
+- One place for everything worth reading: web pages, papers, blog posts, feed entries
+- A short queue rather than an endless backlog: unread items expire
+- Lists per topic, shared with different sets of people, each member with their own queue
+- Adding and archiving take one tap on a phone
+- Agents plug in as ordinary users through the REST API or MCP; nobody needs one
+- Easy to self-host: one static binary or one Docker image, one SQLite file
+- English and French from day one
+- Keep it simple
+
+### Non-goals
+
+- Storing article text, a reader view or offline reading: items link out to the original (the text is only read once to estimate reading time, §2.2)
+- An RSS reader UI: délire reads feeds into a list ([ADR 0007](adr/0007-reading-feeds-is-not-curation.md)), where their entries are items like any other
+- Curation logic on the server: no unread cap, no taste profile, no learning, no AI
+- End-to-end encryption of items
+- Speech-to-text (users rely on their device's dictation)
+- Items without a URL (notes, uploaded PDFs or images): the canonical URL is an item's identity
+- Rules and bulk tools: tagging rules, a rule engine, smart or nested lists, bulk editing (expiry is the bulk action)
+
+## 2. Core concepts
+
+### 2.1 Users, lists, members
+
+- A user can own and belong to any number of lists. A default list ("Reading" / « À lire ») is created on a user's first login.
+- A **member** has one permission level on a list:
+
+| Permission | Allows |
+|---|---|
+| `viewer` | See items and every member's status, favourite and note; set **own** status, favourite and note |
+| `editor` | Also add, edit, move and delete items |
+| `owner` | Also manage members, sources, list settings, and delete the list |
+
+- A list can have several owners and always keeps at least one.
+- Every member has a queue for the list, an agent included.
+- An owner adds a member directly by their whole email address, without an invitation; an address nobody has is said to be unknown, so that a typo shows. Owners see the members' addresses. The others see display names only, which need not be unique. The new member sees a one-time alert on their next visit ("Alice added you to *ML papers*") linking to the list, where they can leave.
+- A list's **description** says what the list is for. Agents read it with the list, so it is also where instructions to curators go, such as the sites to look at. The feeds délire reads itself are its sources (§2.9).
+- A list can have an **icon**, one of 50 or none, chosen by its owners and shown to all its members.
+- Rules:
+  - Only an owner can delete a list; that deletes its items and every member's status, favourite and note on them.
+  - Any member can leave a list, except its last owner. Leaving deletes the member's statuses, favourites and notes on that list.
+  - Moving an item needs `editor` on both lists. If the target list already holds the same canonical URL, the move is refused (409). A move keeps the item's dates and every member's status, favourite and note; members of the target list who are not members of the source see it as unread, or expired if its expiry has passed. Members of the source who are not on the target no longer see it; their status, favourite and note are kept but shown to nobody, and are back if the item returns or they join the target. The source forgets the URL: adding it there again makes a new item.
+
+### 2.2 Items
+
+- An item belongs to exactly one list. Content and importance are shared by all members.
+- **Dedup**: the canonical URL is unique per list. Canonicalisation: lowercase scheme and host, drop the fragment, drop tracking parameters (`utm_*`, `fbclid`, `gclid`, `mc_cid`, `mc_eid`), sort the remaining query parameters. A few sites give one page several addresses, which become one: an arXiv paper in any format or version (its `/abs/` page, also for its DOI), a YouTube video (`youtu.be`, mobile, short, live and embedded, at any time or in any playlist), a DOI (`dx.doi.org`, any case) and Wikipedia's mobile pages. Open still leads to the URL as submitted. The same URL may exist in different lists.
+- The URL is the identity of an item: it never changes once the item is added. The other fields given when adding can be edited, except `image_url`.
+- Adding a URL already in the list returns the existing item unchanged (200) with every member's status, favourite and note; the web form shows the existing item with "Already in *list*". A known URL is never revived: since items are kept (§2.5), a URL enters a list once. The caller edits it if needed (for example, raises its importance).
+- **Two ways to add**, one endpoint:
+  - URL only: the server fetches the page and fills `title` (`og:title` or `<title>`), `source` (`og:site_name` or domain), `summary` (`og:description`, else `<meta name="description">`, else the first paragraphs of the article, main content or body, up to 500 characters), `image_url` (`og:image`) and `read_minutes` (words of the visible text at 230 per minute, rounded up; the text is not kept). Fetch failure falls back to the URL as title.
+  - Full item: fields given by the adder are stored as is and never overwritten by the fetch; the fetch only fills what is missing.
+- **Refresh**: an editor can have the page read again, for instance after a failed fetch. It fills only what is missing: an empty source, summary, reading time or image URL, the thumbnail, and the title if it is still the URL as submitted. It overwrites nothing, including what someone fills in while the page is being read. Nothing is fetched when nothing is missing. It says what it filled in, and whether the page or the image could not be read.
+- Fields: `url`, `title`, `type` (article, paper, post, video, rss, other), `source`, `importance`, `why` (the adder's one-line reason), `summary`, `tags`, `read_minutes`, `image_url`. Everything except `url` is optional; `importance` defaults to `normal`.
+- **Thumbnail**: from `image_url`, the server downloads the image within the fetch limits (§10), resizes it to a thumbnail of at most 640px each way (never enlarged; one size for every layout), and stores it in the database, so backups stay one file and pages never load third-party images. No image, or a failed download, means no thumbnail. An item's `thumbnail` field says whether it has one.
+
+### 2.3 Importance, TTL, ranking
+
+| Importance | Meaning | Default TTL | Weight |
+|---|---|---|---|
+| `must` | Read this, it matters | never expires | 8 |
+| `high` | Clearly relevant | 30 days | 4 |
+| `normal` | Probably interesting | 14 days | 2 |
+| `low` | Nice to have | 5 days | 1 |
+
+- TTLs are instance defaults (admin settings), overridable per list by its owners. A TTL change applies to items added afterwards.
+- An item's expiry is `created_at + TTL(importance)`, or none for `must`. Changing an item's importance recomputes it.
+- Weights are fixed.
+- **Ranking** of a member's queue:
+
+  ```
+  score = weight × clamp((deadline − now) / TTL, 0, 1)
+  ```
+
+  `must` items use a freshness of 1. Ties break on newest first. Other sorts: by importance (`must` first, then by score), by date added, by date archived.
+
+### 2.4 Status (per member)
+
+| Status | Reason | Becomes this when | In my queue? |
+|---|---|---|---|
+| `unread` | | The item is added, or I become a member before its expiry, or I unarchive or snooze it | yes |
+| `archived` | `read` | I mark it done | no |
+| `archived` | `not_interesting` | I mark it "not for me" | no |
+| `archived` | `expired` | My deadline passes while it is `unread` | no |
+
+- **Deadline**, per member: the item's expiry by default; reset to `now + TTL(importance)` when I unarchive, and by a snooze as below. `must` items have no deadline. It is not a concept in the UI, which only says "expires in N days" or "expires on *date*".
+- **Unarchive**: from Archive or Browse, an archived item goes back to `unread` with a fresh deadline. It only affects me.
+- **Undo**: after Done or Not for me, the card offers Undo for a few seconds; it unarchives (fresh deadline).
+- **Snooze**: the same on an item still `unread`: it stays, with a fresh deadline, of the instance's snooze duration if set, else the TTL. It never brings a deadline closer. It is how a member keeps an item they cannot read yet. Not offered on `must` items.
+- Statuses are independent: Alice archiving an item does not touch Bob's status.
+- A member joining a list sees existing items as `unread` if their expiry has not passed, `archived` (`expired`) otherwise.
+- `expired` is derived from the deadline at read time; no job writes it. For `updated_since` queries, an expiry counts as a change at the deadline moment.
+
+### 2.5 Retention
+
+Items are kept until an editor hard-deletes them; nothing is deleted automatically ([ADR 0004](adr/0004-keep-every-item.md)). An expired item nobody touched is a clear signal for a curator, and the item is the list's memory of the URL (§2.2).
+
+### 2.6 Favourites and notes
+
+- **Favourite**: a member stars an item, whatever its status. It means "this one is worth keeping", which is more than "I read it".
+- **Note**: one free-text note per member and item, which the member can edit or clear. It is for the member ("check the appendix") and for the list's curators ("more like this, less hype").
+- Both are visible to every member of the list, agents included ([ADR 0005](adr/0005-feedback-is-what-members-do.md)).
+- What a curator learns from: archived as read or as not interesting, expired untouched, favourites and notes. It reads them through `GET /lists/{id}/items?updated_since=…&include=states` (§4): any change to an item, to a member's status, favourite or note, or an expiry, moves the item into `updated_since`. Each response carries the next `updated_since` in its `X-As-Of` header (the server's time less one second, so a change may repeat but none is missed). That timestamp is the curator's cursor; the server stores none.
+
+### 2.7 Visibility
+
+Every member of a list sees every member's status, favourite and note on that list. Admins do not see lists they are not members of.
+
+### 2.8 Feed out
+
+- Any member can follow a list in a feed reader, at a **feed address** of their own: `/feeds/<secret>`, 32 random bytes shown once and stored as SHA-256. One address per member and list; making another replaces it.
+- The address needs no login, and opens that feed only: it is neither a session nor an API token, and neither is needed to read it.
+- It stops working at once when it is replaced or removed, when the member leaves or is removed (coming back does not revive it), when the list or the account is deleted, and while the account is disabled. Every address that does not work gets the same empty 404.
+- The feed is Atom: the 50 items added last, whatever the member's status, each with its title, URL, source, why, summary, tags and dates. It holds no status, favourite, note or email. Reading it changes nothing.
+- Entry ids come from item ids, so they survive a change of public URL or address. An edited item keeps its id and gets a new `updated`.
+
+### 2.9 Sources: feeds in
+
+- An owner adds a **source** to a list: the address of a feed (RSS, Atom or JSON Feed), or of a page that names one (`<link rel="alternate">`, the first). Only owners see a list's sources, whose address may hold a secret. At most 100 per list, each address once.
+- Each source has an importance (`low` at first) and optional tags, which its next items get.
+- **Entries become items** of type `rss`, with the entry's title and the feed's title as `source`; the page fetch fills the rest, as for any item (§2.2). An entry whose canonical URL the list already has changes nothing. Entries without an http or https link are ignored. Markup is taken out of titles.
+- The first check adds the 5 newest entries, a later one at most 20; the others are skipped for good. Newest is by date; a date to come counts as now, and an entry without a date goes with the one above it in the feed.
+- An entry is remembered by its id and by its canonical URL, so it is never added twice, even once its item is deleted or moved. A source always remembers what its feed still has, and at least its last 5,000 entries.
+- Checks run every hour (§9). A check that fails (no answer, an error status, over 1 MiB, not a feed) shows on the list's page and is tried again an hour later. Nobody gets an alert, and other sources go on.
+- Items are added by whoever added the source. A source belongs to the list: when that person leaves, is disabled or is deleted, it goes on, and its items are added by the owner who joined first and is active. While every member is disabled, it waits.
+- Removing a source keeps its items and drops the entries not added yet.
+
+## 3. Data model
+
+SQLite, WAL mode. IDs are ULIDs (text) unless noted. Timestamps are UTC, RFC 3339 text. Schema changes ship as embedded migrations run on start. The SQL stays plain enough to port to another database later (§10).
+
+**users**
+
+| Column | Type | Notes |
+|---|---|---|
+| id | TEXT | PK |
+| email | TEXT UNIQUE | Identifies the account; in lowercase, never verified |
+| display_name | TEXT | What other members see; starts as what comes before the `@`, or the name the identity provider gives |
+| password_hash | TEXT NULL | argon2id; NULL for OIDC-only or token-only users |
+| oidc_subject | TEXT NULL UNIQUE | `issuer#sub` |
+| role | TEXT | `admin` or `user` |
+| language | TEXT | `en`, `fr` |
+| layout | TEXT | `cards`, `dense`, `grid` |
+| theme | TEXT | `system`, `light`, `dark` |
+| palette | TEXT | `delire`, `catppuccin`, `everforest`, `gruvbox`, `rosepine`, `solarized` |
+| timezone | TEXT | IANA name |
+| last_seen_at | TEXT NULL | |
+| previous_visit_at | TEXT NULL | End of the previous visit, for "new since last visit" |
+| disabled_at | TEXT NULL | |
+| created_at | TEXT | |
+
+**lists**: `id`, `name`, `description` NULL, `ttl_high_days` NULL, `ttl_normal_days` NULL, `ttl_low_days` NULL (NULL = instance default), `created_at`, `icon` NULL (a name in `assets/list-icons.svg`, checked by the server).
+
+**memberships**: `list_id`, `user_id` (PK together), `permission` (`viewer`, `editor`, `owner`), `created_at`.
+
+**alerts**: one-time messages to a user, shown on their next page and then deleted. `id`, `user_id`, `message` (plain text, written in the user's language), `url` NULL (where it leads), `created_at`. Removing a member, or deleting a list, deletes the alerts leading to that list.
+
+**items**
+
+| Column | Type | Notes |
+|---|---|---|
+| id | TEXT | PK |
+| list_id | TEXT | |
+| url | TEXT | As submitted |
+| canonical_url | TEXT | UNIQUE with list_id |
+| title | TEXT | |
+| type | TEXT | article, paper, post, video, rss, other |
+| source | TEXT NULL | |
+| importance | TEXT | must, high, normal, low |
+| why | TEXT NULL | Plain text |
+| summary | TEXT NULL | Plain text |
+| tags | TEXT | JSON array |
+| read_minutes | INTEGER NULL | Given, or estimated from the page text |
+| image_url | TEXT NULL | Given, or `og:image`; source of the thumbnail |
+| added_by | TEXT NULL | User id; NULL once that user is deleted |
+| expires_at | TEXT NULL | NULL for must |
+| created_at | TEXT | |
+| updated_at | TEXT | Item fields only |
+
+**statuses**: one row per member and item, created on the member's first action. No row means `unread` (or `archived`/`expired` past the item's expiry).
+
+| Column | Type | Notes |
+|---|---|---|
+| item_id | TEXT | PK with user_id |
+| user_id | TEXT | |
+| status | TEXT | `unread`, `archived` (`expired` is derived, never stored) |
+| reason | TEXT NULL | `read` or `not_interesting` when archived |
+| archived_at | TEXT NULL | |
+| deadline | TEXT NULL | Overrides the item's expiry once set; NULL for must |
+| favourite | INTEGER | 0/1 |
+| note | TEXT NULL | Plain text |
+| changed_at | TEXT | Any change to this row (the `updated_since` source) |
+
+**thumbnails**: `item_id` (PK), `mime`, `bytes` (BLOB, some tens of KiB), `created_at`. Deleted with the item.
+
+**api_tokens**: `id`, `user_id`, `name`, `prefix` (first 8 chars), `hash` (SHA-256), `expires_at` NULL, `last_used_at` NULL, `revoked_at` NULL, `created_at`.
+
+**feed_addresses**: `list_id`, `user_id` (PK together, deleted with the membership), `hash` (SHA-256, unique), `created_at`.
+
+**sources**: `id`, `list_id`, `url` (the feed's; unique with `list_id`), `name` (the feed's title when added), `importance`, `tags` (JSON array), `added_by` NULL, `etag` NULL, `last_modified` NULL, `checked_at`, `error` NULL (`unreachable`, `http_<status>`, `too_large`, `not_a_feed`), `created_at`.
+
+**source_entries**: what a source has had. `source_id` and `key` (PK together; SHA-256 of the entry's id, or of its canonical URL: a row for each), `url` and `title` (only while the entry waits to become an item), `last_seen_at`.
+
+**sessions**: SQLite store. **settings**: instance key/value (name, sign-up, default TTLs, snooze and session durations).
+
+Indexes: `items(list_id, canonical_url)` unique, `items(list_id, expires_at)`, `items(list_id, updated_at)`, `statuses(user_id, status)`, `statuses(item_id)`, `statuses(user_id, favourite)`, `api_tokens(hash)`.
+
+## 4. REST API
+
+Under `/api/v1`, JSON. Accepts a bearer token or a web session (with CSRF). A token acts as its user, with that user's permissions. OpenAPI at `/api/v1/openapi.json`.
+
+| Method | Path | Permission | Purpose |
+|---|---|---|---|
+| GET / POST | `/lists` | — | My lists (with my permission, description and icon); create a list (I become owner) |
+| GET / PATCH / DELETE | `/lists/{id}` | viewer / owner / owner | One list; rename, description, icon, TTLs; delete. `icon` is one of the names in the OpenAPI document, or null; another is refused (422) |
+| GET / POST | `/lists/{id}/members` | viewer / owner | Members and permissions; add by `{"email", "permission"}` (default `viewer`). Each has a `user_id`, and an `email` that is null unless I own the list |
+| PATCH / DELETE | `/lists/{id}/members/{user_id}` | owner (DELETE self: any member) | Change a permission; remove, or leave for my own id. The last owner can be neither demoted nor removed (409) |
+| GET / POST | `/lists/{id}/sources` | owner | Feeds délire reads into the list (§2.9); add one by `{"url", "importance", "tags"}`. 409 if the list has it, 422 if no feed is found there |
+| PATCH / DELETE | `/lists/{id}/sources/{source_id}` | owner | Importance and tags of its next items; remove, keeping its items |
+| GET | `/lists/{id}/items` | viewer | `q` (search syntax, §6), `updated_since`, `sort=score\|importance\|date\|archived`; `include=states` adds every member's status, favourite and note |
+| POST | `/lists/{id}/items` | editor | Add; 201, or 200 with the existing item and every member's state for a known canonical URL |
+| GET | `/items/{id}` | viewer | Item with every member's status, favourite and note |
+| GET | `/items/{id}/thumbnail` | viewer | The thumbnail (JPEG, cached for a year); 404 when there is none |
+| PATCH | `/items/{id}` | editor | Title, importance, tags, summary, why, type, source, reading time (null clears it); `list_id` to move |
+| DELETE | `/items/{id}` | editor | Hard delete |
+| POST | `/items/{id}/refresh` | editor | Read the page again to fill in what is missing (§2.2); the item, with `filled` (field names) and `failed` (`page`, `image`), 200 even when the page cannot be read |
+| PUT | `/items/{id}/status` | viewer | My status: `{"status":"archived","reason":"read"\|"not_interesting"}`, or `{"status":"unread"}` to unarchive or snooze |
+| PUT | `/items/{id}/favourite` | viewer | `{"favourite": true\|false}` |
+| PUT | `/items/{id}/note` | viewer | `{"note": "…"}`; empty clears it |
+| GET | `/export` | — | My data as one JSON file (§8) |
+| GET / PATCH | `/me` | session | Account and preferences |
+| GET / POST / DELETE | `/tokens` | session | My tokens; the secret is shown once |
+| * | `/admin/*` | admin, session | Users, sessions, instance settings |
+
+Outside the API, `GET /feeds/{secret}` serves a list as an Atom feed (§2.8). Feed addresses are made and removed on the list's page only, so a leaked token cannot make one.
+
+`session` means a logged-in browser only, never a token, so a leaked token cannot mint tokens or change the account.
+
+Example add:
+
+```json
+POST /api/v1/lists/01JF.../items
+{
+  "url": "https://example.org/post",
+  "title": "Distilling small classifiers",
+  "type": "post",
+  "source": "example.org RSS",
+  "importance": "high",
+  "why": "Follows up on last week's post with a distillation angle",
+  "summary": "Shows how a 150M encoder matches a 7B LLM after distillation.",
+  "tags": ["nlp", "distillation"],
+  "read_minutes": 12
+}
+```
+
+Example: what changed since the curator's last look:
+
+```
+GET /api/v1/lists/01JF.../items?updated_since=2026-12-19T08:00:00Z&include=states
+```
+
+## 5. MCP server
+
+Same binary, two transports, both authenticated with the user's API token:
+
+- `delire mcp`: stdio, for an agent on the same host. It is a thin client of the REST API (`--url`, token from `DELIRE_TOKEN`), so the server stays the only writer and it works when the server runs in a container.
+- Streamable HTTP at `/mcp`, bearer token.
+
+| Tool | Wraps | Use |
+|---|---|---|
+| `list_lists` | GET /lists | Lists the agent is a member of, with each description |
+| `add_item` | POST /lists/{id}/items | Add an item (URL only or full); returns `created` and `item` |
+| `list_items` | GET /lists/{id}/items | Search with the §6 syntax, avoid duplicates, see what members did (`updated_since`, `include_states`); returns `items` and `as_of`, the next `updated_since` |
+| `get_item` | GET /items/{id} | One item with every member's status, favourite and note |
+| `update_item` | PATCH /items/{id} | Change importance, tags, title, summary; move |
+
+The `add_item` description says `created: false` (the API's 200) means the URL is already known and must not be retried. A tool call is a REST request made with the caller's token, so permissions, validation and the write limit are the API's own; `/mcp` takes tokens only, never a browser session. The documentation carries an agent skill, `skills/delire/SKILL.md`, which covers curating a list.
+
+## 6. Web UI
+
+Server-rendered HTML (Askama) with htmx, mobile-first, installable as a PWA. All assets embedded, no build step, no CDN. Light and dark themes following the system. English and French via Fluent files; language from the user's setting, else `Accept-Language`.
+
+**Navigation**: a sidebar on wide screens: Unread, Favourites, Archive, Browse; then **My lists** (those I own) with a link to manage lists, and **Shared lists** (I am viewer or editor; hidden when there are none), each list with its icon, if it has one (once a list has one, the others leave its place empty, so names line up), and its unread count (a click shows Unread for that list, titled with the list's name); then Tags. On phones, a top bar with the page title and a menu button that opens the same sidebar (a `<details>` element, no script). **Account menu**: in the top right corner, on phones too, a round button with the initial of my display name opens a menu (a popover, no script): my display name and email, Settings, Admin (admins) and Log out.
+
+**Search**: one box, on the one viewing screen `/` and in the API's `q` ([ADR 0006](adr/0006-one-search-box.md)). Words combine with AND; a `-` before a word or filter excludes it; quotes keep a phrase; other words match the title, URL, source or tags. A button next to the box opens the options: list, sort, and the filters explained. An unknown filter is named under the box and ignored; the API refuses it (422).
+
+| Filter | Matches |
+|---|---|
+| `is:unread`, `is:archived` | My status |
+| `is:fav` | My favourites |
+| `has:note` | Has a note of mine |
+| `is:new` | Added by others since my previous visit |
+| `reason:read`, `reason:not_interesting`, `reason:expired` | Why it left my queue |
+| `importance:must` (`high`, `normal`, `low`) | Importance |
+| `type:paper` (`article`, `post`, `video`, `rss`, `other`) | Type |
+| `tag:nlp` | Tag |
+| `is:tagged` | Has at least one tag |
+| `title:rust` | Title contains |
+| `url:github.com` | URL, as submitted, contains |
+| `source:arxiv` | Source contains |
+| `by:alice` | Added by someone whose display name contains it |
+| `age:<7d`, `age:>2w` | Added less, or more, than that long ago; a whole number of `h` (hours), `d` (days) or `w` (weeks) |
+
+The options have a list select (all my lists, or one, by its id) and a sort select: score, importance, date added, date archived. A change of either applies at once. The URL keeps the search (`/?q=tag:nlp+is:fav&list=<id>`), so a search can be bookmarked or shared.
+
+**One viewing screen**: Unread, Favourites, Archive and Browse are `/` with a search. The search box takes the place of a title, which the sidebar (the top bar on phones) already gives; with one list picked, a button beside it opens that list's page. The box always shows the whole search, so people see it and can edit it. The page is named after the search, and its default sort comes from it:
+
+| Page | Search | Default sort |
+|---|---|---|
+| Unread (no `q`) | `is:unread` | score |
+| Favourites | `is:fav` | date added |
+| Archive | `is:archived` | date archived |
+| Browse | anything else, empty for every item | score |
+
+`/favourites`, `/archive` and `/browse` redirect to `/` with their search. The add panel is on top of every search. It asks for the URL, the list, the importance (each with how long an unread item stays on that list) and why; the rest is folded, since the page fills it. Tags complete with those of my lists, from the first character. Once added, a one-time alert names the item and links to it.
+
+**Unread** (home): a Random button next to the search box opens a random unread item. Items added since my last visit are marked New. By the search box, a summary line: "12 unread · 4 expire this week · 7 read this week". Before my first item ever, a short welcome line and an "Add a link" button that opens the add panel.
+
+**Archive**: Unarchive on each card.
+
+**Card**: thumbnail when there is one, title (opens the item page), importance unless it is normal, source, reading time, the adder's why or, without one, the start of the summary (about 140 characters), and up to 3 tags plus "+N" (each opens `/?q=tag:…`). In the last 3 days before my deadline, while snoozing would push it (less time left than a snooze gives), "expires in N days" (or hours under a day) in red with a Snooze button. Buttons Done and ★. After Done, the card becomes "Archived · Undo".
+
+**Dense list**: a layout for a long queue: the same content as Cards in rows on one surface. A row has the title (two lines at most), then importance, source, reading time and the why on one line (the why goes below on phones), a 36px thumbnail on the left (none on the narrowest phones; without one its place stays empty, so titles line up), ★ and Done or Unarchive as icons, and tags on wide screens. Importance, unless normal, also colours the row's left edge. On wide screens, the item page has feedback, members, Move, Refresh, Edit and Delete in a column on the right. Lists, Settings, Administration, Add and Edit are one narrower column, centred beside the sidebar. Members, users, sessions and tokens take a line each. Controls are smaller with a mouse, 44px on a touch screen. Pages seen before logging in use Cards.
+
+**Grid**: a layout led by images, the same content as Cards in one column on phones and up to four on wide screens. A card has the image across its top (at most 13rem high, 10 on phones), New as a label on the image's corner, the title, the why or the summary, tags, the time left with Snooze, then source and reading time beside ★ and Done or Unarchive as icons. Importance is not shown (screen readers still get it): the order says it. Without an image, the text takes the room. Cards keep their own height and are dealt to the columns in turn, in rank order (1 2 3 4 1 2 3 4); a card that leaves only moves those under it. Without JavaScript they line up in rows of equal height. On wide screens the title, the search and Add share a line, and the item page has its right column as in Dense list. The other pages are those of Cards.
+
+**Palettes**: délire (the default), Catppuccin, Everforest, Gruvbox, Rosé Pine and Solarized. A setting of its own: every palette has a light and a dark side and works with every layout. Published palettes keep their hues, with shades made darker or lighter where text would miss WCAG AA. Pages seen before logging in use délire.
+
+**Item page**: first what the item is: importance, source and reading time as on the card, title, thumbnail, who added it and when, list, "expires on *date*"; then an Open button (the original, in a new tab), ★, and a countdown with Snooze whenever snoozing would push my deadline; then the why ("Why, by *adder*"), the summary, tags and "More from *source*" (Browse on `source:`). Below, my feedback: my note, Not for me and Done, or Unarchive. The note saves as I type, a moment after the last key, and says "Saving…", "Note saved." or "Not saved"; one request at a time, so an older text never replaces a newer one, and leaving with unsaved text asks first. Without JavaScript, Save note does it. Done and Not for me also save the note. Clicking Open scrolls to it, so coming back from the article lands there. Then every member's status, ★ and note when the list has several members, and, for editors, Move, Refresh, Edit and Delete. Refresh (§2.2) updates the item in place and says how it went under the button, leaving the note as it is being typed; without JavaScript it saves the note and comes back with an alert. Move takes one of the lists I can edit (hidden when there is only one), says who will see the item, saves the note along and comes back to the page with an alert: moved, or not because that list already has the link, leading to the item there. Deleting asks first.
+
+**Keyboard shortcuts** (with JavaScript): `j`/`k` go to the next or previous card, `o` opens it (on the item page, the original), `d` presses Done, Undo or Unarchive, `s` Snooze, `f` ★, `/` goes to the page's search box, `?` lists them, as does "Keyboard shortcuts" at the bottom of the page once logged in (not on a phone, nor on About). They press the page's own buttons, so they do nothing where there is no such button: on a list, `o`, `d`, `s` and `f` need a card with visible focus. They are off while typing in a field, with Ctrl, Alt or Cmd, and while a dialog or menu is open. Keys are read as typed, so they work on AZERTY. After Done, focus goes to the next card, and `k` then `d` undoes; when an archived card goes away with the focus on it, focus goes to its neighbour. There is none for Not for me, Move, Refresh, Edit or Delete.
+
+**Capture**:
+- PWA share target ("Share → délire" on Android): opens the quick-add page `/add`, the add panel's form with the link filled in (importance `normal` by default). Opening it adds nothing, the Add button does. Logged out, the login comes back to it. No service worker: there is no offline reading
+- Bookmarklet for desktop: opens the same page with the current page's URL
+- Any agent through the API or MCP
+- A known URL opens the existing item with "Already in *list*"
+
+**Lists page**: My lists and Shared lists, as in the sidebar; create, rename, set TTLs, edit the description (hint: what the list is for, instructions for curators), choose the icon (a button before the name opens a grid of pictures, or None; saved with the form; it takes the place of the initial on this page, and comes before the name on the list's own page), manage members (add by email, for owners only; permission), leave, delete. A list opens its own page, which links to its queue and has four tabs, each with its own address: **General** (name, description, icon, expiry, Delete), **Members**, **Sources** (owners only) and **Follow**. Members who do not own it read its description and expiry in General. A changed permission applies at once. Removing a member or leaving asks first: their statuses, favourites and notes on the list are deleted. **Sources**: each feed with its address, importance, tags, last check and what went wrong, if anything; Change (importance and tags) and Remove, which asks first; and a form to add one, which reads the feed at once. Its first entries follow within moments: the page says how many are about to be added. A "!" on the tab says that the last check of a source failed. **Follow**: "Follow this list in a feed reader" makes my feed address (§2.8), shown once; Replace and Remove ask first. A member added by someone else sees a one-time alert on their next visit, linking to the list.
+
+**Log in, sign-up and setup**: the logo, the instance's name and a line on what délire is, above one panel. With both login modes on, SSO comes first, then the password form. Choosing a password there, or in Settings, takes typing it twice. After an error, the email is kept and the focus goes to the field to correct.
+
+**Tags page**: every tag on items in my lists, in alphabetical order under its first letter, with how many items have it (archived included); a click opens Browse on `tag:`. From 20 tags, the 8 most used (on two items at least) come first, and a box narrows the tags while typing (with JavaScript).
+
+**Settings**: three tabs. Preferences: display name, layout (Cards, Dense list or Grid), theme, palette (each shown in its own colours), language, timezone (each with its current UTC offset), and a button to download my data (§8). Security: active sessions (named by browser and system, mine first), password (local accounts). Connections: API tokens (name, expiry; secret shown once, with a ready-to-paste MCP configuration and links to the documentation on agents; revoking asks first), bookmarklet. Here and in Administration, times are told from now ("2 hours ago"), exact on hover, and a save is confirmed.
+
+**About page**: what délire is, its version, links to the source code and the licence, and the author attribution required by the licence (§11).
+
+## 7. Users, authentication, administration
+
+### Login modes (v1)
+
+| Mode | How it works |
+|---|---|
+| Local accounts | Email and password (argon2id). Login rate-limited per IP and per account. |
+| OIDC | Authorization code with PKCE, discovery. Config maps IdP groups to admin and can restrict login to listed groups. |
+
+Trusted-header (forward auth) mode is planned for later (§12). API tokens work the same in every mode.
+
+### Account rules
+
+- The first account becomes admin: on a fresh instance the first visit goes to `/setup` (local) or to the first OIDC login.
+- `auth.oidc.auto_create_users` (default `true`): OIDC users are created on first login, subject to the group restriction. The first account is created even when it is off.
+- An OIDC user is recognised by issuer and subject only. A first login needs an email from the provider; if a local or other account has it, the login is refused: linking by email would let the provider's users take over local accounts.
+- With `auth.oidc.admin_groups` set, the role follows the groups at each login, but the only active admin is never demoted. Without it, OIDC logins leave roles alone.
+- `auth.local` (default `true`): turns password login off when OIDC is the only way in.
+- `signup` (default `false`): shows a public sign-up form for local accounts. Otherwise users come from OIDC auto-creation or are created by an admin.
+- An agent's account is an ordinary user created by an admin, usually without a password; its tokens are minted with `delire token create --user <email>`. Its address can be made up.
+- An email address identifies an account, whatever its case. Only its form is checked: délire sends no mail, so it never proves that the address is the user's. With public sign-up, anyone can take any free address; owners adding a member should know that. A user cannot change their address.
+- Sessions are server-side, in an HttpOnly, Secure, SameSite=Lax cookie, CSRF tokens on forms, lifetime set in the instance settings, else in the configuration (default 30 days).
+- API tokens: 32 random bytes with a `tsk_` prefix, shown once, stored as SHA-256, optional expiry.
+- A disabled user's sessions and tokens stop working immediately.
+
+### Administration (`/admin`)
+
+Two tabs: General (the instance settings) and Users.
+
+- Users: list with role, login method, last activity, list and item counts; create local user (password optional), change role, disable, re-enable, delete.
+- Deleting a user deletes their memberships, statuses, favourites, notes, tokens and sessions. Items they added to other lists stay, attributed to a deleted user. For each list they alone own:
+  - If nobody else is on it, it is deleted with its items.
+  - Otherwise another member becomes its owner and gets an alert: active users first, then editors before viewers, then whoever joined earliest.
+  - Before confirming, the page says how many lists each case covers, without naming them.
+- The last active admin can be neither demoted, disabled nor deleted (409).
+- Sessions: a user's page says how many they have and ends them all ("Log out everywhere"); their API tokens keep working. The API lists every session and can end a single one.
+- Instance settings: instance name (shown in page titles and next to the logo), sign-up on or off, default TTLs, snooze duration (blank: the TTL), session duration (blank: the configuration's; applies to later logins).
+- CLI fallback: `delire admin create-user | reset-password | disable-user` (passwords are generated and printed once), `delire token create | list | revoke --user`.
+
+## 8. Backup, export, import
+
+- **Backup** (v1): `delire backup <file>` writes a consistent SQLite snapshot while the server runs, readable by its owner only. It refuses a file that exists unless `--force`, which replaces it only once the new copy is complete, and always refuses the live database's own files.
+- **Export** (v1): `GET /api/v1/export`, or the button in Settings, gives one JSON file, `delire-<date>.json`: `version` (1; it goes up when a field changes meaning or goes away, not when one is added), `exported_at` and `lists`. Each list I am a member of has its settings, my permission, its `sources` if I own it (address, name, importance, tags; null otherwise) and all its `items`, archived and expired ones included; each item has its fields and my status, reason, deadline, favourite and note, named as in the API. The file never says what another member did or who added an item, and holds no account detail, email, password, token or feed address. A source's address is there as given, even if it holds a secret. Thumbnails are left out: `image_url` is there to make them again.
+- **Import** (later): such a file, into a list I can edit, known canonical URLs skipped, with a "never expire" option.
+
+## 9. Background jobs
+
+| Job | Schedule | Does |
+|---|---|---|
+| Session cleanup | Daily, 03:00 server time | Drops expired sessions |
+| Source checks | Each source hourly; looks for due ones every minute, and when one is added | Reads the feed, asking only for changes (`ETag`, `Last-Modified`), records its new entries, then adds them one by one (§2.9) |
+
+Eight reads at a time over all sources, and one per source, so a slow feed leaves room for the others. New entries are recorded in one transaction and each becomes an item in its own, so a stop at any point loses none and adds none twice.
+
+Expiry needs no job (derived at read time). Nothing deletes items (§2.5). Page metadata, reading time and the thumbnail are fetched inline when adding or refreshing, and by the source checks, within the fetch limits (§10).
+
+## 10. Tech stack, packaging, security
+
+Rust, one async binary on Tokio, SQLite, no runtime dependencies. Other databases (Postgres, a Rust SQLite) may come later; until then there is no database abstraction, only SQL kept plain.
+
+| Concern | Crate |
+|---|---|
+| HTTP | axum + tower-http (compression, response headers) |
+| Database | sqlx (SQLite, queries checked by the tests, embedded migrations, WAL) |
+| Templates | askama + htmx |
+| Embedded assets | rust-embed |
+| MCP | rmcp (stdio and streamable HTTP) |
+| Passwords | argon2 (argon2id) |
+| OIDC | openidconnect |
+| Rate limiting | none: counters in memory |
+| Page fetching | reqwest (rustls) |
+| HTML parsing | scraper (page head, visible text for the word count) |
+| Feed parsing | feed-rs |
+| Thumbnails | image (decode, resize, re-encode) |
+| i18n | fluent-templates |
+| CLI | clap: `serve`, `mcp`, `admin`, `token`, `backup` |
+| Config | figment: TOML file plus `DELIRE_*` env vars |
+| Logs | tracing (JSON or pretty), on stdout: one line per request and per change |
+| IDs | ulid |
+| API docs | utoipa (OpenAPI generated from handler annotations, from the first endpoint on) |
+
+Testing: mostly one seam, the HTTP app. REST, MCP and HTML views are tested through requests to the axum router on in-memory SQLite, with an injectable clock (deadlines, expiry, snooze) and a stub page fetcher (metadata). Unit tests only for pure functions (URL canonicalisation, scoring, search parsing). A few functional tests run the real binary, from the shell to MCP over stdio. CI runs `cargo fmt --check`, `cargo clippy`, `cargo test` and `cargo deny`, which also checks the RustSec advisories.
+
+**Packaging**: static musl binaries for linux/amd64 and linux/arm64 on each GitHub release with checksums, which take CA certificates and timezone data from the host; multi-arch image on ghcr.io (distroless, which has both; non-root, one volume at `/data`); example `compose.yaml`, Caddy and Traefik snippets; `delire serve` runs migrations; `/healthz` and `/readyz`; semantic versioning and a changelog, `0.X.0` being alphas, and the image tag `latest` starting at `1.0.0`; release builds from GitHub Actions.
+
+**Security defaults**:
+- Listens on 127.0.0.1 by default, meant to sit behind a TLS reverse proxy
+- CSP without inline scripts, HSTS when the public URL is https, `X-Frame-Options: deny`
+- Rate limits: 60 writes per minute per token; login attempts per IP and per account
+- All user and agent text (titles, why, summaries, notes) escaped, rendered as plain text; URLs must be http or https
+- The page fetcher refuses private and loopback addresses, caps size (1 MiB) and time (5 s), follows at most 3 redirects; the same rules apply to feeds and the feed addresses pages name, and to thumbnail images, which are decoded and re-encoded server-side, never served as fetched
+- Logs name users, lists and items by id: no email, name, title, note or token. Requests are logged without their query, which holds searches, shared links and the OIDC login code. The `debug` level may show the addresses of pages that could not be read
+- Feed addresses are secrets in a URL: request logs leave them out at every level, responses are `Cache-Control: no-store`, and the feed does not repeat its own address. A reverse proxy's access log still has them
+- Secrets (OIDC client secret) can be read from files, for Docker secrets
+
+## 11. Licence
+
+AGPL-3.0-or-later. Under section 7(b), the about page must keep the author attribution ("délire by Damien Riquet", with a link). No CLA or DCO: contributions come in under the project licence. A short trademark note asks forks to rename.
+
+## 12. Releases
+
+**v1**
+- Local and OIDC login, first-run setup, admin users/sessions/settings, CLI admin and token commands
+- Lists, members, permissions (viewer, editor, owner)
+- Items: add by URL or full, metadata, reading time and thumbnail fetch, dedup, refresh, edit, move, delete
+- Per-member status (unread, archived with a reason), deadlines, unarchive, undo, snooze, ranking
+- Favourites and notes
+- Sidebar navigation; Unread, Favourites, Archive, Browse with search filters, Tags; PWA with share target, bookmarklet, keyboard shortcuts
+- REST API with OpenAPI, MCP over stdio and HTTP, API tokens
+- Atom feed per list, at a secret address per member
+- Sources: remote feeds read into a list every hour
+- `delire backup`, JSON export
+- English and French
+- Binary, Docker image, docs
+
+**Later**
+- Stats per list (per importance and source: read, not interesting, expired, favourites), and reading stats for me
+- JSON import (§8); then bookmarks HTML (Netscape format, which browsers and Karakeep export) and wallabag
+- Browser extension (Firefox, Chromium) to add the current page
+- MCP OAuth so remote clients connect without a pasted token
+- Command-line client for users (`delire add`, `delire list`)
+- Trusted-header (forward auth) login, TOTP for local accounts
+- Email verification, and changing my email address
+- Webhooks
+- SQLite FTS5 search
+- Tag management page (rename, merge)
+- Public read-only list page, opt-in per list
+- Paste several URLs at once in the add form

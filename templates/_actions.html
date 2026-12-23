@@ -1,0 +1,16 @@
+<form class="actions{% if undo %} undo{% endif %}" method="post" action="/items/{{ id }}/status" hx-post="/items/{{ id }}/status" hx-swap="outerHTML">
+  <input type="hidden" name="csrf" value="{{ ctx.csrf }}">
+  <input type="hidden" name="back" value="{{ back }}">
+  {% if undo %}
+  <span class="archived">{{ ctx.t("item-archived") }}</span>
+  <button class="done" name="status" value="unread">{{ ctx.t("item-undo") }}</button>
+  {#- Removes the card after a few seconds. `delete` ignores the answer: any cheap 200 does.
+      Undo swaps this form out first, and htmx skips requests from detached elements. #}
+  <span hidden hx-get="/healthz" hx-trigger="load delay:5s" hx-target="closest li" hx-swap="delete"></span>
+  {% else if unread %}
+  <input type="hidden" name="status" value="archived">
+  <button class="done" name="reason" value="read" title="{{ ctx.t("item-done") }}"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="m4 12.5 5 5L20 6.5"/></svg>{{ ctx.t("item-done") }}</button>
+  {% else %}
+  <button class="done" name="status" value="unread" title="{{ ctx.t("item-unarchive") }}"><svg class="icon-only" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M8.5 4.5 4 9l4.5 4.5M4 9h10.5a5.25 5.25 0 0 1 0 10.5H11"/></svg>{{ ctx.t("item-unarchive") }}</button>
+  {% endif %}
+</form>

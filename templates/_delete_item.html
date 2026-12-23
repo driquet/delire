@@ -1,0 +1,10 @@
+{#- Deleting asks first. The button that opens it has popovertarget="delete-item". -#}
+<div class="panel ask" id="delete-item" popover role="dialog" aria-labelledby="delete-item-title">
+  <h2 id="delete-item-title">{{ ctx.t("item-delete-title") }}</h2>
+  <p>{{ ctx.t("item-delete-warning") }}</p>
+  <form class="form-actions" method="post" action="/items/{{ id }}/delete">
+    <input type="hidden" name="csrf" value="{{ ctx.csrf }}">
+    <button type="button" popovertarget="delete-item" popovertargetaction="hide">{{ ctx.t("cancel") }}</button>
+    <button class="primary destroy" type="submit">{{ ctx.t("item-delete") }}</button>
+  </form>
+</div>

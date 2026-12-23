@@ -1,0 +1,109 @@
+{% extends "base.html" %}
+{% import "_icons.html" as icons %}
+{% block title %}{{ card.item.title }}{% endblock %}
+{% block content %}
+{% let id = card.item.id.as_str() %}
+{% let detail = true %}
+{% let unread = card.status == Status::Unread %}
+<article class="panel item">
+  <div class="item-head">
+    {% include "_meta.html" %}
+    <h1>{{ card.item.title }}</h1>
+    {% if card.item.thumbnail %}<img class="thumb" src="/api/v1/items/{{ id }}/thumbnail" alt="" width="72" height="72">{% endif %}
+    <dl class="details">
+      <div><dt>{{ ctx.t("item-added-by") }}</dt> <dd>{{ added_by }}</dd></div>
+      <div><dt>{{ ctx.t("item-added-on") }}</dt> <dd>{{ ctx.time(card.item.created_at) }}</dd></div>
+      <div><dt>{{ ctx.t("field-list") }}</dt> <dd>{{ list }}</dd></div>
+      {% if let Some(date) = expires_on %}<div><dt>{{ ctx.t("item-expires-on") }}</dt> <dd>{{ date }}</dd></div>{% endif %}
+    </dl>
+  </div>
+  <div class="item-open">
+    {#- app.js moves to the feedback once this is clicked. -#}
+    <a class="button primary" href="{{ card.item.url }}" target="_blank" rel="noopener noreferrer" data-open>{{ ctx.t("item-open") }}{% call icons::external() %}{% endcall %}</a>
+    {% let favourite = card.favourite %}
+    {% include "_star.html" %}
+    {% include "_snooze.html" %}
+  </div>
+  {% if let Some(why) = card.item.why %}
+  <h2>{{ why_by }}</h2>
+  <p class="why">{{ why }}</p>
+  {% endif %}
+  {% if let Some(summary) = card.item.summary %}
+  <h2>{{ ctx.t("field-summary") }}</h2>
+  <p class="summary">{{ summary }}</p>
+  {% endif %}
+  {% if !card.tags.is_empty() %}
+  <ul class="tags small">
+    {% for (tag, href) in card.tags %}<li><a href="{{ href }}">{{ tag }}</a></li>{% endfor %}
+  </ul>
+  {% endif %}
+  {% if let Some((text, href)) = more_from %}<p class="more-from"><a href="{{ href }}">{{ text }}</a></p>{% endif %}
+</article>
+{#- One form: Done keeps what is typed in the note. The note also saves as I type (app.js shows how
+    that went): one request at a time, then the latest text, so an older one never lands last. No
+    answer is swapped in. -#}
+<section class="panel feedback" tabindex="-1">
+  <h2>{{ ctx.t("item-feedback") }}</h2>
+  <form method="post" action="/items/{{ id }}/note" id="feedback-form">
+    <input type="hidden" name="csrf" value="{{ ctx.csrf }}">
+    <input type="hidden" name="back" value="{{ back }}">
+    <label>{{ ctx.t("note-title") }}
+      <textarea name="note" rows="3" maxlength="2000" placeholder="{{ ctx.t("note-placeholder") }}" hx-post="/items/{{ id }}/note" hx-trigger="input delay:800ms, change, save" hx-sync="this:queue last" hx-swap="none" hx-request='{"timeout": 15000}'>{% if let Some(note) = card.note %}{{ note }}{% endif %}</textarea>
+    </label>
+    <p class="note-state" role="status" data-saving="{{ ctx.t("note-saving") }}" data-saved="{{ ctx.t("note-saved") }}" data-failed="{{ ctx.t("note-failed") }}"></p>
+    <div class="form-actions">
+      <button class="quiet save-note">{{ ctx.t("note-save") }}</button>
+      {% if unread %}
+      <input type="hidden" name="status" value="archived">
+      <button formaction="/items/{{ id }}/status" name="reason" value="not_interesting">{{ ctx.t("item-not-interesting") }}</button>
+      <button class="primary" formaction="/items/{{ id }}/status" name="reason" value="read">{{ ctx.t("item-done") }}</button>
+      {% else %}
+      <button formaction="/items/{{ id }}/status" name="status" value="unread">{{ ctx.t("item-unarchive") }}</button>
+      {% endif %}
+    </div>
+  </form>
+</section>
+{#- Alone on the list, the members' states are only mine, shown above. -#}
+{% if states.len() > 1 %}
+<section class="panel">
+  <h2>{{ ctx.t("members-title") }}</h2>
+  <ul class="rows members">
+    {% for member in states %}
+    <li>
+      <div>
+        <strong>{{ member.name }}</strong>
+        {% if let Some(reason) = member.reason %}<small>{{ ctx.t(reason.key()) }}</small>{% else %}<small>{{ ctx.t(member.status.key()) }}</small>{% endif %}
+        {% if let Some(note) = member.note %}<p>{{ note }}</p>{% endif %}
+      </div>
+      {% if member.favourite %}<span class="fav" role="img" aria-label="{{ ctx.t("item-favourite") }}">★</span>{% endif %}
+    </li>
+    {% endfor %}
+  </ul>
+</section>
+{% endif %}
+{% if editor %}
+<div class="editing">
+  {% if writable.len() > 1 %}
+  {#- Its button sends the feedback form, as Done does, so moving keeps what is typed in the note. -#}
+  <div class="panel move">
+    <label>{{ ctx.t("field-list") }}
+      <select name="list_id" form="feedback-form" aria-describedby="move-hint">
+        {% for l in writable %}<option value="{{ l.id }}"{% if l.id == card.item.list_id %} selected{% endif %}>{{ l.name }}</option>{% endfor %}
+      </select>
+    </label>
+    <button form="feedback-form" formaction="/items/{{ id }}/move">{{ ctx.t("item-move") }}</button>
+    <p class="hint" id="move-hint">{{ ctx.t("item-move-hint") }}</p>
+  </div>
+  {% endif %}
+  <div class="form-actions">
+    <button class="danger" type="button" popovertarget="delete-item">{{ ctx.t("item-delete") }}</button>
+    {#- htmx swaps in the item alone and leaves the note as it is being typed. Without it, the button
+        sends the feedback form, note included, as Move does. -#}
+    <button class="refresh" form="feedback-form" formaction="/items/{{ id }}/refresh" title="{{ ctx.t("item-refresh-hint") }}" data-busy="{{ ctx.t("item-refresh-busy") }}" hx-post="/items/{{ id }}/refresh" hx-params="csrf" hx-sync="this:drop" hx-target=".item" hx-select=".item" hx-select-oob="#refresh-state:innerHTML" hx-swap="outerHTML">{{ ctx.t("item-refresh") }}</button>
+    <a class="button" href="/items/{{ id }}/edit">{{ ctx.t("item-edit") }}</a>
+  </div>
+  <p class="refresh-state" id="refresh-state" role="status" data-failed="{{ ctx.t("item-refresh-failed") }}">{{ refreshed }}</p>
+</div>
+{% include "_delete_item.html" %}
+{% endif %}
+{% endblock %}

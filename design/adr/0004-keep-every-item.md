@@ -1,0 +1,3 @@
+# Keep every item
+
+The first spec purged items nobody acted on, 180 days after they expired. It is dropped: délire deletes nothing on its own, and only an editor removes an item. An item that expired untouched is a clear signal for a curator; the item is also the list's memory of its URL, so an agent can never re-add something members already ignored (re-adding returns the existing item with every member's state). Archived items form each member's Archive. The cost is a database that only grows (about 1 KB per item, small for SQLite) and no automatic tidying: a list editor who wants less history deletes it by hand.

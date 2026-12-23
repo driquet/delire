@@ -1,0 +1,2 @@
+{#- `data-fill`: the whole field once this tag is picked. -#}
+{% for (tag, fill) in choices %}<button type="button" data-fill="{{ fill }}">{{ tag }}</button>{% endfor %}

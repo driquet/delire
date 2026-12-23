@@ -1,0 +1,17 @@
+# Changelog
+
+What changes for the people who use or run délire, newest version first. Versions follow [semantic versioning](https://semver.org); before 1.0.0, any `0.X.0` can change how things work.
+
+## 0.1.0
+
+The first alpha: complete enough to use every day, and likely to change. Back up before each update.
+
+- **Lists**, private or shared, whose members are viewers, editors or owners.
+- **Items** added by URL: title, source, summary, reading time and thumbnail are read from the page. The queue ranks them by importance and age, and what stays unread expires on its own.
+- **For each member**: their own archive, favourites, notes and snoozes.
+- **Search** with filters, tags, and keyboard shortcuts.
+- **Adding from anywhere**: a bookmarklet, the phone's share sheet once the site is installed as an app, or remote feeds read every hour. Each list can also be followed in a feed reader.
+- **For agents and scripts**: a REST API, an MCP server, and a skill that teaches an agent to use them.
+- **Accounts** with a password or through single sign-on (OIDC), and an administration area.
+- **To run it**: one static binary or a Docker image, an SQLite database, and `delire backup`. Each user can export their data as JSON.
+- In English and French.

@@ -1,0 +1,260 @@
+{% extends "base.html" %}
+{% import "_icons.html" as icons %}
+{% import "_when.html" as w %}
+{% block title %}{{ list.name }}{% endblock %}
+{% block content %}
+<p class="back"><a href="/lists">{{ ctx.t("lists-title") }}</a></p>
+<div class="list-head">
+  <h1>{% if let Some(icon) = list.icon %}{% call icons::list_icon(icon) %}{% endcall %} {% endif %}{{ list.name }}</h1>
+  <a class="button" href="/?list={{ list.id }}">{{ ctx.t("list-queue") }}</a>
+</div>
+<nav class="tabs" aria-label="{{ ctx.t("list-settings-open") }}">
+  {% for t in self.tabs() %}
+  <a href="{{ t.url(list.id) }}"{% if t == tab %} aria-current="page"{% endif %}>{{ ctx.t(t.key()) }}{% if t == Tab::Sources && self.failing() %} <span class="failing" role="img" aria-label="{{ ctx.t("sources-failing") }}" title="{{ ctx.t("sources-failing") }}">!</span>{% endif %}</a>
+  {% endfor %}
+</nav>
+{% if ctx.saved %}<p class="notice" role="status">{{ ctx.t("settings-saved") }}</p>{% endif %}
+{% if let Some(error) = error %}<p class="error" role="alert">{{ ctx.t(error) }}</p>{% endif %}
+
+{% if tab == Tab::General %}
+{% let ttls = self.ttls() %}
+{% if list.owned() %}
+<form class="panel instance" method="post" action="/lists/{{ list.id }}">
+  <input type="hidden" name="csrf" value="{{ ctx.csrf }}">
+  <section>
+    {% include "_list_name.html" %}
+    <label>{{ ctx.t("field-description") }}
+      <textarea name="description" rows="2" maxlength="500" aria-describedby="description-hint">{{ form.description }}</textarea>
+    </label>
+    <p class="hint" id="description-hint">{{ ctx.t("list-description-hint") }}</p>
+  </section>
+  <section>
+    <h2>{{ ctx.t("instance-expiry") }}</h2>
+    <p class="hint" id="ttl-hint">{{ ctx.t("list-ttl-hint") }}</p>
+    {% for (code, key, typed, _, default) in ttls %}
+    <div class="setting imp-{{ code }}">
+      <label for="ttl-{{ code }}">{{ ctx.t(key) }}</label>
+      <span class="days"><input id="ttl-{{ code }}" name="ttl_{{ code }}_days" type="number" min="1" max="3650" inputmode="numeric" value="{{ typed }}" placeholder="{{ default }}" aria-describedby="ttl-hint"> {{ ctx.t("days") }}</span>
+    </div>
+    {% endfor %}
+  </section>
+  <div class="form-actions"><button class="primary" type="submit">{{ ctx.t("settings-save") }}</button></div>
+</form>
+{% else %}
+{#- Only owners change a list: the others read what it is. -#}
+<section class="panel">
+  {% if let Some(d) = list.description %}
+  <h2>{{ ctx.t("field-description") }}</h2>
+  <p class="summary">{{ d }}</p>
+  {% endif %}
+  <h2>{{ ctx.t("instance-expiry") }}</h2>
+  <ul class="facts">
+    {% for (code, key, _, days, _) in ttls %}
+    <li class="imp-{{ code }}">{{ ctx.t(key) }} <span>{{ ctx.lang.t_n("span-days", *days) }}</span></li>
+    {% endfor %}
+  </ul>
+</section>
+{% endif %}
+
+{% if list.owned() %}
+<section class="panel">
+  <details class="fold destroy">
+    <summary>{{ ctx.t("list-delete") }}</summary>
+    <p>{{ ctx.t("list-delete-warning") }}</p>
+    <form method="post" action="/lists/{{ list.id }}/delete">
+      <input type="hidden" name="csrf" value="{{ ctx.csrf }}">
+      <div class="form-actions"><button class="primary destroy" type="submit">{{ ctx.t("list-delete-confirm") }}</button></div>
+    </form>
+  </details>
+</section>
+{% endif %}
+{% endif %}
+
+{% if tab == Tab::Sources %}
+<section class="panel">
+  <h2>{{ ctx.t("sources-title") }}</h2>
+  <p class="hint">{{ ctx.t("sources-hint") }}</p>
+  {% if !sources.is_empty() %}
+  <ul class="rows">
+    {% for s in sources %}
+    <li>
+      <span class="mark">{% call icons::list_icon("rss") %}{% endcall %}</span>
+      <div>
+        <strong>{{ s.name }}</strong>
+        <small>{{ s.url }}</small>
+        <small>{{ ctx.t(s.importance.key()) }}{% for tag in s.tags %} · {{ tag }}{% endfor %}</small>
+        {% if let Some(problem) = s.problem(ctx.lang) %}<small class="problem">{{ problem }}</small>{% endif %}
+        {% if s.waiting > 0 %}<small>{{ ctx.lang.t_n("source-waiting", *s.waiting) }}</small>{% endif %}
+        <small>{{ ctx.t("source-checked") }} {% call w::when(ctx, s.checked_at) %}{% endcall %}</small>
+      </div>
+      <div class="row-actions">
+        <button class="quiet" type="button" popovertarget="change-{{ s.id }}" aria-label="{{ ctx.t("source-change") }} {{ s.name }}">{{ ctx.t("source-change") }}</button>
+        <button class="quiet cross" type="button" popovertarget="remove-{{ s.id }}" aria-label="{{ ctx.t("source-remove") }} {{ s.name }}">{{ ctx.t("source-remove") }}</button>
+      </div>
+      <div class="panel ask" id="change-{{ s.id }}" popover role="dialog" aria-labelledby="change-{{ s.id }}-title">
+        <h2 id="change-{{ s.id }}-title">{{ s.name }}</h2>
+        <p>{{ ctx.t("source-change-hint") }}</p>
+        <form method="post" action="/lists/{{ list.id }}/sources/{{ s.id }}">
+          <input type="hidden" name="csrf" value="{{ ctx.csrf }}">
+          <label>{{ ctx.t("field-importance") }}
+            <select name="importance">
+              {% for i in Importance::ALL %}<option value="{{ i.code() }}"{% if i == s.importance %} selected{% endif %}>{{ ctx.t(i.key()) }}</option>{% endfor %}
+            </select>
+          </label>
+          <label>{{ ctx.t("field-tags") }}
+            <input name="tags" value="{{ s.tags.join(", ") }}" autocapitalize="none" autocomplete="off">
+          </label>
+          <div class="form-actions">
+            <button type="button" popovertarget="change-{{ s.id }}" popovertargetaction="hide">{{ ctx.t("cancel") }}</button>
+            <button class="primary" type="submit">{{ ctx.t("settings-save") }}</button>
+          </div>
+        </form>
+      </div>
+      <div class="panel ask" id="remove-{{ s.id }}" popover role="dialog" aria-labelledby="remove-{{ s.id }}-title">
+        <h2 id="remove-{{ s.id }}-title">{{ ctx.lang.t_args("source-remove-title", [("name", s.name.as_str())]) }}</h2>
+        <p>{{ ctx.t("source-remove-warning") }}</p>
+        <form class="form-actions" method="post" action="/lists/{{ list.id }}/sources/{{ s.id }}/remove">
+          <input type="hidden" name="csrf" value="{{ ctx.csrf }}">
+          <button type="button" popovertarget="remove-{{ s.id }}" popovertargetaction="hide">{{ ctx.t("cancel") }}</button>
+          <button class="primary destroy" type="submit">{{ ctx.t("source-remove") }}</button>
+        </form>
+      </div>
+    </li>
+    {% endfor %}
+  </ul>
+  {% endif %}
+  <details class="fold new"{% if error.is_some() %} open{% endif %}>
+    <summary>{{ ctx.t("source-add") }}</summary>
+    <form method="post" action="/lists/{{ list.id }}/sources">
+      <input type="hidden" name="csrf" value="{{ ctx.csrf }}">
+      <label>{{ ctx.t("source-url") }}
+        <input name="url" type="url" value="{{ source_form.url }}" required maxlength="2000" placeholder="https://" autocomplete="off" aria-describedby="source-url-hint">
+      </label>
+      <p class="hint" id="source-url-hint">{{ ctx.t("source-url-hint") }}</p>
+      <div class="field-grid">
+        <label>{{ ctx.t("field-importance") }}
+          <select name="importance">
+            {% for i in Importance::ALL %}<option value="{{ i.code() }}"{% if i == source_form.importance %} selected{% endif %}>{{ ctx.t(i.key()) }}</option>{% endfor %}
+          </select>
+        </label>
+        <label>{{ ctx.t("field-tags") }}
+          <input name="tags" value="{{ source_form.tags }}" autocapitalize="none" autocomplete="off">
+        </label>
+      </div>
+      <div class="form-actions"><button class="primary" type="submit" data-busy="{{ ctx.t("source-busy") }}">{{ ctx.t("source-add") }}</button></div>
+    </form>
+  </details>
+</section>
+{% endif %}
+
+{% if tab == Tab::Members %}
+<section class="panel">
+  <h2>{{ ctx.t("members-title") }}</h2>
+  <ul class="rows">
+    {% for m in members %}
+    {% let mine = m.user_id == me %}
+    {#- A list keeps at least one owner: the last one can be neither demoted nor removed. -#}
+    {% let last = m.permission == Permission::Owner && owners == 1 %}
+    {% let editable = list.owned() && !last %}
+    <li>
+      <span class="mark" aria-hidden="true">{{ crate::web::initial(m.display_name) }}</span>
+      <div>
+        <strong>{{ m.display_name }}</strong>{% if mine %}<em>{{ ctx.t("member-you") }}</em>{% endif %}
+        {% if let Some(email) = m.email %}<small>{{ email }}</small>{% endif %}
+        {% if !editable %}<small>{{ ctx.t(m.permission.key()) }}</small>{% endif %}
+      </div>
+      {% if editable || (mine && !last) %}
+      <div class="row-actions">
+        {% if editable %}
+        <form method="post" action="/lists/{{ list.id }}/members/{{ m.user_id }}">
+          <input type="hidden" name="csrf" value="{{ ctx.csrf }}">
+          <select name="permission" data-submit aria-label="{{ ctx.t("member-permission") }} {{ m.display_name }}">
+            {% for p in Permission::ALL %}<option value="{{ p.code() }}"{% if p == m.permission %} selected{% endif %}>{{ ctx.t(p.key()) }}</option>{% endfor %}
+          </select>
+          <noscript><button class="quiet" type="submit">{{ ctx.t("settings-save") }}</button></noscript>
+        </form>
+        {% endif %}
+        {% if mine %}
+        <button class="quiet" type="button" popovertarget="remove-{{ loop.index }}">{{ ctx.t("member-leave") }}</button>
+        {% else %}
+        <button class="quiet cross" type="button" popovertarget="remove-{{ loop.index }}" aria-label="{{ ctx.t("member-remove") }} {{ m.display_name }}">{{ ctx.t("member-remove") }}</button>
+        {% endif %}
+      </div>
+      <div class="panel ask" id="remove-{{ loop.index }}" popover role="dialog" aria-labelledby="remove-{{ loop.index }}-title">
+        <h2 id="remove-{{ loop.index }}-title">{% if mine %}{{ ctx.lang.t_args("member-leave-title", [("list", list.name.as_str())]) }}{% else %}{{ ctx.lang.t_args("member-remove-title", [("name", m.display_name.as_str())]) }}{% endif %}</h2>
+        <p>{% if mine %}{{ ctx.t("member-leave-warning") }}{% else %}{{ ctx.t("member-remove-warning") }}{% endif %}</p>
+        <form class="form-actions" method="post" action="/lists/{{ list.id }}/members/{{ m.user_id }}/remove">
+          <input type="hidden" name="csrf" value="{{ ctx.csrf }}">
+          <button type="button" popovertarget="remove-{{ loop.index }}" popovertargetaction="hide">{{ ctx.t("cancel") }}</button>
+          <button class="primary destroy" type="submit">{% if mine %}{{ ctx.t("member-leave") }}{% else %}{{ ctx.t("member-remove") }}{% endif %}</button>
+        </form>
+      </div>
+      {% endif %}
+    </li>
+    {% endfor %}
+  </ul>
+  {% if list.owned() %}
+  <details class="fold new"{% if error.is_some() %} open{% endif %}>
+    <summary>{{ ctx.t("member-add") }}</summary>
+    <form method="post" action="/lists/{{ list.id }}/members">
+      <input type="hidden" name="csrf" value="{{ ctx.csrf }}">
+      <div class="field-grid">
+        <label>{{ ctx.t("field-email") }}
+          <input name="email" type="email" required maxlength="254" autocomplete="off" autocapitalize="none" spellcheck="false">
+        </label>
+        <label>{{ ctx.t("member-permission") }}
+          <select name="permission" aria-describedby="permission-hint">
+            {% for p in Permission::ALL %}<option value="{{ p.code() }}">{{ ctx.t(p.key()) }}</option>{% endfor %}
+          </select>
+        </label>
+      </div>
+      <p class="hint" id="permission-hint">{{ ctx.t("member-add-hint") }}</p>
+      <div class="form-actions"><button class="primary" type="submit">{{ ctx.t("member-add") }}</button></div>
+    </form>
+  </details>
+  {% endif %}
+</section>
+
+{% endif %}
+
+{% if tab == Tab::Follow %}
+<section class="panel">
+  <h2>{{ ctx.t("feed-title") }}</h2>
+  {% if let Some(address) = new_feed %}
+  <p class="notice" role="status">{{ ctx.t("feed-created") }}<code class="secret">{{ address }}</code></p>
+  {% endif %}
+  <p class="hint">{{ ctx.t("feed-hint") }}</p>
+  {% if let Some(at) = feed %}
+  <ul class="rows">
+    <li>
+      <span class="mark">{% call w::key() %}{% endcall %}</span>
+      <div>
+        <strong>{{ ctx.t("feed-address") }}</strong>
+        <small>{{ ctx.t("feed-created-at") }} {% call w::when(ctx, at) %}{% endcall %}</small>
+      </div>
+      <div class="row-actions">
+        <button class="quiet" type="button" popovertarget="replace-feed">{{ ctx.t("feed-replace") }}</button>
+        <button class="quiet" type="button" popovertarget="remove-feed">{{ ctx.t("feed-remove") }}</button>
+      </div>
+      {% for (does, action) in [("replace", "feed"), ("remove", "feed/remove")] %}
+      <div class="panel ask" id="{{ does }}-feed" popover role="dialog" aria-labelledby="{{ does }}-feed-title">
+        <h2 id="{{ does }}-feed-title">{{ ctx.t(&format!("feed-{does}-title")) }}</h2>
+        <p>{{ ctx.t(&format!("feed-{does}-warning")) }}</p>
+        <form class="form-actions" method="post" action="/lists/{{ list.id }}/{{ action }}">
+          <input type="hidden" name="csrf" value="{{ ctx.csrf }}">
+          <button type="button" popovertarget="{{ does }}-feed" popovertargetaction="hide">{{ ctx.t("cancel") }}</button>
+          <button class="primary destroy" type="submit">{{ ctx.t(&format!("feed-{does}")) }}</button>
+        </form>
+      </div>
+      {% endfor %}
+    </li>
+  </ul>
+  {% else %}
+  <form method="post" action="/lists/{{ list.id }}/feed">
+    <input type="hidden" name="csrf" value="{{ ctx.csrf }}">
+    <div class="form-actions"><button class="primary" type="submit">{{ ctx.t("feed-create") }}</button></div>
+  </form>
+  {% endif %}
+</section>
+{% endif %}
+{% endblock %}

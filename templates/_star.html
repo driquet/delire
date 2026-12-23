@@ -1,0 +1,7 @@
+<form class="star" method="post" action="/items/{{ id }}/favourite"{% if !detail %} hx-post="/items/{{ id }}/favourite" hx-swap="outerHTML"{% endif %}>
+  <input type="hidden" name="csrf" value="{{ ctx.csrf }}">
+  <input type="hidden" name="back" value="{{ back }}">
+  <button name="favourite" value="{{ !favourite }}" aria-pressed="{{ favourite }}" aria-label="{{ ctx.t("item-favourite") }}" title="{{ ctx.t("item-favourite") }}">
+    <svg viewBox="0 0 24 24" width="18" height="18" fill="{% if favourite %}currentColor{% else %}none{% endif %}" stroke="currentColor" stroke-width="2" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="m12 2 3.1 6.3 6.9 1-5 4.9 1.2 6.8-6.2-3.2-6.2 3.2L7 14.2 2 9.3l6.9-1Z"/></svg>
+  </button>
+</form>

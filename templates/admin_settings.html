@@ -1,0 +1,56 @@
+{% extends "base.html" %}
+{% block title %}{{ ctx.t("admin-title") }}{% endblock %}
+{% block content %}
+{% include "_admin_tabs.html" %}
+{% if let Some(error) = error %}<p class="error" role="alert">{{ ctx.t(error) }}</p>{% endif %}
+
+<form class="panel instance" method="post" action="/admin">
+  <input type="hidden" name="csrf" value="{{ ctx.csrf }}">
+  <section>
+    <label>{{ ctx.t("instance-name") }}
+      <input name="name" value="{{ form.name }}" required maxlength="50">
+    </label>
+    <div class="setting">
+      <div>
+        <label for="signup">{{ ctx.t("instance-signup") }}</label>
+        <p class="hint" id="signup-hint">{{ ctx.t("instance-signup-hint") }}{% if !local %} {{ ctx.t("instance-signup-no-local") }}{% endif %}</p>
+      </div>
+      <input class="switch" id="signup" name="signup" type="checkbox" role="switch" value="true" aria-describedby="signup-hint"{% if form.signup.is_some() %} checked{% endif %}>
+    </div>
+  </section>
+  <section>
+    <h2>{{ ctx.t("instance-expiry") }}</h2>
+    <p class="hint" id="ttl-hint">{{ ctx.t("instance-ttl-hint") }}</p>
+    <div class="setting imp-high">
+      <label for="ttl-high">{{ ctx.t("importance-high") }}</label>
+      <span class="days"><input id="ttl-high" name="ttl_high_days" type="number" min="1" max="3650" inputmode="numeric" required value="{{ form.ttl_high_days }}" aria-describedby="ttl-hint"> {{ ctx.t("days") }}</span>
+    </div>
+    <div class="setting imp-normal">
+      <label for="ttl-normal">{{ ctx.t("importance-normal") }}</label>
+      <span class="days"><input id="ttl-normal" name="ttl_normal_days" type="number" min="1" max="3650" inputmode="numeric" required value="{{ form.ttl_normal_days }}" aria-describedby="ttl-hint"> {{ ctx.t("days") }}</span>
+    </div>
+    <div class="setting imp-low">
+      <label for="ttl-low">{{ ctx.t("importance-low") }}</label>
+      <span class="days"><input id="ttl-low" name="ttl_low_days" type="number" min="1" max="3650" inputmode="numeric" required value="{{ form.ttl_low_days }}" aria-describedby="ttl-hint"> {{ ctx.t("days") }}</span>
+    </div>
+    <div class="setting">
+      <div>
+        <label for="snooze">{{ ctx.t("instance-snooze") }}</label>
+        <p class="hint" id="snooze-hint">{{ ctx.t("instance-snooze-hint") }}</p>
+      </div>
+      <span class="days"><input id="snooze" name="snooze_days" type="number" min="1" max="3650" inputmode="numeric" value="{{ form.snooze_days }}" aria-describedby="snooze-hint"> {{ ctx.t("days") }}</span>
+    </div>
+  </section>
+  <section>
+    <h2>{{ ctx.t("instance-sessions") }}</h2>
+    <div class="setting">
+      <div>
+        <label for="session">{{ ctx.t("instance-session") }}</label>
+        <p class="hint" id="session-hint">{{ ctx.t("instance-session-hint") }}</p>
+      </div>
+      <span class="days"><input id="session" name="session_days" type="number" min="1" max="3650" inputmode="numeric" value="{{ form.session_days }}" placeholder="{{ config_session_days }}" aria-describedby="session-hint"> {{ ctx.t("days") }}</span>
+    </div>
+  </section>
+  <div class="form-actions"><button class="primary" type="submit">{{ ctx.t("settings-save") }}</button></div>
+</form>
+{% endblock %}

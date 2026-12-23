@@ -1,0 +1,101 @@
+{% extends "base.html" %}
+{% import "_icons.html" as icons %}
+{% block title %}{{ heading }}{% endblock %}
+{% block content %}
+{% let random = page == Page::Unread && !cards.is_empty() %}
+<div class="page-head">
+  {#- For screen readers: the sidebar, or the top bar on phones, shows where we are. -#}
+  <h1>{{ heading }}</h1>
+  {% if !can_add %}
+  <span class="add" title="{{ ctx.t("add-forbidden") }}"><button class="add-off" type="button" disabled>{{ ctx.t("add-submit") }}</button></span>
+  {% else %}
+  {#- Open, the summary turns into the form's close button. -#}
+  <details class="add"{% if error.is_some() || (query.add && welcome) %} open{% endif %}>
+    <summary aria-label="{{ ctx.t("add-title") }}">{{ ctx.t("add-submit") }}</summary>
+    <form class="panel item-form" method="post" action="/items">
+      <input type="hidden" name="csrf" value="{{ ctx.csrf }}">
+      <input type="hidden" name="back" value="{{ back }}">
+      <h2>{{ ctx.t("add-title") }}</h2>
+      {% if let Some(error) = error %}<p class="error" role="alert">{{ ctx.t(error) }}</p>{% endif %}
+      {% let adding = true %}
+      {% include "_item_fields.html" %}
+      <div class="form-actions"><button class="primary" type="submit" data-busy="{{ ctx.t("add-busy") }}">{{ ctx.t("add-submit") }}</button></div>
+    </form>
+  </details>
+  {% endif %}
+</div>
+{% if let Some(summary) = summary %}<p class="queue-summary">{{ summary }}</p>{% endif %}
+<form class="filters" method="get" action="/" role="search">
+  <div class="search">
+    <input name="q" type="search" value="{{ q }}" placeholder="tag:nlp -is:archived" aria-label="{{ ctx.t("filter-q") }}">
+    <button type="submit" aria-label="{{ ctx.t("filter-submit") }}" title="{{ ctx.t("filter-submit") }}"><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><circle cx="11" cy="11" r="7"/><path d="m20 20-4-4"/></svg></button>
+  </div>
+  {#- Marked when a sort other than the page's own is picked. -#}
+  <button type="button" class="icon-button search-options{% if sort != page.sort() %} active{% endif %}" popovertarget="search-options" aria-label="{{ ctx.t("search-options") }}" title="{{ ctx.t("search-options") }}"><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M4 7h9M19 7h1M4 17h1M11 17h9"/><circle cx="16" cy="7" r="2.5"/><circle cx="8" cy="17" r="2.5"/></svg></button>
+  {% if random %}
+  <a class="icon-button" href="/random{% if !query.list.is_empty() %}?list={{ query.list }}{% endif %}" aria-label="{{ ctx.t("random-title") }}" title="{{ ctx.t("random-title") }}"><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><rect x="3.5" y="3.5" width="17" height="17" rx="4"/><path stroke-width="2.6" d="M8.5 8.5h.01M15.5 8.5h.01M12 12h.01M8.5 15.5h.01M15.5 15.5h.01"/></svg></a>
+  {% endif %}
+  {% for l in lists %}{% if query.list == l.id %}
+  <a class="icon-button" href="/lists/{{ l.id }}" aria-label="{{ ctx.t("list-settings-open") }}" title="{{ ctx.t("list-settings-open") }}">{% call icons::gear(20) %}{% endcall %}</a>
+  {% endif %}{% endfor %}
+  <div id="search-options" class="panel options" popover>
+    {% if lists.len() > 1 %}
+    <label>{{ ctx.t("field-list") }}
+      <select name="list" data-submit>
+        <option value="">{{ ctx.t("lists-all") }}</option>
+        {% for l in lists %}
+        <option value="{{ l.id }}"{% if query.list == l.id %} selected{% endif %}>{{ l.name }}</option>
+        {% endfor %}
+      </select>
+    </label>
+    {% endif %}
+    <label>{{ ctx.t("sort-label") }}
+      <select name="sort" data-submit>
+        {% for s in Sort::ALL %}
+        <option value="{{ s.code() }}"{% if sort == s %} selected{% endif %}>{{ ctx.t(s.key()) }}</option>
+        {% endfor %}
+      </select>
+    </label>
+    <button type="button" class="quiet" popovertarget="search-help">{{ ctx.t("search-help-title") }}</button>
+  </div>
+</form>
+<div id="search-help" class="panel help-popover" popover>
+  <h2>{{ ctx.t("search-help-title") }}</h2>
+  <dl>
+    <dt><code>rust "large models"</code></dt><dd>{{ ctx.t("search-help-words") }}</dd>
+    <dt><code>-tag:nlp</code></dt><dd>{{ ctx.t("search-help-not") }}</dd>
+    <dt><code>is:unread</code>, <code>is:archived</code></dt><dd>{{ ctx.t("search-help-status") }}</dd>
+    <dt><code>is:fav</code></dt><dd>{{ ctx.t("search-help-fav") }}</dd>
+    <dt><code>has:note</code></dt><dd>{{ ctx.t("search-help-note") }}</dd>
+    <dt><code>is:new</code></dt><dd>{{ ctx.t("search-help-new") }}</dd>
+    <dt><code>reason:read</code>, <code>reason:not_interesting</code>, <code>reason:expired</code></dt><dd>{{ ctx.t("search-help-reason") }}</dd>
+    <dt><code>importance:must</code> (<code>high</code>, <code>normal</code>, <code>low</code>)</dt><dd>{{ ctx.t("search-help-importance") }}</dd>
+    <dt><code>type:paper</code> (<code>article</code>, <code>post</code>, <code>video</code>, <code>rss</code>, <code>other</code>)</dt><dd>{{ ctx.t("search-help-type") }}</dd>
+    <dt><code>tag:nlp</code></dt><dd>{{ ctx.t("search-help-tag") }}</dd>
+    <dt><code>is:tagged</code></dt><dd>{{ ctx.t("search-help-tagged") }}</dd>
+    <dt><code>title:rust</code></dt><dd>{{ ctx.t("search-help-in-title") }}</dd>
+    <dt><code>url:github.com</code></dt><dd>{{ ctx.t("search-help-url") }}</dd>
+    <dt><code>source:arxiv</code></dt><dd>{{ ctx.t("search-help-source") }}</dd>
+    <dt><code>by:alice</code></dt><dd>{{ ctx.t("search-help-by") }}</dd>
+    <dt><code>age:&lt;7d</code>, <code>age:&gt;2w</code></dt><dd>{{ ctx.t("search-help-age") }}</dd>
+  </dl>
+</div>
+{% if !unknown.is_empty() %}<p class="error" role="alert">{{ ctx.t("search-unknown") }} {{ unknown.join(" ") }}</p>{% endif %}
+{% if lists.is_empty() %}
+<p class="empty"><a href="/lists">{{ ctx.t("home-no-lists") }}</a></p>
+{% else if welcome %}
+<div class="empty welcome">
+  <p>{{ ctx.t("home-welcome") }}</p>
+  {% if can_add %}<a class="button primary" href="/?add=true">{{ ctx.t("home-welcome-add") }}</a>{% endif %}
+</div>
+{% else if cards.is_empty() %}
+<p class="empty">{% if page == Page::Unread %}{{ ctx.t("home-empty") }}{% else %}{{ ctx.t("browse-empty") }}{% endif %}</p>
+{% else %}
+<ol class="queue">
+  {% for card in cards %}
+  {% let detail = false %}
+  {% include "_card.html" %}
+  {% endfor %}
+</ol>
+{% endif %}
+{% endblock %}

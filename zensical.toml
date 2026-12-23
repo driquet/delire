@@ -1,0 +1,81 @@
+[project]
+site_name = "délire"
+site_url = "https://driquet.github.io/delire/"
+site_description = "A self-hosted reading queue that cleans itself"
+copyright = "délire by Damien Riquet, AGPL-3.0-or-later"
+extra_css = ["stylesheets/extra.css"]
+# Reload `make docs-serve` when a file the pages show changes too.
+watch = ["examples", "skills"]
+nav = [
+  { "Introduction" = "index.md" },
+  { "Installation" = [
+    { "Docker" = "installation/docker.md" },
+    { "Binary" = "installation/binary.md" },
+    { "Reverse proxy" = "installation/reverse-proxy.md" },
+  ] },
+  { "Configuration" = [
+    { "Reference" = "configuration/reference.md" },
+    { "Single sign-on" = "configuration/sso.md" },
+  ] },
+  { "Using délire" = [
+    { "Lists and sharing" = "using/lists.md" },
+    { "Items and expiry" = "using/items.md" },
+    { "Adding links" = "using/adding.md" },
+    { "Search" = "using/search.md" },
+    { "Feeds" = "using/feeds.md" },
+  ] },
+  { "Integrations" = [
+    { "API and tokens" = "integrations/api.md" },
+    { "Agents over MCP" = "integrations/agents.md" },
+    { "Command line" = "integrations/cli.md" },
+  ] },
+  { "Administration" = [
+    { "Users and settings" = "administration/users.md" },
+    { "Backup and upgrade" = "administration/backup.md" },
+    { "Logs" = "administration/logs.md" },
+    { "Security" = "administration/security.md" },
+    { "Troubleshooting" = "administration/troubleshooting.md" },
+  ] },
+]
+
+[project.theme]
+logo = "images/logo.svg"
+favicon = "images/logo.svg"
+font = false # no request to Google Fonts
+features = [
+  "content.code.copy",
+  "navigation.footer",
+  "navigation.top",
+]
+
+[[project.theme.palette]]
+media = "(prefers-color-scheme: light)"
+scheme = "default"
+primary = "white"
+accent = "deep purple"
+toggle.icon = "lucide/moon"
+toggle.name = "Dark mode"
+
+[[project.theme.palette]]
+media = "(prefers-color-scheme: dark)"
+scheme = "slate"
+primary = "black"
+accent = "deep purple"
+toggle.icon = "lucide/sun"
+toggle.name = "Light mode"
+
+# Rather than repo_url, which makes every visitor's browser ask GitHub for the star count.
+[[project.extra.social]]
+icon = "fontawesome/brands/github"
+link = "https://github.com/driquet/delire"
+name = "Source code"
+
+[project.markdown_extensions.admonition]
+[project.markdown_extensions.tables]
+[project.markdown_extensions.toc]
+permalink = true
+[project.markdown_extensions.pymdownx.highlight]
+[project.markdown_extensions.pymdownx.superfences]
+# Shows the files in examples/ and skills/, with paths from the root of the repository.
+[project.markdown_extensions.pymdownx.snippets]
+check_paths = true

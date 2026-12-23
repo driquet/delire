@@ -1,0 +1,25 @@
+read.example.com {
+	# Optional: forward auth in front of délire's own login, here with Authelia. délire does not
+	# read the user it reports, so people log in to both. Without it, remove from
+	# here to the first closing brace.
+	#
+	# Left out are the paths requested without a browser login:
+	# - /api/* and /mcp: scripts and agents send a délire token, which délire checks. The API also
+	#   takes délire's own session, so it is never open.
+	# - /feeds/*: feed readers cannot log in; the secret in each address is what protects it.
+	# - /manifest.webmanifest: browsers fetch it without cookies, and need it to install the app.
+	#   It holds the instance's name and icons, nothing private.
+	# /healthz and /readyz stay behind it: a monitor can ask delire:8080 directly.
+	@login not path /api/* /mcp /feeds/* /manifest.webmanifest
+	forward_auth @login authelia:9091 {
+		uri /api/authz/forward-auth
+	}
+
+	# Caddy sets X-Forwarded-For to the client's address, for DELIRE_TRUST_PROXY=true. délire takes
+	# the last address in it: with another proxy in front of Caddy, that is the other proxy's.
+	reverse_proxy delire:8080
+
+	# Addresses under /feeds/ are secrets. If you turn on access logs with `log`, add
+	# `log_skip /feeds/*`. Caddy's error log, always on, still has those asked for while délire is
+	# down.
+}

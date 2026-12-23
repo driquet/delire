@@ -1,0 +1,94 @@
+<!DOCTYPE html>
+<html lang="{{ ctx.lang.code() }}" data-layout="{{ ctx.layout() }}" data-theme="{{ ctx.theme() }}" data-palette="{{ ctx.palette().code() }}">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <meta name="htmx-config" content='{"includeIndicatorStyles": false}'>
+  <title>{% block title %}{% endblock %} · {{ ctx.instance.name }}</title>
+  <link rel="icon" type="image/svg+xml" href="{{ crate::app::asset_url("favicon.svg") }}">
+  <link rel="apple-touch-icon" href="{{ crate::app::asset_url("apple-touch-icon.png") }}">
+  <link rel="manifest" href="/manifest.webmanifest">
+  {#- --page in app.css, in the scheme the page shows. -#}
+  {% let theme = ctx.theme() %}
+  {% if theme != "dark" %}<meta name="theme-color" content="{{ ctx.palette().page_light() }}"{% if theme == "system" %} media="(prefers-color-scheme: light)"{% endif %}>{% endif %}
+  {% if theme != "light" %}<meta name="theme-color" content="{{ ctx.palette().page_dark() }}"{% if theme == "system" %} media="(prefers-color-scheme: dark)"{% endif %}>{% endif %}
+  <link rel="stylesheet" href="{{ crate::app::asset_url("app.css") }}">
+  <script src="{{ crate::app::asset_url("htmx.min.js") }}" defer></script>
+  <script src="{{ crate::app::asset_url("app.js") }}" defer></script>
+</head>
+<body{% if ctx.nav.is_some() %} class="with-nav"{% endif %} hx-headers='{"X-CSRF-Token": "{{ ctx.csrf }}"}'>
+  {% if ctx.nav.is_some() %}
+  <header class="topbar">
+    <details class="menu">
+      <summary aria-label="{{ ctx.t("nav-menu") }}" title="{{ ctx.t("nav-menu") }}"><span aria-hidden="true">☰</span></summary>
+      {% include "_nav.html" %}
+    </details>
+    <span class="bar-title">{{ ctx.bar_title() }}</span>
+    {% include "_account_button.html" %}
+  </header>
+  <aside class="sidebar">
+    <a class="brand" href="/">{% include "_logo.html" %}<span class="brand-name">{{ ctx.instance.name }}</span></a>
+    {% include "_nav.html" %}
+  </aside>
+  <div class="account">{% include "_account_button.html" %}</div>
+  {% else %}
+  <header>
+    <a class="brand" href="/">{% include "_logo.html" %}<span class="brand-name">{{ ctx.instance.name }}</span></a>
+  </header>
+  {% endif %}
+  <main>
+    {% if !ctx.alerts.is_empty() %}
+    <div class="alerts">
+      {% for alert in ctx.alerts %}
+      <div class="notice alert" role="status">
+        <p>{% if let Some(url) = alert.url %}<a href="{{ url }}">{{ alert.message }}</a>{% else %}{{ alert.message }}{% endif %}</p>
+        <label class="dismiss" title="{{ ctx.t("alert-dismiss") }}"><input type="checkbox" aria-label="{{ ctx.t("alert-dismiss") }}"><span aria-hidden="true">×</span></label>
+      </div>
+      {% endfor %}
+    </div>
+    {% endif %}
+    {% block content %}{% endblock %}
+  </main>
+  <footer>
+    <a href="/about">{{ ctx.t("nav-about") }}</a>
+    {#- Shown by app.js, which the shortcuts need. -#}
+    {% if ctx.nav.is_some() %}<button type="button" popovertarget="shortcuts" hidden>{{ ctx.t("shortcuts-title") }}</button>{% endif %}
+  </footer>
+  {% if let Some(nav) = ctx.nav %}
+  <div id="account-menu" class="panel account-menu" popover>
+    {% if let Some(user) = ctx.user %}
+    <p>{{ user.display_name }}<small>{{ user.email }}</small></p>
+    <nav class="nav" aria-label="{{ ctx.t("nav-account") }}">
+      <ul>
+        <li><a href="/settings"{% if nav.here == "settings" %} aria-current="page"{% endif %}>{{ ctx.t("nav-settings") }}</a></li>
+        {% if user.role == crate::auth::Role::Admin %}
+        <li><a href="/admin"{% if nav.here == "admin" %} aria-current="page"{% endif %}>{{ ctx.t("nav-admin") }}</a></li>
+        {% endif %}
+      </ul>
+      <ul>
+        <li>
+          <form method="post" action="/logout">
+            <input type="hidden" name="csrf" value="{{ ctx.csrf }}">
+            <button type="submit" class="link">{{ ctx.t("nav-logout") }}</button>
+          </form>
+        </li>
+      </ul>
+    </nav>
+    {% endif %}
+  </div>
+  <div id="shortcuts" class="panel help-popover" popover role="dialog" aria-labelledby="shortcuts-heading" tabindex="-1" autofocus>
+    <h2 id="shortcuts-heading">{{ ctx.t("shortcuts-title") }}</h2>
+    <dl>
+      <dt><kbd>j</kbd>, <kbd>k</kbd></dt><dd>{{ ctx.t("shortcuts-move") }}</dd>
+      <dt><kbd>o</kbd></dt><dd>{{ ctx.t("shortcuts-open") }}</dd>
+      <dt><kbd>d</kbd></dt><dd>{{ ctx.t("shortcuts-done") }}</dd>
+      <dt><kbd>s</kbd></dt><dd>{{ ctx.t("shortcuts-snooze") }}</dd>
+      <dt><kbd>f</kbd></dt><dd>{{ ctx.t("shortcuts-favourite") }}</dd>
+      <dt><kbd>/</kbd></dt><dd>{{ ctx.t("shortcuts-search") }}</dd>
+      <dt><kbd>?</kbd></dt><dd>{{ ctx.t("shortcuts-help") }}</dd>
+    </dl>
+  </div>
+  {% endif %}
+</body>
+</html>

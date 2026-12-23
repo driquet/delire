@@ -1,0 +1,6809 @@
+use axum::{
+    Router,
+    body::Body,
+    http::{HeaderMap, Method, Request, StatusCode, header},
+};
+use delire::{
+    app::{AppState, Clock, router},
+    config::Config,
+    db,
+    fetch::Fetcher,
+};
+use http_body_util::BodyExt;
+use serde_json::{Value, json};
+use tower::ServiceExt;
+
+const PASSWORD: &str = "correct horse";
+
+/// Never touches the network: pages come from the stub fetcher. Time only moves when a test
+/// advances the clock.
+async fn state(config: Config) -> AppState {
+    let mut state = AppState::new(db::memory().await.unwrap(), config);
+    state.fetcher = Fetcher::stub();
+    state.clock = Clock::frozen();
+    state
+}
+
+async fn app() -> Router {
+    router(state(Config::default()).await)
+}
+
+struct Res {
+    status: StatusCode,
+    headers: HeaderMap,
+    body: String,
+    bytes: Vec<u8>,
+}
+
+impl Res {
+    fn location(&self) -> &str {
+        self.headers[header::LOCATION].to_str().unwrap()
+    }
+
+    fn json(&self) -> Value {
+        serde_json::from_str(&self.body).unwrap()
+    }
+}
+
+async fn send(app: Router, req: Request<Body>) -> Res {
+    let res = app.oneshot(req).await.unwrap();
+    let status = res.status();
+    let headers = res.headers().clone();
+    let body = res.into_body().collect().await.unwrap().to_bytes();
+    Res {
+        status,
+        headers,
+        body: String::from_utf8_lossy(&body).into_owned(),
+        bytes: body.to_vec(),
+    }
+}
+
+async fn get(app: Router, uri: &str) -> Res {
+    send(app, Request::get(uri).body(Body::empty()).unwrap()).await
+}
+
+/// A client that keeps cookies between requests, like a browser.
+struct Browser {
+    app: Router,
+    cookies: Vec<(String, String)>,
+    accept_language: Option<&'static str>,
+}
+
+impl Browser {
+    fn new(app: &Router) -> Self {
+        Browser {
+            app: app.clone(),
+            cookies: Vec::new(),
+            accept_language: None,
+        }
+    }
+
+    fn cookie(&self, name: &str) -> Option<&str> {
+        self.cookies
+            .iter()
+            .find(|(k, _)| k == name)
+            .map(|(_, v)| v.as_str())
+    }
+
+    async fn send(&mut self, mut req: axum::http::request::Builder, body: Body) -> Res {
+        if !self.cookies.is_empty() {
+            let jar: Vec<String> = self
+                .cookies
+                .iter()
+                .map(|(k, v)| format!("{k}={v}"))
+                .collect();
+            req = req.header(header::COOKIE, jar.join("; "));
+        }
+        if let Some(lang) = self.accept_language {
+            req = req.header(header::ACCEPT_LANGUAGE, lang);
+        }
+        let res = send(self.app.clone(), req.body(body).unwrap()).await;
+        for set in res.headers.get_all(header::SET_COOKIE) {
+            let set = set.to_str().unwrap();
+            let (pair, attrs) = set.split_once(';').unwrap_or((set, ""));
+            let (k, v) = pair.split_once('=').unwrap();
+            self.cookies.retain(|(name, _)| name != k);
+            if !attrs.contains("Max-Age=0") {
+                self.cookies.push((k.to_owned(), v.to_owned()));
+            }
+        }
+        res
+    }
+
+    async fn get(&mut self, uri: &str) -> Res {
+        self.send(Request::get(uri), Body::empty()).await
+    }
+
+    async fn csrf(&mut self) -> String {
+        if self.cookie("delire_csrf").is_none() {
+            self.get("/about").await;
+        }
+        self.cookie("delire_csrf").unwrap().to_owned()
+    }
+
+    /// Posts a form, adding this browser's CSRF token.
+    async fn post(&mut self, uri: &str, form: &[(&str, &str)]) -> Res {
+        let csrf = self.csrf().await;
+        let mut fields = form.to_vec();
+        fields.push(("csrf", &csrf));
+        self.post_raw(uri, &fields).await
+    }
+
+    async fn post_raw(&mut self, uri: &str, fields: &[(&str, &str)]) -> Res {
+        let req =
+            Request::post(uri).header(header::CONTENT_TYPE, "application/x-www-form-urlencoded");
+        let body = serde_urlencoded::to_string(fields).unwrap();
+        self.send(req, Body::from(body)).await
+    }
+
+    /// Posts a form as htmx does, with this browser's CSRF token.
+    async fn post_htmx(&mut self, uri: &str, form: &[(&str, &str)]) -> Res {
+        let csrf = self.csrf().await;
+        let mut fields = form.to_vec();
+        fields.push(("csrf", &csrf));
+        let req = Request::post(uri)
+            .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+            .header("hx-request", "true");
+        let body = serde_urlencoded::to_string(fields).unwrap();
+        self.send(req, Body::from(body)).await
+    }
+
+    async fn json(&mut self, method: Method, uri: &str, value: Value, csrf: bool) -> Res {
+        // The clock is frozen, so ids alone order what is added, and only to the millisecond.
+        tokio::time::sleep(std::time::Duration::from_millis(2)).await;
+        let mut req = Request::builder()
+            .method(method)
+            .uri(uri)
+            .header(header::CONTENT_TYPE, "application/json");
+        if csrf {
+            req = req.header("x-csrf-token", self.csrf().await);
+        }
+        self.send(req, Body::from(value.to_string())).await
+    }
+
+    async fn login(&mut self, name: &str, password: &str) -> Res {
+        self.post("/login", &[("email", &mail(name)), ("password", password)])
+            .await
+    }
+}
+
+/// The email of the test user `name`; an address is kept as it is.
+fn mail(name: &str) -> String {
+    if name.contains('@') {
+        name.to_owned()
+    } else {
+        format!("{name}@mail.test")
+    }
+}
+
+/// Creates the admin `alice` through `/setup`; the returned browser is logged in.
+async fn setup(app: &Router) -> Browser {
+    let mut browser = Browser::new(app);
+    let res = browser
+        .post(
+            "/setup",
+            &[
+                ("email", "alice@mail.test"),
+                ("password", PASSWORD),
+                ("repeat", PASSWORD),
+            ],
+        )
+        .await;
+    assert_eq!(res.status, StatusCode::SEE_OTHER);
+    assert_eq!(res.location(), "/");
+    browser
+}
+
+/// The user `name`, with that id too.
+async fn add_user(state: &AppState, name: &str, password: &str) {
+    let hash = delire::auth::hash_password(password.into()).await.unwrap();
+    sqlx::query(
+        "INSERT INTO users (id, email, display_name, password_hash, role, language, created_at) \
+         VALUES (?1, ?1 || '@mail.test', ?1, ?2, 'user', 'en', '2026-01-01T00:00:00Z')",
+    )
+    .bind(name)
+    .bind(hash)
+    .execute(&state.db)
+    .await
+    .unwrap();
+}
+
+async fn list_names(state: &AppState, name: &str) -> Vec<String> {
+    sqlx::query_scalar(
+        "SELECT l.name FROM lists l JOIN memberships m ON m.list_id = l.id \
+         JOIN users u ON u.id = m.user_id \
+         WHERE u.display_name = ? AND m.permission = 'owner'",
+    )
+    .bind(name)
+    .fetch_all(&state.db)
+    .await
+    .unwrap()
+}
+
+#[tokio::test]
+async fn healthz_is_ok() {
+    assert_eq!(get(app().await, "/healthz").await.status, StatusCode::OK);
+}
+
+#[tokio::test]
+async fn readyz_follows_the_database() {
+    let state = state(Config::default()).await;
+    assert_eq!(
+        get(router(state.clone()), "/readyz").await.status,
+        StatusCode::OK
+    );
+    state.db.close().await;
+    assert_eq!(
+        get(router(state), "/readyz").await.status,
+        StatusCode::SERVICE_UNAVAILABLE
+    );
+}
+
+#[tokio::test]
+async fn openapi_lists_endpoints() {
+    let res = get(app().await, "/api/v1/openapi.json").await;
+    assert_eq!(res.status, StatusCode::OK);
+    let doc = res.json();
+    assert_eq!(doc["info"]["title"], "délire");
+    assert_eq!(doc["info"]["version"], env!("CARGO_PKG_VERSION"));
+    assert_eq!(doc["info"]["license"]["identifier"], "AGPL-3.0-or-later");
+    assert!(doc["paths"]["/healthz"]["get"].is_object());
+    assert!(doc["paths"]["/readyz"]["get"].is_object());
+    assert!(doc["paths"]["/api/v1/me"]["get"].is_object());
+    assert!(doc["paths"]["/api/v1/me"]["patch"].is_object());
+    assert!(doc["paths"]["/api/v1/lists/{id}/items"]["get"].is_object());
+    assert!(doc["paths"]["/api/v1/lists/{id}/items"]["post"].is_object());
+    for method in ["get", "patch", "delete"] {
+        assert!(doc["paths"]["/api/v1/items/{id}"][method].is_object());
+    }
+    let schemas = &doc["components"]["schemas"];
+    assert_eq!(schemas["Status"]["enum"], json!(["unread", "archived"]));
+    assert_eq!(
+        schemas["Reason"]["enum"],
+        json!(["read", "not_interesting", "expired"])
+    );
+    assert!(schemas["StatusChange"]["properties"]["reason"].is_object());
+    assert!(doc["paths"]["/api/v1/tokens"]["get"].is_object());
+    assert!(doc["paths"]["/api/v1/tokens"]["post"].is_object());
+    assert!(doc["paths"]["/api/v1/tokens/{id}"]["delete"].is_object());
+    assert!(doc["paths"]["/api/v1/items/{id}/status"]["put"].is_object());
+    assert!(doc["paths"]["/api/v1/items/{id}/favourite"]["put"].is_object());
+    assert!(doc["paths"]["/api/v1/items/{id}/note"]["put"].is_object());
+    assert!(doc["paths"]["/api/v1/items/{id}/refresh"]["post"].is_object());
+    assert!(doc["paths"]["/api/v1/tags"]["get"].is_object());
+    assert!(doc["paths"]["/api/v1/export"]["get"].is_object());
+    assert!(doc["paths"]["/api/v1/items/{id}/feedback"].is_null());
+    assert!(doc["paths"]["/api/v1/lists/{id}/feedback"].is_null());
+    assert!(schemas["ItemDetail"].is_object());
+    assert!(schemas["MemberState"]["properties"]["note"].is_object());
+    assert!(doc["paths"]["/api/v1/lists"]["get"].is_object());
+    assert!(doc["paths"]["/api/v1/lists"]["post"].is_object());
+    for method in ["get", "patch", "delete"] {
+        assert!(doc["paths"]["/api/v1/lists/{id}"][method].is_object());
+    }
+    assert!(doc["paths"]["/api/v1/lists/{id}/members"]["get"].is_object());
+    assert!(doc["paths"]["/api/v1/lists/{id}/members"]["post"].is_object());
+    for method in ["patch", "delete"] {
+        assert!(doc["paths"]["/api/v1/lists/{id}/members/{user_id}"][method].is_object());
+    }
+    assert!(doc["paths"]["/api/v1/lists/{id}/sources"]["get"].is_object());
+    assert!(doc["paths"]["/api/v1/lists/{id}/sources"]["post"].is_object());
+    for method in ["patch", "delete"] {
+        assert!(doc["paths"]["/api/v1/lists/{id}/sources/{source_id}"][method].is_object());
+    }
+    assert_eq!(
+        schemas["Permission"]["enum"],
+        json!(["viewer", "editor", "owner"])
+    );
+    assert!(schemas["ListView"]["properties"]["reader"].is_null());
+}
+
+#[tokio::test]
+async fn home_is_english_by_default() {
+    let app = app().await;
+    let mut alice = setup(&app).await;
+    let res = alice.get("/").await;
+    assert_eq!(res.status, StatusCode::OK);
+    assert!(res.body.contains(
+        r#"<html lang="en" data-layout="cards" data-theme="system" data-palette="delire">"#
+    ));
+    assert!(res.body.contains("Welcome!"));
+}
+
+#[tokio::test]
+async fn pages_follow_accept_language_when_logged_out() {
+    let req = Request::get("/about")
+        .header(header::ACCEPT_LANGUAGE, "fr-FR,fr;q=0.9,en;q=0.8")
+        .body(Body::empty())
+        .unwrap();
+    let res = send(app().await, req).await;
+    assert!(res.body.contains(r#"<html lang="fr""#));
+    assert!(res.body.contains("À propos"));
+}
+
+#[tokio::test]
+async fn about_has_version_licence_and_attribution() {
+    let res = get(app().await, "/about").await;
+    assert_eq!(res.status, StatusCode::OK);
+    assert!(res.body.contains(env!("CARGO_PKG_VERSION")));
+    assert!(res.body.contains("AGPL-3.0-or-later"));
+    assert!(
+        res.body
+            .contains(r#"<a href="https://github.com/driquet">Damien Riquet</a>"#)
+    );
+}
+
+#[tokio::test]
+async fn security_headers_without_hsts_by_default() {
+    let res = get(app().await, "/about").await;
+    let csp = res.headers[header::CONTENT_SECURITY_POLICY]
+        .to_str()
+        .unwrap();
+    assert!(csp.contains("script-src 'self'") && !csp.contains("unsafe-inline"));
+    assert_eq!(res.headers[header::X_FRAME_OPTIONS], "DENY");
+    assert_eq!(res.headers[header::X_CONTENT_TYPE_OPTIONS], "nosniff");
+    assert!(res.headers.get(header::STRICT_TRANSPORT_SECURITY).is_none());
+}
+
+#[tokio::test]
+async fn hsts_when_public_url_is_https() {
+    let config = Config {
+        public_url: Some("https://read.example.com".into()),
+        ..Config::default()
+    };
+    let res = get(router(state(config).await), "/about").await;
+    assert!(res.headers.get(header::STRICT_TRANSPORT_SECURITY).is_some());
+}
+
+#[tokio::test]
+async fn assets_are_served_with_their_type() {
+    let res = get(app().await, "/assets/app.css").await;
+    assert_eq!(res.status, StatusCode::OK);
+    assert_eq!(res.headers[header::CONTENT_TYPE], "text/css");
+    let res = get(app().await, "/assets/favicon.svg").await;
+    assert_eq!(res.headers[header::CONTENT_TYPE], "image/svg+xml");
+    assert_eq!(
+        get(app().await, "/assets/nope.js").await.status,
+        StatusCode::NOT_FOUND
+    );
+}
+
+#[tokio::test]
+async fn pages_link_assets_by_content_version() {
+    let body = get(app().await, "/setup").await.body;
+    let (_, rest) = body.split_once(r#"href="/assets/app.css?v="#).unwrap();
+    let version = &rest[..rest.find('"').unwrap()];
+    assert_eq!(version.len(), 8);
+    assert!(version.bytes().all(|b| b.is_ascii_hexdigit()));
+    let res = get(app().await, &format!("/assets/app.css?v={version}")).await;
+    assert_eq!(res.status, StatusCode::OK);
+}
+
+#[tokio::test]
+async fn pages_have_no_inline_styles_or_scripts() {
+    // The CSP allows only same-origin stylesheets and scripts.
+    let state = state(Config::default()).await;
+    let app = router(state.clone());
+    let mut pages = vec![get(app.clone(), "/setup").await.body];
+    let mut alice = setup(&app).await;
+    pages.push(get(app.clone(), "/login").await.body);
+    let list = default_list(&state, "alice").await;
+    let item = alice
+        .add_item(
+            &list,
+            json!({"url": "https://example.org", "why": "Because."}),
+        )
+        .await
+        .json();
+    alice.post("/settings/tokens", &[("name", "agent")]).await;
+    let page = format!("/items/{}", item["id"].as_str().unwrap());
+    let edit = format!("{page}/edit");
+    let settings = format!("/lists/{list}");
+    // A second list brings the list navigation and pickers.
+    alice.create_list(json!({"name": "Papers"})).await;
+    for uri in [
+        "/",
+        "/?q=is:new",
+        "/?q=is:fav",
+        "/?q=is:archived",
+        "/?q=",
+        "/settings",
+        "/settings/security",
+        "/settings/tokens",
+        "/about",
+        "/add",
+        "/lists",
+        &settings,
+        &page,
+        &edit,
+    ] {
+        let res = alice.get(uri).await;
+        assert_eq!(res.status, StatusCode::OK, "{uri}");
+        pages.push(res.body);
+    }
+    for body in pages {
+        assert!(!body.contains(" style="));
+        assert!(
+            body.match_indices("<script")
+                .all(|(at, _)| body[at..].starts_with("<script src=\"/assets/"))
+        );
+    }
+}
+
+#[tokio::test]
+async fn fresh_instance_goes_to_setup_once() {
+    let app = app().await;
+    let res = get(app.clone(), "/").await;
+    assert_eq!(res.status, StatusCode::SEE_OTHER);
+    assert_eq!(res.location(), "/setup");
+    assert_eq!(get(app.clone(), "/setup").await.status, StatusCode::OK);
+
+    let mut alice = setup(&app).await;
+    let me = alice.get("/api/v1/me").await.json();
+    assert_eq!(me["display_name"], "alice");
+    assert_eq!(me["role"], "admin");
+
+    // Once a user exists, setup is closed.
+    let mut other = Browser::new(&app);
+    assert_eq!(other.get("/").await.location(), "/login");
+    assert_eq!(other.get("/setup").await.location(), "/login");
+    let res = other
+        .post(
+            "/setup",
+            &[
+                ("email", "mallory@mail.test"),
+                ("password", PASSWORD),
+                ("repeat", PASSWORD),
+            ],
+        )
+        .await;
+    assert_eq!(res.status, StatusCode::FORBIDDEN);
+}
+
+#[tokio::test]
+async fn setup_validates_its_input() {
+    let app = app().await;
+    let mut browser = Browser::new(&app);
+    let res = browser
+        .post(
+            "/setup",
+            &[
+                ("email", "alice@mail.test"),
+                ("password", "short"),
+                ("repeat", "short"),
+            ],
+        )
+        .await;
+    assert_eq!(res.status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert!(res.body.contains("at least 8 characters"));
+    let res = browser
+        .post(
+            "/setup",
+            &[
+                ("email", "a b@mail.test"),
+                ("password", PASSWORD),
+                ("repeat", PASSWORD),
+            ],
+        )
+        .await;
+    assert_eq!(res.status, StatusCode::UNPROCESSABLE_ENTITY);
+    let typo = [("email", "alice@mail.test"), ("password", PASSWORD)];
+    let res = browser
+        .post(
+            "/setup",
+            &[&typo[..], &[("repeat", "correct hrose")]].concat(),
+        )
+        .await;
+    assert_eq!(res.status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert!(res.body.contains("not the same"));
+    assert_eq!(browser.get("/").await.location(), "/setup");
+}
+
+#[tokio::test]
+async fn login_and_logout() {
+    let app = app().await;
+    setup(&app).await;
+
+    let mut browser = Browser::new(&app);
+    let res = browser.login("alice", "wrong password").await;
+    assert_eq!(res.status, StatusCode::UNAUTHORIZED);
+    assert!(res.body.contains("Wrong email or password."));
+    let res = browser.login("nobody", PASSWORD).await;
+    assert_eq!(res.status, StatusCode::UNAUTHORIZED);
+
+    let res = browser.login("Alice", PASSWORD).await;
+    assert_eq!(res.status, StatusCode::SEE_OTHER);
+    let set: Vec<&str> = res
+        .headers
+        .get_all(header::SET_COOKIE)
+        .iter()
+        .map(|v| v.to_str().unwrap())
+        .collect();
+    let session = set
+        .iter()
+        .find(|c| c.starts_with("delire_session="))
+        .unwrap();
+    assert!(session.contains("HttpOnly") && session.contains("SameSite=Lax"));
+    assert!(session.contains("Secure"));
+    assert!(session.contains(&format!("Max-Age={}", 30 * 86_400)));
+    assert_eq!(browser.get("/").await.status, StatusCode::OK);
+
+    let token = browser.cookie("delire_session").unwrap().to_owned();
+    let res = browser.post("/logout", &[]).await;
+    assert_eq!(res.location(), "/login");
+    assert!(browser.cookie("delire_session").is_none());
+
+    // The old cookie is dead server-side too.
+    let req = Request::get("/api/v1/me")
+        .header(header::COOKIE, format!("delire_session={token}"))
+        .body(Body::empty())
+        .unwrap();
+    assert_eq!(send(app, req).await.status, StatusCode::UNAUTHORIZED);
+}
+
+#[tokio::test]
+async fn cookies_are_not_secure_on_plain_http() {
+    let config = Config {
+        public_url: Some("http://192.168.1.10:8080".into()),
+        ..Config::default()
+    };
+    let res = get(router(state(config).await), "/about").await;
+    let csrf = res.headers[header::SET_COOKIE].to_str().unwrap();
+    assert!(csrf.starts_with("delire_csrf=") && !csrf.contains("Secure"));
+}
+
+#[tokio::test]
+async fn forms_and_api_writes_need_the_csrf_token() {
+    let app = app().await;
+    let mut alice = setup(&app).await;
+
+    let res = alice.post_raw("/logout", &[]).await;
+    assert_eq!(
+        res.status,
+        StatusCode::UNPROCESSABLE_ENTITY,
+        "missing field"
+    );
+    let res = alice.post_raw("/logout", &[("csrf", "forged")]).await;
+    assert_eq!(res.status, StatusCode::FORBIDDEN);
+    assert_eq!(
+        alice.get("/").await.status,
+        StatusCode::OK,
+        "still logged in"
+    );
+
+    let mut fresh = Browser::new(&app);
+    let res = fresh
+        .post_raw(
+            "/login",
+            &[
+                ("csrf", ""),
+                ("email", "alice@mail.test"),
+                ("password", PASSWORD),
+            ],
+        )
+        .await;
+    assert_eq!(res.status, StatusCode::FORBIDDEN);
+
+    let patch = json!({ "display_name": "Al" });
+    let res = alice
+        .json(Method::PATCH, "/api/v1/me", patch.clone(), false)
+        .await;
+    assert_eq!(res.status, StatusCode::FORBIDDEN);
+    let res = alice.json(Method::PATCH, "/api/v1/me", patch, true).await;
+    assert_eq!(res.status, StatusCode::OK);
+}
+
+#[tokio::test]
+async fn login_is_rate_limited_per_account() {
+    let app = app().await;
+    setup(&app).await;
+    let mut browser = Browser::new(&app);
+    for _ in 0..10 {
+        let res = browser.login("alice", "wrong password").await;
+        assert_eq!(res.status, StatusCode::UNAUTHORIZED);
+    }
+    let res = browser.login("alice", PASSWORD).await;
+    assert_eq!(res.status, StatusCode::TOO_MANY_REQUESTS);
+    assert!(res.body.contains("Too many attempts."));
+}
+
+#[tokio::test]
+async fn login_attempts_sent_at_once_are_all_counted() {
+    let app = app().await;
+    setup(&app).await;
+    // Those that succeed do not count.
+    for _ in 0..12 {
+        let res = Browser::new(&app).login("alice", PASSWORD).await;
+        assert_eq!(res.status, StatusCode::SEE_OTHER);
+    }
+    let mut attempts = tokio::task::JoinSet::new();
+    for _ in 0..25 {
+        let mut browser = Browser::new(&app);
+        attempts.spawn(async move { browser.login("alice", "wrong password").await.status });
+    }
+    let checked = attempts.join_all().await;
+    let checked = checked.iter().filter(|s| **s == StatusCode::UNAUTHORIZED);
+    assert_eq!(checked.count(), 10);
+}
+
+#[tokio::test]
+async fn login_is_rate_limited_per_ip() {
+    let state = state(Config::default()).await;
+    let app = router(state.clone());
+    setup(&app).await;
+    let mut browser = Browser::new(&app);
+    for i in 0..30 {
+        let res = browser.login(&format!("user{i}"), "wrong password").await;
+        assert_eq!(res.status, StatusCode::UNAUTHORIZED);
+    }
+    let res = browser.login("alice", PASSWORD).await;
+    assert_eq!(res.status, StatusCode::TOO_MANY_REQUESTS);
+}
+
+#[tokio::test]
+async fn first_login_creates_the_default_list_once() {
+    let state = state(Config::default()).await;
+    let app = router(state.clone());
+    setup(&app).await;
+    assert_eq!(list_names(&state, "alice").await, ["Reading"]);
+    Browser::new(&app).login("alice", PASSWORD).await;
+    assert_eq!(list_names(&state, "alice").await, ["Reading"]);
+
+    // Its name follows the user's language at first login.
+    add_user(&state, "bob", PASSWORD).await;
+    sqlx::query("UPDATE users SET language = 'fr' WHERE display_name = 'bob'")
+        .execute(&state.db)
+        .await
+        .unwrap();
+    assert!(list_names(&state, "bob").await.is_empty());
+    Browser::new(&app).login("bob", PASSWORD).await;
+    assert_eq!(list_names(&state, "bob").await, ["À lire"]);
+}
+
+#[tokio::test]
+async fn setup_takes_the_browser_language() {
+    let state = state(Config::default()).await;
+    let app = router(state.clone());
+    let mut browser = Browser::new(&app);
+    browser.accept_language = Some("fr");
+    browser
+        .post(
+            "/setup",
+            &[
+                ("email", "alice@mail.test"),
+                ("password", PASSWORD),
+                ("repeat", PASSWORD),
+            ],
+        )
+        .await;
+    assert_eq!(list_names(&state, "alice").await, ["À lire"]);
+    assert_eq!(browser.get("/api/v1/me").await.json()["language"], "fr");
+}
+
+#[tokio::test]
+async fn me_reads_and_changes_preferences() {
+    let app = app().await;
+    let mut alice = setup(&app).await;
+    let me = alice.get("/api/v1/me").await.json();
+    assert_eq!(me["display_name"], "alice");
+    assert_eq!(me["layout"], "cards");
+    assert_eq!(me["theme"], "system");
+    assert_eq!(me["palette"], "delire");
+    assert_eq!(me["timezone"], "UTC");
+
+    let patch = json!({
+        "display_name": "Alice",
+        "language": "fr",
+        "layout": "cards",
+        "theme": "dark",
+        "palette": "gruvbox",
+        "timezone": "Europe/Paris",
+    });
+    let res = alice.json(Method::PATCH, "/api/v1/me", patch, true).await;
+    assert_eq!(res.status, StatusCode::OK);
+    let me = res.json();
+    assert_eq!(me["display_name"], "Alice");
+    assert_eq!(me["language"], "fr");
+    assert_eq!(me["layout"], "cards");
+    assert_eq!(me["timezone"], "Europe/Paris");
+
+    // The user's language beats Accept-Language; the theme reaches the page.
+    alice.accept_language = Some("en");
+    let res = alice.get("/").await;
+    assert!(res.body.contains(
+        r#"<html lang="fr" data-layout="cards" data-theme="dark" data-palette="gruvbox">"#
+    ));
+    assert!(res.body.contains(r##"content="#1d2021""##));
+    assert!(res.body.contains("Bienvenue"));
+
+    for bad in [
+        json!({ "timezone": "Mars/Olympus" }),
+        json!({ "display_name": "  " }),
+        json!({ "language": "de" }),
+        json!({ "layout": "newspaper" }),
+        json!({ "palette": "beige" }),
+        json!({ "password": "short", "current_password": PASSWORD }),
+    ] {
+        let res = alice
+            .json(Method::PATCH, "/api/v1/me", bad.clone(), true)
+            .await;
+        assert_eq!(res.status, StatusCode::UNPROCESSABLE_ENTITY, "{bad}");
+    }
+}
+
+#[tokio::test]
+async fn changing_the_password_needs_the_current_one_and_logs_out_elsewhere() {
+    let app = app().await;
+    let mut alice = setup(&app).await;
+    let mut phone = Browser::new(&app);
+    phone.login("alice", PASSWORD).await;
+
+    let wrong = json!({ "password": "new password", "current_password": "nope" });
+    let res = alice.json(Method::PATCH, "/api/v1/me", wrong, true).await;
+    assert_eq!(res.status, StatusCode::FORBIDDEN);
+
+    let form = [("current_password", PASSWORD), ("password", "new password")];
+    let typo = [&form[..], &[("repeat", "new pasword")]].concat();
+    let res = alice.post("/settings/password", &typo).await;
+    assert!(res.body.contains("not the same"));
+    let form = [&form[..], &[("repeat", "new password")]].concat();
+    let res = alice.post("/settings/password", &form).await;
+    assert_eq!(res.location(), "/settings/security?saved");
+    let page = alice.get(res.location()).await.body;
+    assert!(page.contains("Saved."));
+    assert!(
+        !alice
+            .get("/settings/security")
+            .await
+            .body
+            .contains("Saved.")
+    );
+    assert_eq!(alice.get("/").await.status, StatusCode::OK);
+    assert_eq!(phone.get("/").await.location(), "/login");
+
+    let mut browser = Browser::new(&app);
+    assert_eq!(
+        browser.login("alice", PASSWORD).await.status,
+        StatusCode::UNAUTHORIZED
+    );
+    assert_eq!(
+        browser.login("alice", "new password").await.status,
+        StatusCode::SEE_OTHER
+    );
+}
+
+#[tokio::test]
+async fn settings_page_saves_preferences() {
+    let app = app().await;
+    let mut alice = setup(&app).await;
+    let res = alice.get("/settings").await;
+    assert_eq!(res.status, StatusCode::OK);
+    assert!(
+        res.body
+            .contains(r#"<option value="Europe/Paris">Europe/Paris (UTC+0"#)
+    );
+    assert!(
+        res.body
+            .contains(r#"<option value="Asia/Kolkata">Asia/Kolkata (UTC+05:30)</option>"#)
+    );
+    assert!(
+        res.body
+            .contains(r#"<option value="UTC" selected>UTC (UTC+00:00)</option>"#)
+    );
+    let cards = r#"name="layout" value="cards" checked"#;
+    assert!(res.body.contains(cards));
+
+    let form = [
+        ("display_name", "Alice"),
+        ("language", "fr"),
+        ("layout", "cards"),
+        ("theme", "light"),
+        ("palette", "solarized"),
+        ("timezone", "Nope/Nope"),
+    ];
+    let res = alice.post("/settings", &form).await;
+    assert_eq!(res.status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert!(res.body.contains("Unknown timezone."));
+
+    let form = [
+        ("display_name", "Alice"),
+        ("language", "fr"),
+        ("layout", "cards"),
+        ("theme", "light"),
+        ("palette", "solarized"),
+        ("timezone", "America/New_York"),
+    ];
+    assert_eq!(
+        alice.post("/settings", &form).await.location(),
+        "/settings?saved"
+    );
+    let res = alice.get("/settings").await;
+    assert!(res.body.contains(r#"data-theme="light""#));
+    assert!(
+        res.body
+            .contains(r#"name="palette" value="solarized" checked"#)
+    );
+    assert!(res.body.contains(cards));
+    assert!(res.body.contains("Fuseau horaire"));
+    assert!(
+        res.body
+            .contains(r#"<option value="America/New_York" selected>America/New_York (UTC-0"#)
+    );
+
+    let form = [
+        ("display_name", "Alice"),
+        ("language", "fr"),
+        ("layout", "dense"),
+        ("theme", "light"),
+        ("palette", "solarized"),
+        ("timezone", "UTC"),
+    ];
+    alice.post("/settings", &form).await;
+    let res = alice.get("/settings").await;
+    assert!(res.body.contains(r#"data-layout="dense""#));
+    assert!(res.body.contains(r#"name="layout" value="dense" checked"#));
+    assert_eq!(alice.get("/api/v1/me").await.json()["layout"], "dense");
+
+    let patch = json!({ "layout": "grid" });
+    alice.json(Method::PATCH, "/api/v1/me", patch, true).await;
+    let res = alice.get("/settings").await;
+    assert!(res.body.contains(r#"data-layout="grid""#));
+    assert!(res.body.contains(r#"name="layout" value="grid" checked"#));
+}
+
+#[tokio::test]
+async fn sessions_are_listed_and_revoked() {
+    let state = state(Config::default()).await;
+    let app = router(state.clone());
+    let mut alice = setup(&app).await;
+    let mut phone = Browser::new(&app);
+    let req = Request::post("/login")
+        .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+        .header(header::USER_AGENT, "PhoneBrowser/1.0");
+    let csrf = phone.csrf().await;
+    let body = serde_urlencoded::to_string([
+        ("csrf", csrf.as_str()),
+        ("email", "alice@mail.test"),
+        ("password", PASSWORD),
+    ])
+    .unwrap();
+    assert_eq!(
+        phone.send(req, Body::from(body)).await.status,
+        StatusCode::SEE_OTHER
+    );
+
+    let res = alice.get("/settings/security").await;
+    assert!(res.body.contains("PhoneBrowser/1.0"));
+    // Mine comes first, though the other was opened later; it logs out instead.
+    let at = |s: &str| res.body.find(s).unwrap();
+    assert!(at("this session") < at("PhoneBrowser/1.0"));
+    assert_eq!(res.body.matches("/revoke\"").count(), 1);
+
+    let phone_id: String =
+        sqlx::query_scalar("SELECT id FROM sessions WHERE user_agent = 'PhoneBrowser/1.0'")
+            .fetch_one(&state.db)
+            .await
+            .unwrap();
+
+    // Another user cannot revoke it.
+    add_user(&state, "bob", PASSWORD).await;
+    let mut bob = Browser::new(&app);
+    bob.login("bob", PASSWORD).await;
+    bob.post(&format!("/settings/sessions/{phone_id}/revoke"), &[])
+        .await;
+    assert_eq!(phone.get("/").await.status, StatusCode::OK);
+
+    let res = alice
+        .post(&format!("/settings/sessions/{phone_id}/revoke"), &[])
+        .await;
+    assert_eq!(res.location(), "/settings/security");
+    assert_eq!(phone.get("/").await.location(), "/login");
+    assert_eq!(alice.get("/").await.status, StatusCode::OK);
+    assert!(
+        !alice
+            .get("/settings/security")
+            .await
+            .body
+            .contains("PhoneBrowser/1.0")
+    );
+}
+
+#[tokio::test]
+async fn anonymous_requests_are_turned_away() {
+    let app = app().await;
+    setup(&app).await;
+    for page in ["/", "/settings", "/settings/security", "/settings/tokens"] {
+        let res = get(app.clone(), page).await;
+        assert_eq!(res.status, StatusCode::SEE_OTHER, "{page}");
+        assert_eq!(res.location(), "/login");
+    }
+    assert_eq!(
+        get(app.clone(), "/api/v1/me").await.status,
+        StatusCode::UNAUTHORIZED
+    );
+    assert_eq!(get(app, "/login").await.status, StatusCode::OK);
+}
+
+#[tokio::test]
+async fn sessions_expire() {
+    let config = Config {
+        session_days: 0,
+        ..Config::default()
+    };
+    let app = router(state(config).await);
+    let mut alice = setup(&app).await;
+    assert_eq!(alice.get("/").await.location(), "/login");
+}
+
+#[tokio::test]
+async fn cleanup_drops_only_expired_sessions() {
+    let state = state(Config::default()).await;
+    let app = router(state.clone());
+    let mut old = setup(&app).await;
+    state.clock.advance(days(20));
+    let mut recent = Browser::new(&app);
+    recent.login("alice", PASSWORD).await;
+
+    let clean = || delire::auth::drop_expired_sessions(&state.db, state.clock.now());
+    assert_eq!(clean().await.unwrap(), 0);
+    // The first session reaches its 30 days; the second has 20 left.
+    state.clock.advance(days(10));
+    assert_eq!(clean().await.unwrap(), 1);
+    let left: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM sessions")
+        .fetch_one(&state.db)
+        .await
+        .unwrap();
+    assert_eq!(left, 1);
+    assert_eq!(old.get("/").await.location(), "/login");
+    assert_eq!(recent.get("/").await.status, StatusCode::OK);
+}
+
+#[tokio::test]
+async fn disabled_users_lose_their_sessions() {
+    let state = state(Config::default()).await;
+    let app = router(state.clone());
+    let mut alice = setup(&app).await;
+    sqlx::query("UPDATE users SET disabled_at = '2026-01-01T00:00:00Z'")
+        .execute(&state.db)
+        .await
+        .unwrap();
+    assert_eq!(alice.get("/").await.location(), "/login");
+    let res = Browser::new(&app).login("alice", PASSWORD).await;
+    assert_eq!(res.status, StatusCode::UNAUTHORIZED);
+}
+
+/// The id of `name`'s default list.
+async fn default_list(state: &AppState, name: &str) -> String {
+    sqlx::query_scalar(
+        "SELECT m.list_id FROM memberships m JOIN users u ON u.id = m.user_id \
+         WHERE u.display_name = ? ORDER BY m.created_at LIMIT 1",
+    )
+    .bind(name)
+    .fetch_one(&state.db)
+    .await
+    .unwrap()
+}
+
+/// A second list owned by nobody, with `name` as a member at `permission`.
+async fn add_membership(state: &AppState, list_id: &str, name: &str, permission: &str) {
+    sqlx::query("INSERT OR IGNORE INTO lists (id, name, created_at) VALUES (?, 'Other', '2026-01-01T00:00:00Z')")
+        .bind(list_id)
+        .execute(&state.db)
+        .await
+        .unwrap();
+    sqlx::query(
+        "INSERT INTO memberships (list_id, user_id, permission, created_at) \
+         SELECT ?, id, ?, '2026-01-01T00:00:00Z' FROM users WHERE display_name = ?",
+    )
+    .bind(list_id)
+    .bind(permission)
+    .bind(name)
+    .execute(&state.db)
+    .await
+    .unwrap();
+}
+
+fn days(n: i64) -> jiff::SignedDuration {
+    jiff::SignedDuration::from_hours(24 * n)
+}
+
+impl Browser {
+    async fn add_item(&mut self, list: &str, item: Value) -> Res {
+        self.json(
+            Method::POST,
+            &format!("/api/v1/lists/{list}/items"),
+            item,
+            true,
+        )
+        .await
+    }
+
+    async fn titles(&mut self, list: &str, sort: &str) -> Vec<String> {
+        // The queue: my unread items.
+        let uri = match sort {
+            "" => format!("/api/v1/lists/{list}/items?q=is:unread"),
+            sort => format!("/api/v1/lists/{list}/items?q=is:unread&sort={sort}"),
+        };
+        let res = self.get(&uri).await;
+        assert_eq!(res.status, StatusCode::OK);
+        res.json()
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|i| i["title"].as_str().unwrap().to_owned())
+            .collect()
+    }
+}
+
+#[tokio::test]
+async fn adding_a_known_url_returns_the_existing_item() {
+    let state = state(Config::default()).await;
+    let app = router(state.clone());
+    let mut alice = setup(&app).await;
+    let list = default_list(&state, "alice").await;
+
+    let res = alice
+        .add_item(
+            &list,
+            json!({"url": "https://Example.org/post?b=2&a=1", "title": "First"}),
+        )
+        .await;
+    assert_eq!(res.status, StatusCode::CREATED);
+    let first = res.json();
+    assert_eq!(first["canonical_url"], "https://example.org/post?a=1&b=2");
+    assert_eq!(first["url"], "https://Example.org/post?b=2&a=1");
+
+    let res = alice
+        .add_item(
+            &list,
+            json!({"url": "https://example.org/post?a=1&utm_source=rss&b=2#top", "title": "Second"}),
+        )
+        .await;
+    assert_eq!(res.status, StatusCode::OK);
+    let known = res.json();
+    assert_eq!(known["id"], first["id"]);
+    assert_eq!(known["title"], "First");
+    assert_eq!(known["status"], "unread");
+    assert_eq!(known["states"][0]["name"], "alice");
+
+    // Another address of the same page is the same item, which still opens as it was added.
+    let pdf = "https://arxiv.org/pdf/1810.04805v2";
+    let paper = alice.add_item(&list, json!({"url": pdf})).await;
+    assert_eq!(paper.status, StatusCode::CREATED);
+    let res = alice
+        .add_item(&list, json!({"url": "https://arxiv.org/abs/1810.04805"}))
+        .await;
+    assert_eq!(res.status, StatusCode::OK);
+    assert_eq!(res.json()["id"], paper.json()["id"]);
+    assert_eq!(res.json()["url"], pdf);
+
+    // The same URL in another list is a different item.
+    add_membership(&state, "other", "alice", "editor").await;
+    let res = alice
+        .add_item("other", json!({"url": "https://example.org/post?a=1&b=2"}))
+        .await;
+    assert_eq!(res.status, StatusCode::CREATED);
+    assert_ne!(res.json()["id"], first["id"]);
+}
+
+#[tokio::test]
+async fn a_known_url_is_shown_never_revived() {
+    let state = state(Config::default()).await;
+    let app = router(state.clone());
+    let mut alice = setup(&app).await;
+    let list = default_list(&state, "alice").await;
+    add_user(&state, "bob", PASSWORD).await;
+    add_membership(&state, &list, "bob", "editor").await;
+    let url = "https://example.org/old";
+    let id = alice
+        .add_item(&list, json!({"url": url, "title": "Old"}))
+        .await
+        .json()["id"]
+        .clone();
+
+    // Left untouched past its time to live, then added again.
+    state.clock.advance(days(15));
+    let res = alice.add_item(&list, json!({"url": url})).await;
+    assert_eq!(res.status, StatusCode::OK);
+    let known = res.json();
+    assert_eq!(known["id"], id);
+    assert_eq!(known["status"], "archived");
+    assert_eq!(known["reason"], "expired");
+    let states = known["states"].as_array().unwrap();
+    assert_eq!(states.len(), 2);
+    for s in states {
+        assert_eq!(s["status"], "archived", "{s}");
+        assert_eq!(s["reason"], "expired", "{s}");
+    }
+
+    // The web form shows the existing item, still archived.
+    let res = alice
+        .post("/items", &[("list_id", &list), ("url", url)])
+        .await;
+    assert_eq!(res.status, StatusCode::SEE_OTHER);
+    let page = format!("/items/{}", id.as_str().unwrap());
+    assert_eq!(res.location(), page);
+    let name: String = sqlx::query_scalar("SELECT name FROM lists WHERE id = ?")
+        .bind(&list)
+        .fetch_one(&state.db)
+        .await
+        .unwrap();
+    let body = alice.get(&page).await.body;
+    assert!(body.contains(&format!("Already in {name}.")), "{body}");
+    assert!(!alice.get(&page).await.body.contains("Already in"));
+    let api = format!("/api/v1/items/{}", id.as_str().unwrap());
+    assert_eq!(alice.get(&api).await.json()["status"], "archived");
+
+    // In the member's language.
+    sqlx::query("UPDATE users SET language = 'fr' WHERE display_name = 'bob'")
+        .execute(&state.db)
+        .await
+        .unwrap();
+    let mut bob = Browser::new(&app);
+    bob.login("bob", PASSWORD).await;
+    bob.post("/items", &[("list_id", &list), ("url", url)])
+        .await;
+    assert!(
+        bob.get(&page)
+            .await
+            .body
+            .contains(&format!("Déjà dans {name}."))
+    );
+}
+
+#[tokio::test]
+async fn items_get_defaults_and_an_expiry() {
+    let state = state(Config::default()).await;
+    let app = router(state.clone());
+    let mut alice = setup(&app).await;
+    let list = default_list(&state, "alice").await;
+
+    let item = alice
+        .add_item(
+            &list,
+            json!({"url": "https://example.org/a", "tags": [" NLP", "nlp", ""]}),
+        )
+        .await
+        .json();
+    assert_eq!(item["title"], "https://example.org/a");
+    assert_eq!(item["type"], "other");
+    assert_eq!(item["importance"], "normal");
+    assert_eq!(item["tags"], json!(["nlp"]));
+    assert_eq!(item["source"], Value::Null);
+    let created: jiff::Timestamp = item["created_at"].as_str().unwrap().parse().unwrap();
+    let expires: jiff::Timestamp = item["expires_at"].as_str().unwrap().parse().unwrap();
+    assert_eq!(expires - created, days(14));
+
+    let item = alice
+        .add_item(
+            &list,
+            json!({
+                "url": "https://example.org/b", "title": "Distilling", "type": "post",
+                "source": "example.org RSS", "importance": "must", "why": "Follow-up",
+                "summary": "Short.", "tags": ["nlp"], "read_minutes": 12
+            }),
+        )
+        .await
+        .json();
+    assert_eq!(item["importance"], "must");
+    assert_eq!(item["expires_at"], Value::Null);
+    assert_eq!(item["read_minutes"], 12);
+    assert_eq!(item["why"], "Follow-up");
+}
+
+/// A page of `words` words, with text no reader sees around it.
+fn page(head: &str, words: usize) -> String {
+    format!(
+        "<html><head>{head}<style>p {{ a b c }}</style></head><body>\
+         <nav>Home About Contact</nav><script>var a = 1 + 2;</script>\
+         <noscript>enable scripts</noscript><p>{}</p></body></html>",
+        vec!["word"; words].join(" ")
+    )
+}
+
+#[tokio::test]
+async fn adding_a_url_reads_the_page() {
+    let state = state(Config::default()).await;
+    let app = router(state.clone());
+    let mut alice = setup(&app).await;
+    let list = default_list(&state, "alice").await;
+    state.fetcher.serve(
+        "https://example.org/og",
+        page(
+            r#"<title>Plain</title>
+               <meta property="og:title" content=" Distilling
+                 knowledge ">
+               <meta property="og:site_name" content="Example Blog">
+               <meta property="og:description" content="On &amp; on.">
+               <meta property="og:image" content="/img/cover.png">"#,
+            231,
+        ),
+    );
+    let item = alice
+        .add_item(&list, json!({"url": "https://example.org/og"}))
+        .await
+        .json();
+    assert_eq!(item["title"], "Distilling knowledge");
+    assert_eq!(item["source"], "Example Blog");
+    assert_eq!(item["summary"], "On & on.");
+    assert_eq!(item["image_url"], "https://example.org/img/cover.png");
+    // 231 visible words: two minutes; nav, script, style and noscript are not read.
+    assert_eq!(item["read_minutes"], 2);
+
+    // Without Open Graph: the <title> and the domain.
+    state.fetcher.serve(
+        "https://www.example.com/plain",
+        page("<title> Plain </title>", 230),
+    );
+    let item = alice
+        .add_item(&list, json!({"url": "https://www.example.com/plain"}))
+        .await
+        .json();
+    assert_eq!(item["title"], "Plain");
+    assert_eq!(item["source"], "example.com");
+    // No description: the page's first paragraph, cut.
+    let summary = item["summary"].as_str().unwrap();
+    assert!(summary.starts_with("word word") && summary.ends_with('…'));
+    assert_eq!(item["image_url"], Value::Null);
+    assert_eq!(item["read_minutes"], 1);
+}
+
+#[tokio::test]
+async fn given_fields_are_never_overwritten_by_the_page() {
+    let state = state(Config::default()).await;
+    let app = router(state.clone());
+    let mut alice = setup(&app).await;
+    let list = default_list(&state, "alice").await;
+    state.fetcher.serve(
+        "https://example.org/a",
+        page(
+            r#"<meta property="og:title" content="Page title">
+               <meta property="og:description" content="Page summary">"#,
+            1000,
+        ),
+    );
+    let item = alice
+        .add_item(
+            &list,
+            json!({"url": "https://example.org/a", "title": "Mine", "read_minutes": 3,
+                   "image_url": "https://cdn.example.org/mine.png"}),
+        )
+        .await
+        .json();
+    assert_eq!(item["title"], "Mine");
+    assert_eq!(item["read_minutes"], 3);
+    assert_eq!(item["image_url"], "https://cdn.example.org/mine.png");
+    // What was left out still comes from the page.
+    assert_eq!(item["summary"], "Page summary");
+    assert_eq!(item["source"], "example.org");
+
+    // Adding it again gives back the item as it is.
+    state.fetcher.serve(
+        "https://example.org/a",
+        page(r#"<meta property="og:title" content="Changed">"#, 1),
+    );
+    let res = alice
+        .add_item(&list, json!({"url": "https://example.org/a"}))
+        .await;
+    assert_eq!(res.status, StatusCode::OK);
+    let known = res.json();
+    for field in [
+        "id",
+        "title",
+        "summary",
+        "source",
+        "read_minutes",
+        "image_url",
+    ] {
+        assert_eq!(known[field], item[field], "{field}");
+    }
+}
+
+#[tokio::test]
+async fn a_failed_fetch_falls_back_to_the_url() {
+    let state = state(Config::default()).await;
+    let app = router(state.clone());
+    let mut alice = setup(&app).await;
+    let list = default_list(&state, "alice").await;
+    let item = alice
+        .add_item(&list, json!({"url": "https://example.org/gone"}))
+        .await
+        .json();
+    assert_eq!(item["title"], "https://example.org/gone");
+    for field in ["source", "summary", "image_url", "read_minutes"] {
+        assert_eq!(item[field], Value::Null, "{field}");
+    }
+    assert_eq!(item["thumbnail"], false);
+}
+
+/// A `width` × `height` PNG.
+fn png(width: u32, height: u32) -> Vec<u8> {
+    let mut out = std::io::Cursor::new(Vec::new());
+    image::RgbImage::from_pixel(width, height, image::Rgb([200, 80, 40]))
+        .write_to(&mut out, image::ImageFormat::Png)
+        .unwrap();
+    out.into_inner()
+}
+
+#[tokio::test]
+async fn the_page_image_becomes_a_thumbnail_served_to_members() {
+    let state = state(Config::default()).await;
+    let app = router(state.clone());
+    let mut alice = setup(&app).await;
+    let list = default_list(&state, "alice").await;
+    state.fetcher.serve(
+        "https://example.org/og",
+        r#"<title>Cover</title><meta property="og:image" content="/cover.png">"#,
+    );
+    state
+        .fetcher
+        .serve("https://example.org/cover.png", png(1200, 800));
+    let item = alice
+        .add_item(&list, json!({"url": "https://example.org/og"}))
+        .await
+        .json();
+    assert_eq!(item["thumbnail"], true);
+    let src = format!("/api/v1/items/{}/thumbnail", item["id"].as_str().unwrap());
+
+    let res = alice.get(&src).await;
+    assert_eq!(res.status, StatusCode::OK);
+    assert_eq!(res.headers[header::CONTENT_TYPE], "image/jpeg");
+    assert_eq!(
+        res.headers[header::CACHE_CONTROL],
+        "private, max-age=31536000, immutable"
+    );
+    let thumb = image::load_from_memory(&res.bytes).unwrap();
+    assert_eq!((thumb.width(), thumb.height()), (640, 427));
+    // A small image keeps its size.
+    let small = delire::fetch::shrink(&png(300, 200)).unwrap();
+    let small = image::load_from_memory(&small).unwrap();
+    assert_eq!((small.width(), small.height()), (300, 200));
+
+    // The card and the item page show it; the list's JSON says so.
+    assert!(alice.get("/").await.body.contains(&src));
+    let page = format!("/items/{}", item["id"].as_str().unwrap());
+    assert!(alice.get(&page).await.body.contains(&src));
+    let items = alice
+        .get(&format!("/api/v1/lists/{list}/items"))
+        .await
+        .json();
+    assert_eq!(items[0]["thumbnail"], true);
+
+    // Not a member of the list: no such item.
+    add_user(&state, "bob", PASSWORD).await;
+    let mut bob = Browser::new(&app);
+    bob.login("bob", PASSWORD).await;
+    assert_eq!(bob.get(&src).await.status, StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn an_image_that_is_too_big_or_not_an_image_leaves_no_thumbnail() {
+    let state = state(Config::default()).await;
+    let app = router(state.clone());
+    let mut alice = setup(&app).await;
+    let list = default_list(&state, "alice").await;
+    // A valid PNG past 1 MiB: the size cap refuses it, not the decoder.
+    let mut big = png(40, 40);
+    big.resize((1 << 20) + 1, 0);
+    assert!(image::load_from_memory(&big).is_ok());
+    state.fetcher.serve("https://example.org/big.png", big);
+    state
+        .fetcher
+        .serve("https://example.org/page.png", "<html>not an image</html>");
+    for image_url in [
+        "https://example.org/big.png",
+        "https://example.org/page.png",
+        "https://example.org/gone.png",
+    ] {
+        let item = alice
+            .add_item(
+                &list,
+                json!({"url": format!("{image_url}.html"), "title": "T",
+                       "image_url": image_url}),
+            )
+            .await;
+        assert_eq!(item.status, StatusCode::CREATED, "{image_url}");
+        let item = item.json();
+        assert_eq!(item["thumbnail"], false, "{image_url}");
+        let src = format!("/api/v1/items/{}/thumbnail", item["id"].as_str().unwrap());
+        assert_eq!(alice.get(&src).await.status, StatusCode::NOT_FOUND);
+        assert!(!alice.get("/").await.body.contains(&src));
+    }
+}
+
+#[tokio::test]
+async fn the_add_panel_reads_the_page() {
+    let state = state(Config::default()).await;
+    let app = router(state.clone());
+    let mut alice = setup(&app).await;
+    let list = default_list(&state, "alice").await;
+    state.fetcher.serve(
+        "https://example.org/p",
+        page("<title>From the page</title>", 460),
+    );
+    let res = alice
+        .post(
+            "/items",
+            &[
+                ("list_id", &list),
+                ("url", "https://example.org/p"),
+                ("title", ""),
+            ],
+        )
+        .await;
+    assert_eq!(res.status, StatusCode::SEE_OTHER);
+    let home = alice.get("/").await;
+    assert!(home.body.contains("From the page"));
+    assert!(home.body.contains("example.org\u{a0}· 2\u{a0}min"));
+    // Said once, with a link to it.
+    assert!(
+        home.body.contains("Added to Reading: From the page</a>")
+            && home.body.contains(r#"<p><a href="/items/"#)
+    );
+    assert!(!alice.get("/").await.body.contains("Added to"));
+}
+
+#[tokio::test]
+async fn the_add_form_tells_how_long_items_stay() {
+    let state = state(Config::default()).await;
+    let app = router(state.clone());
+    let mut alice = setup(&app).await;
+    alice
+        .create_list(json!({"name": "Slow", "ttl_high_days": 90}))
+        .await;
+    for page in ["/", "/add"] {
+        let body = alice.get(page).await.body;
+        assert!(body.contains(r#"data-high="30 days""#), "{page}");
+        assert!(body.contains(r#"data-high="90 days""#), "{page}");
+        assert!(body.contains(r#"<small data-ttl="must">never</small>"#));
+        assert!(body.contains(r#"<small data-ttl="high">30 days</small>"#));
+    }
+}
+
+#[tokio::test]
+async fn tags_complete_the_last_one_typed() {
+    let state = state(Config::default()).await;
+    let app = router(state.clone());
+    let mut alice = setup(&app).await;
+    let list = default_list(&state, "alice").await;
+    for (n, tags) in [
+        json!(["my-data", "x"]),
+        json!(["my-data"]),
+        json!(["databases"]),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let url = format!("https://example.org/{n}");
+        alice
+            .add_item(&list, json!({"url": url, "title": "T", "tags": tags}))
+            .await;
+    }
+    // Those starting with it first, whatever their count.
+    let body = alice.get("/tags/complete?tags=X%2C+Da").await.body;
+    let fill = |f: &str| body.find(&format!(r#"data-fill="{f}, ""#)).unwrap();
+    assert!(fill("x, databases") < fill("x, my-data"));
+    for none in ["", "x,", "databases", "my-data, my-data"] {
+        let uri = format!("/tags/complete?tags={}", none.replace(' ', "+"));
+        assert!(!alice.get(&uri).await.body.contains("data-fill"), "{none}");
+    }
+    // Only from my lists.
+    add_user(&state, "bob", PASSWORD).await;
+    let mut bob = Browser::new(&app);
+    bob.login("bob", PASSWORD).await;
+    let body = bob.get("/tags/complete?tags=da").await.body;
+    assert!(!body.contains("data-fill"));
+}
+
+#[tokio::test]
+async fn adding_validates_its_input() {
+    let state = state(Config::default()).await;
+    let app = router(state.clone());
+    let mut alice = setup(&app).await;
+    let list = default_list(&state, "alice").await;
+    for item in [
+        json!({"url": "ftp://example.org/file"}),
+        json!({"url": "javascript:alert(1)"}),
+        json!({"url": "example.org"}),
+        json!({"url": "https://example.org", "read_minutes": 20000}),
+        json!({"url": "https://example.org", "image_url": "javascript:alert(1)"}),
+        json!({"url": "https://example.org", "why": "x".repeat(501)}),
+        json!({"url": "https://example.org", "tags": ["x".repeat(51)]}),
+    ] {
+        let res = alice.add_item(&list, item.clone()).await;
+        assert_eq!(res.status, StatusCode::UNPROCESSABLE_ENTITY, "{item}");
+        assert!(res.json()["error"].is_string());
+    }
+    assert!(alice.titles(&list, "date").await.is_empty());
+}
+
+#[tokio::test]
+async fn queue_is_ranked_by_score_importance_or_date() {
+    let state = state(Config::default()).await;
+    let app = router(state.clone());
+    let mut alice = setup(&app).await;
+    let list = default_list(&state, "alice").await;
+
+    alice
+        .add_item(
+            &list,
+            json!({"url": "https://example.org/must", "title": "must", "importance": "must"}),
+        )
+        .await;
+    alice
+        .add_item(
+            &list,
+            json!({"url": "https://example.org/high", "title": "old high", "importance": "high"}),
+        )
+        .await;
+    state.clock.advance(days(20));
+    alice
+        .add_item(
+            &list,
+            json!({"url": "https://example.org/normal", "title": "normal"}),
+        )
+        .await;
+    state.clock.advance(days(1));
+    alice
+        .add_item(
+            &list,
+            json!({"url": "https://example.org/low", "title": "low", "importance": "low"}),
+        )
+        .await;
+    alice
+        .add_item(
+            &list,
+            json!({"url": "https://example.org/low2", "title": "newer low", "importance": "low"}),
+        )
+        .await;
+
+    // must 8, newer low and low 1 (tie: newest first), normal 2×13/14, old high 4×9/30.
+    assert_eq!(
+        alice.titles(&list, "score").await,
+        ["must", "normal", "old high", "newer low", "low"]
+    );
+    assert_eq!(
+        alice.titles(&list, "score").await,
+        alice.titles(&list, "").await[..]
+    );
+    assert_eq!(
+        alice.titles(&list, "date").await,
+        ["newer low", "low", "normal", "old high", "must"]
+    );
+    assert_eq!(
+        alice.titles(&list, "importance").await,
+        ["must", "old high", "normal", "newer low", "low"]
+    );
+}
+
+#[tokio::test]
+async fn expired_items_leave_the_queue() {
+    let state = state(Config::default()).await;
+    let app = router(state.clone());
+    let mut alice = setup(&app).await;
+    let list = default_list(&state, "alice").await;
+    alice
+        .add_item(
+            &list,
+            json!({"url": "https://example.org/n", "title": "Gone soon"}),
+        )
+        .await;
+    alice
+        .add_item(
+            &list,
+            json!({"url": "https://example.org/m", "title": "Forever", "importance": "must"}),
+        )
+        .await;
+
+    state
+        .clock
+        .advance(days(14) - jiff::SignedDuration::from_secs(1));
+    assert_eq!(alice.titles(&list, "score").await, ["Forever", "Gone soon"]);
+    state.clock.advance(jiff::SignedDuration::from_secs(1));
+    assert_eq!(alice.titles(&list, "score").await, ["Forever"]);
+    let home = alice.get("/").await;
+    assert!(home.body.contains("Forever"));
+    assert!(!home.body.contains("Gone soon"));
+}
+
+#[tokio::test]
+async fn items_are_edited_and_deleted() {
+    let state = state(Config::default()).await;
+    let app = router(state.clone());
+    let mut alice = setup(&app).await;
+    let list = default_list(&state, "alice").await;
+    let item = alice
+        .add_item(&list, json!({"url": "https://example.org/a", "title": "A", "summary": "S", "importance": "low"}))
+        .await
+        .json();
+    let uri = format!("/api/v1/items/{}", item["id"].as_str().unwrap());
+    let created: jiff::Timestamp = item["created_at"].as_str().unwrap().parse().unwrap();
+
+    state.clock.advance(days(2));
+    let res = alice
+        .json(
+            Method::PATCH,
+            &uri,
+            json!({"importance": "high", "title": "B", "summary": "", "tags": ["x"], "type": "paper"}),
+            true,
+        )
+        .await;
+    assert_eq!(res.status, StatusCode::OK);
+    let edited = res.json();
+    assert_eq!(edited["title"], "B");
+    assert_eq!(edited["summary"], Value::Null);
+    assert_eq!(edited["tags"], json!(["x"]));
+    assert_eq!(edited["type"], "paper");
+    assert_eq!(edited["created_at"], item["created_at"]);
+    assert_ne!(edited["updated_at"], item["updated_at"]);
+    let expires: jiff::Timestamp = edited["expires_at"].as_str().unwrap().parse().unwrap();
+    assert_eq!(expires - created, days(30));
+    // The detail adds every member's state.
+    let mut detail = alice.get(&uri).await.json();
+    let states = detail.as_object_mut().unwrap().remove("states").unwrap();
+    assert_eq!(states[0]["name"], "alice");
+    assert_eq!(detail, edited);
+
+    let res = alice
+        .json(Method::PATCH, &uri, json!({"importance": "must"}), true)
+        .await;
+    assert_eq!(res.json()["expires_at"], Value::Null);
+    let res = alice
+        .json(Method::PATCH, &uri, json!({"title": " "}), true)
+        .await;
+    assert_eq!(res.status, StatusCode::UNPROCESSABLE_ENTITY);
+
+    let res = alice.json(Method::DELETE, &uri, json!({}), true).await;
+    assert_eq!(res.status, StatusCode::NO_CONTENT);
+    assert_eq!(alice.get(&uri).await.status, StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn items_follow_list_permissions() {
+    let state = state(Config::default()).await;
+    let app = router(state.clone());
+    let mut alice = setup(&app).await;
+    let list = default_list(&state, "alice").await;
+    let item = alice
+        .add_item(&list, json!({"url": "https://example.org/a"}))
+        .await
+        .json();
+    let uri = format!("/api/v1/items/{}", item["id"].as_str().unwrap());
+    let items = format!("/api/v1/lists/{list}/items");
+
+    // Without the CSRF header, session writes are refused.
+    let res = alice
+        .json(
+            Method::POST,
+            &items,
+            json!({"url": "https://example.org/b"}),
+            false,
+        )
+        .await;
+    assert_eq!(res.status, StatusCode::FORBIDDEN);
+    let res = alice.json(Method::DELETE, &uri, json!({}), false).await;
+    assert_eq!(res.status, StatusCode::FORBIDDEN);
+
+    add_user(&state, "bob", PASSWORD).await;
+    let mut bob = Browser::new(&app);
+    bob.login("bob", PASSWORD).await;
+    // Not a member: the list and its items do not exist for bob.
+    assert_eq!(bob.get(&items).await.status, StatusCode::NOT_FOUND);
+    assert_eq!(bob.get(&uri).await.status, StatusCode::NOT_FOUND);
+    let res = bob
+        .add_item(&list, json!({"url": "https://example.org/b"}))
+        .await;
+    assert_eq!(res.status, StatusCode::NOT_FOUND);
+    let res = bob
+        .json(Method::PATCH, &uri, json!({"title": "x"}), true)
+        .await;
+    assert_eq!(res.status, StatusCode::NOT_FOUND);
+
+    add_membership(&state, &list, "bob", "viewer").await;
+    assert_eq!(bob.get(&items).await.status, StatusCode::OK);
+    assert_eq!(bob.get(&uri).await.status, StatusCode::OK);
+    let res = bob
+        .add_item(&list, json!({"url": "https://example.org/b"}))
+        .await;
+    assert_eq!(res.status, StatusCode::FORBIDDEN);
+    let res = bob
+        .json(Method::PATCH, &uri, json!({"title": "x"}), true)
+        .await;
+    assert_eq!(res.status, StatusCode::FORBIDDEN);
+    let res = bob.json(Method::DELETE, &uri, json!({}), true).await;
+    assert_eq!(res.status, StatusCode::FORBIDDEN);
+    // A viewer sets their own status, favourite and note.
+    let id = item["id"].as_str().unwrap();
+    assert_eq!(bob.set_status(id, "read").await.status, StatusCode::OK);
+    assert_eq!(bob.favourite(id, true).await.status, StatusCode::OK);
+    assert_eq!(bob.note(id, "Mine.").await.status, StatusCode::OK);
+    // But manages neither members nor the list.
+    let members = format!("/api/v1/lists/{list}/members");
+    let res = bob
+        .json(
+            Method::POST,
+            &members,
+            json!({"email": "alice@mail.test"}),
+            true,
+        )
+        .await;
+    assert_eq!(res.status, StatusCode::FORBIDDEN);
+    let res = bob
+        .json(
+            Method::PATCH,
+            &format!("{members}/bob"),
+            json!({"permission": "owner"}),
+            true,
+        )
+        .await;
+    assert_eq!(res.status, StatusCode::FORBIDDEN);
+    let res = bob
+        .json(
+            Method::PATCH,
+            &format!("/api/v1/lists/{list}"),
+            json!({"name": "x"}),
+            true,
+        )
+        .await;
+    assert_eq!(res.status, StatusCode::FORBIDDEN);
+
+    // An editor edits and deletes items.
+    let res = alice
+        .json(
+            Method::PATCH,
+            &format!("{members}/bob"),
+            json!({"permission": "editor"}),
+            true,
+        )
+        .await;
+    assert_eq!(res.status, StatusCode::OK);
+    let res = bob
+        .json(Method::PATCH, &uri, json!({"title": "x"}), true)
+        .await;
+    assert_eq!(res.status, StatusCode::OK);
+    let res = bob
+        .add_item(&list, json!({"url": "https://example.org/b"}))
+        .await;
+    assert_eq!(res.status, StatusCode::CREATED);
+    let res = bob.json(Method::DELETE, &uri, json!({}), true).await;
+    assert_eq!(res.status, StatusCode::NO_CONTENT);
+    // Still not the members.
+    let res = bob
+        .json(Method::DELETE, &format!("{members}/alice"), json!({}), true)
+        .await;
+    assert_eq!(res.status, StatusCode::FORBIDDEN);
+
+    let anonymous = get(app, &items).await;
+    assert_eq!(anonymous.status, StatusCode::UNAUTHORIZED);
+}
+
+#[tokio::test]
+async fn queue_page_adds_and_shows_items() {
+    let state = state(Config::default()).await;
+    let app = router(state.clone());
+    let mut alice = setup(&app).await;
+    let list = default_list(&state, "alice").await;
+    let add = "/items";
+
+    let res = alice
+        .post(
+            add,
+            &[
+                ("list_id", &list),
+                ("url", "https://example.org/x"),
+                ("title", "<script>alert(1)</script>"),
+                ("importance", "high"),
+                ("type", "article"),
+                ("source", "Example"),
+                ("why", "Because <b>"),
+                ("summary", ""),
+                ("tags", "a, b"),
+                ("read_minutes", "12"),
+            ],
+        )
+        .await;
+    assert_eq!(res.status, StatusCode::SEE_OTHER);
+    assert_eq!(res.location(), "/");
+
+    let home = alice.get("/").await;
+    assert_eq!(home.status, StatusCode::OK);
+    assert!(
+        home.body
+            .contains("&#60;script&#62;alert(1)&#60;/script&#62;")
+    );
+    assert!(!home.body.contains("<script>alert(1)"));
+    assert!(!home.body.contains("<b>"));
+    assert!(home.body.contains("</span>High</span>"));
+    assert!(home.body.contains("Example\u{a0}· 12\u{a0}min"));
+    assert!(!home.body.contains("/open"));
+    assert!(!home.body.contains("expires in"));
+
+    // A countdown once some time has passed: rounded days, then hours under a day.
+    state.clock.advance(days(28));
+    let home = alice.get("/").await.body;
+    assert!(home.contains("expires in 2 days"));
+    state.clock.advance(jiff::SignedDuration::from_hours(36));
+    let home = alice.get("/").await.body;
+    assert!(home.contains("expires in 12 hours"));
+    alice
+        .json(Method::PATCH, "/api/v1/me", json!({"language": "fr"}), true)
+        .await;
+    assert!(alice.get("/").await.body.contains("expire dans 12 heures"));
+
+    // Invalid input re-renders the form with the error and what was typed.
+    let res = alice
+        .post(
+            add,
+            &[("list_id", &list), ("url", "ftp://nope"), ("title", "Kept")],
+        )
+        .await;
+    assert_eq!(res.status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert!(res.body.contains("URL http ou https"));
+    assert!(res.body.contains(r#"value="Kept""#));
+    let res = alice
+        .post(
+            add,
+            &[
+                ("list_id", &list),
+                ("url", "https://example.org/y"),
+                ("read_minutes", "abc"),
+            ],
+        )
+        .await;
+    assert_eq!(res.status, StatusCode::UNPROCESSABLE_ENTITY);
+    let res = alice
+        .post_raw(add, &[("list_id", &list), ("url", "https://example.org/y")])
+        .await;
+    assert_eq!(res.status, StatusCode::FORBIDDEN);
+}
+
+#[tokio::test]
+async fn edit_page_changes_and_deletes_items() {
+    let state = state(Config::default()).await;
+    let app = router(state.clone());
+    let mut alice = setup(&app).await;
+    let list = default_list(&state, "alice").await;
+    let id = alice
+        .add_item(
+            &list,
+            json!({"url": "https://example.org/a", "title": "Before", "tags": ["t"]}),
+        )
+        .await
+        .json()["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+
+    let page = alice.get(&format!("/items/{id}/edit")).await;
+    assert_eq!(page.status, StatusCode::OK);
+    assert!(page.body.contains(">Before</textarea>"));
+    assert!(page.body.contains(&format!("/items/{id}/delete")));
+
+    let edit = format!("/items/{id}/edit");
+    let res = alice
+        .post(
+            &edit,
+            &[
+                ("title", "After\r\n all"),
+                ("importance", "must"),
+                ("type", "video"),
+                ("tags", ""),
+                ("read_minutes", "7"),
+            ],
+        )
+        .await;
+    assert_eq!(res.status, StatusCode::SEE_OTHER);
+    assert_eq!(res.location(), format!("/items/{id}"));
+    let item = alice.get(&format!("/api/v1/items/{id}")).await.json();
+    assert_eq!(item["title"], "After all");
+    assert_eq!(item["read_minutes"], 7);
+    assert_eq!(item["importance"], "must");
+    assert_eq!(item["type"], "video");
+    assert_eq!(item["tags"], json!([]));
+    assert!(alice.get("/").await.body.contains("</span>Must</span>"));
+
+    let res = alice.post(&edit, &[("title", "")]).await;
+    assert_eq!(res.status, StatusCode::UNPROCESSABLE_ENTITY);
+    for minutes in ["soon", "10001"] {
+        let form = [("title", "After"), ("read_minutes", minutes)];
+        let res = alice.post(&edit, &form).await;
+        assert_eq!(res.status, StatusCode::UNPROCESSABLE_ENTITY, "{minutes}");
+    }
+    let api = format!("/api/v1/items/{id}");
+    for (patch, minutes) in [
+        (json!({"why": "W"}), json!(7)),
+        (json!({"read_minutes": null}), Value::Null),
+    ] {
+        let res = alice.json(Method::PATCH, &api, patch, true).await;
+        assert_eq!(res.json()["read_minutes"], minutes);
+    }
+
+    let res = alice.post(&format!("/items/{id}/delete"), &[]).await;
+    assert_eq!(res.status, StatusCode::SEE_OTHER);
+    assert_eq!(alice.get(&edit).await.status, StatusCode::NOT_FOUND);
+}
+
+/// A request with `Authorization: Bearer <token>` and no cookies.
+async fn bearer(app: &Router, method: Method, uri: &str, token: &str, body: Option<Value>) -> Res {
+    let req = Request::builder()
+        .method(method)
+        .uri(uri)
+        .header(header::AUTHORIZATION, format!("Bearer {token}"))
+        .header(header::CONTENT_TYPE, "application/json");
+    let body = body.map_or_else(Body::empty, |v| Body::from(v.to_string()));
+    send(app.clone(), req.body(body).unwrap()).await
+}
+
+impl Browser {
+    /// Creates an API token through the API; returns its secret.
+    async fn new_token(&mut self, body: Value) -> String {
+        let res = self.json(Method::POST, "/api/v1/tokens", body, true).await;
+        assert_eq!(res.status, StatusCode::CREATED, "{}", res.body);
+        res.json()["secret"].as_str().unwrap().to_owned()
+    }
+}
+
+#[tokio::test]
+async fn tokens_are_created_listed_and_used_without_csrf() {
+    let state = state(Config::default()).await;
+    let app = router(state.clone());
+    let mut alice = setup(&app).await;
+    let list = default_list(&state, "alice").await;
+
+    let res = alice
+        .json(
+            Method::POST,
+            "/api/v1/tokens",
+            json!({"name": "curl"}),
+            false,
+        )
+        .await;
+    assert_eq!(
+        res.status,
+        StatusCode::FORBIDDEN,
+        "session writes still need CSRF"
+    );
+    let res = alice
+        .json(Method::POST, "/api/v1/tokens", json!({"name": "  "}), true)
+        .await;
+    assert_eq!(res.status, StatusCode::UNPROCESSABLE_ENTITY);
+
+    let secret = alice.new_token(json!({"name": "curl"})).await;
+    assert!(secret.starts_with("tsk_"));
+    assert_eq!(secret.len(), 4 + 64);
+
+    let listed = alice.get("/api/v1/tokens").await.json();
+    assert_eq!(listed.as_array().unwrap().len(), 1);
+    assert_eq!(listed[0]["name"], "curl");
+    assert_eq!(listed[0]["prefix"], &secret[..8]);
+    assert!(listed[0]["last_used_at"].is_null());
+    assert!(listed[0]["expires_at"].is_null());
+    assert!(!alice.get("/api/v1/tokens").await.body.contains(&secret));
+
+    let uri = format!("/api/v1/lists/{list}/items");
+    let item = json!({"url": "https://example.com/a", "title": "A"});
+    let res = bearer(&app, Method::POST, &uri, &secret, Some(item)).await;
+    assert_eq!(res.status, StatusCode::CREATED, "{}", res.body);
+    let res = bearer(&app, Method::GET, &uri, &secret, None).await;
+    assert_eq!(res.status, StatusCode::OK);
+    assert_eq!(res.json()[0]["title"], "A");
+    let id = res.json()[0]["id"].as_str().unwrap().to_owned();
+    let res = bearer(
+        &app,
+        Method::DELETE,
+        &format!("/api/v1/items/{id}"),
+        &secret,
+        None,
+    )
+    .await;
+    assert_eq!(res.status, StatusCode::NO_CONTENT);
+
+    let listed = alice.get("/api/v1/tokens").await.json();
+    assert!(listed[0]["last_used_at"].is_string());
+}
+
+#[tokio::test]
+async fn tokens_cannot_reach_session_only_endpoints() {
+    let app = app().await;
+    let mut alice = setup(&app).await;
+    let secret = alice.new_token(json!({"name": "agent"})).await;
+
+    for (method, uri) in [
+        (Method::GET, "/api/v1/me"),
+        (Method::PATCH, "/api/v1/me"),
+        (Method::GET, "/api/v1/tokens"),
+        (Method::POST, "/api/v1/tokens"),
+        (Method::DELETE, "/api/v1/tokens/whatever"),
+        (Method::GET, "/api/v1/admin/users"),
+    ] {
+        let res = bearer(&app, method, uri, &secret, Some(json!({"name": "x"}))).await;
+        assert_eq!(res.status, StatusCode::FORBIDDEN, "{uri}");
+    }
+    let res = bearer(&app, Method::GET, "/api/v1/lists/x/items", "tsk_nope", None).await;
+    assert_eq!(res.status, StatusCode::UNAUTHORIZED);
+    // A bearer token does not log a browser in.
+    let req = Request::get("/settings")
+        .header(header::AUTHORIZATION, format!("Bearer {secret}"))
+        .body(Body::empty())
+        .unwrap();
+    assert_eq!(send(app.clone(), req).await.location(), "/login");
+}
+
+#[tokio::test]
+async fn revoked_expired_and_disabled_tokens_are_refused() {
+    let state = state(Config::default()).await;
+    let app = router(state.clone());
+    let mut alice = setup(&app).await;
+    let list = default_list(&state, "alice").await;
+    let uri = format!("/api/v1/lists/{list}/items");
+    let ok = |res: Res| res.status == StatusCode::OK;
+
+    let revoked = alice.new_token(json!({"name": "a"})).await;
+    let short = alice
+        .new_token(json!({"name": "b", "expires_in_days": 7}))
+        .await;
+    let other = alice.new_token(json!({"name": "c"})).await;
+    for t in [&revoked, &short, &other] {
+        assert!(ok(bearer(&app, Method::GET, &uri, t, None).await));
+    }
+
+    let listed = alice.get("/api/v1/tokens").await.json();
+    let id = listed
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|t| t["name"] == "a")
+        .unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let res = alice
+        .json(
+            Method::DELETE,
+            &format!("/api/v1/tokens/{id}"),
+            json!({}),
+            true,
+        )
+        .await;
+    assert_eq!(res.status, StatusCode::NO_CONTENT);
+    let res = alice
+        .json(
+            Method::DELETE,
+            &format!("/api/v1/tokens/{id}"),
+            json!({}),
+            true,
+        )
+        .await;
+    assert_eq!(res.status, StatusCode::NOT_FOUND);
+    let res = bearer(&app, Method::GET, &uri, &revoked, None).await;
+    assert_eq!(res.status, StatusCode::UNAUTHORIZED);
+    assert_eq!(
+        alice
+            .get("/api/v1/tokens")
+            .await
+            .json()
+            .as_array()
+            .unwrap()
+            .len(),
+        2
+    );
+
+    state.clock.advance(days(7));
+    let res = bearer(&app, Method::GET, &uri, &short, None).await;
+    assert_eq!(res.status, StatusCode::UNAUTHORIZED);
+    assert!(ok(bearer(&app, Method::GET, &uri, &other, None).await));
+
+    sqlx::query("UPDATE users SET disabled_at = '2026-01-01T00:00:00Z'")
+        .execute(&state.db)
+        .await
+        .unwrap();
+    let res = bearer(&app, Method::GET, &uri, &other, None).await;
+    assert_eq!(res.status, StatusCode::UNAUTHORIZED);
+}
+
+#[tokio::test]
+async fn a_proxy_s_basic_login_does_not_hide_the_session() {
+    let app = app().await;
+    let mut alice = setup(&app).await;
+    let basic = |method: Method, uri: &str| {
+        axum::http::Request::builder()
+            .method(method)
+            .uri(uri)
+            .header(header::AUTHORIZATION, "Basic YTpi")
+            .header(header::CONTENT_TYPE, "application/json")
+    };
+    let res = alice
+        .send(basic(Method::GET, "/api/v1/lists"), Body::empty())
+        .await;
+    assert_eq!(res.status, StatusCode::OK);
+    // Still a session: a write needs the CSRF token, and MCP takes tokens only.
+    let list = Body::from(r#"{"name": "New"}"#);
+    let res = alice.send(basic(Method::POST, "/api/v1/lists"), list).await;
+    assert_eq!(res.status, StatusCode::FORBIDDEN);
+    let res = alice.send(basic(Method::POST, "/mcp"), Body::empty()).await;
+    assert_eq!(res.status, StatusCode::UNAUTHORIZED);
+    let res = Browser::new(&app)
+        .send(basic(Method::GET, "/api/v1/lists"), Body::empty())
+        .await;
+    assert_eq!(res.status, StatusCode::UNAUTHORIZED);
+}
+
+#[tokio::test]
+async fn token_writes_are_rate_limited() {
+    let state = state(Config::default()).await;
+    let app = router(state.clone());
+    let mut alice = setup(&app).await;
+    let list = default_list(&state, "alice").await;
+    let secret = alice.new_token(json!({"name": "busy"})).await;
+    let uri = format!("/api/v1/lists/{list}/items");
+
+    for n in 0..60 {
+        let item = json!({"url": format!("https://example.com/{n}"), "title": "x"});
+        let res = bearer(&app, Method::POST, &uri, &secret, Some(item)).await;
+        assert_eq!(res.status, StatusCode::CREATED, "write {n}");
+    }
+    let item = json!({"url": "https://example.com/61", "title": "x"});
+    let res = bearer(&app, Method::POST, &uri, &secret, Some(item)).await;
+    assert_eq!(res.status, StatusCode::TOO_MANY_REQUESTS);
+    assert!(bearer(&app, Method::GET, &uri, &secret, None).await.status == StatusCode::OK);
+    // Another token of the same user has its own budget.
+    let fresh = alice.new_token(json!({"name": "calm"})).await;
+    let item = json!({"url": "https://example.com/62", "title": "x"});
+    let res = bearer(&app, Method::POST, &uri, &fresh, Some(item)).await;
+    assert_eq!(res.status, StatusCode::CREATED);
+}
+
+#[tokio::test]
+async fn settings_page_creates_shows_once_and_revokes_tokens() {
+    let config = Config {
+        public_url: Some("https://read.example.com/".into()),
+        ..Config::default()
+    };
+    let state = state(config).await;
+    let app = router(state.clone());
+    let mut alice = setup(&app).await;
+    let list = default_list(&state, "alice").await;
+
+    let res = alice.post("/settings/tokens", &[("name", "")]).await;
+    assert_eq!(res.status, StatusCode::UNPROCESSABLE_ENTITY);
+    let res = alice
+        .post(
+            "/settings/tokens",
+            &[("name", "x"), ("expires_in_days", "0")],
+        )
+        .await;
+    assert_eq!(res.status, StatusCode::UNPROCESSABLE_ENTITY);
+    let res = alice
+        .post_raw("/settings/tokens", &[("name", "x"), ("csrf", "bad")])
+        .await;
+    assert_eq!(res.status, StatusCode::FORBIDDEN);
+
+    let res = alice
+        .post(
+            "/settings/tokens",
+            &[("name", "phone <b>"), ("expires_in_days", "30")],
+        )
+        .await;
+    assert_eq!(res.status, StatusCode::OK);
+    let start = res.body.find("tsk_").unwrap();
+    let secret = &res.body[start..start + 68];
+    assert!(res.body.contains("phone &#60;b&#62;"));
+    // Ready to paste: the address and the token, as JSON once unescaped.
+    let config = res
+        .body
+        .split("<pre class=\"secret\"><code>")
+        .nth(1)
+        .unwrap();
+    let config = config.split("</code>").next().unwrap();
+    let config: Value = serde_json::from_str(&config.replace("&#34;", "\"")).unwrap();
+    let server = &config["mcpServers"]["delire"];
+    assert_eq!(server["url"], "https://read.example.com/mcp");
+    assert_eq!(
+        server["headers"]["Authorization"],
+        format!("Bearer {secret}")
+    );
+    assert!(res.body.contains("/integrations/agents/#agent-skill"));
+    let uri = format!("/api/v1/lists/{list}/items");
+    assert_eq!(
+        bearer(&app, Method::GET, &uri, secret, None).await.status,
+        StatusCode::OK
+    );
+
+    let page = alice.get("/settings/tokens").await;
+    assert!(page.body.contains(&secret[..8]));
+    assert!(!page.body.contains(secret), "the secret is shown once");
+    assert!(!page.body.contains("mcpServers"));
+
+    let id: String = sqlx::query_scalar("SELECT id FROM api_tokens")
+        .fetch_one(&state.db)
+        .await
+        .unwrap();
+    let res = alice
+        .post(&format!("/settings/tokens/{id}/revoke"), &[])
+        .await;
+    assert_eq!(res.location(), "/settings/tokens");
+    assert_eq!(
+        bearer(&app, Method::GET, &uri, secret, None).await.status,
+        StatusCode::UNAUTHORIZED
+    );
+
+    let prefs = [
+        ("display_name", "alice"),
+        ("language", "fr"),
+        ("layout", "cards"),
+        ("theme", "system"),
+        ("palette", "solarized"),
+        ("timezone", "UTC"),
+    ];
+    alice.post("/settings", &prefs).await;
+    assert!(
+        alice
+            .get("/settings/tokens")
+            .await
+            .body
+            .contains("Jetons d&#39;API")
+    );
+}
+
+#[tokio::test]
+async fn tokens_minted_outside_the_web_work_over_http() {
+    let state = state(Config::default()).await;
+    let app = router(state.clone());
+    setup(&app).await;
+    let list = default_list(&state, "alice").await;
+    let user_id: String = sqlx::query_scalar("SELECT id FROM users WHERE display_name = 'alice'")
+        .fetch_one(&state.db)
+        .await
+        .unwrap();
+    let created = delire::tokens::create(&state.db, &user_id, "agent", None, state.clock.now())
+        .await
+        .unwrap()
+        .unwrap();
+    let uri = format!("/api/v1/lists/{list}/items");
+    let res = bearer(&app, Method::GET, &uri, &created.secret, None).await;
+    assert_eq!(res.status, StatusCode::OK);
+    let listed = delire::tokens::list(&state.db, &user_id).await.unwrap();
+    assert_eq!(listed[0].name, "agent");
+    assert!(
+        delire::tokens::revoke(&state.db, &user_id, &created.token.id, state.clock.now())
+            .await
+            .unwrap()
+    );
+    let res = bearer(&app, Method::GET, &uri, &created.secret, None).await;
+    assert_eq!(res.status, StatusCode::UNAUTHORIZED);
+}
+
+impl Browser {
+    /// Archives the item with `reason` (`read`, `not_interesting`), or unarchives it (`unread`).
+    async fn set_status(&mut self, id: &str, reason: &str) -> Res {
+        let body = match reason {
+            "unread" => json!({"status": "unread"}),
+            reason => json!({"status": "archived", "reason": reason}),
+        };
+        self.put_status(id, body).await
+    }
+
+    async fn put_status(&mut self, id: &str, body: Value) -> Res {
+        self.json(
+            Method::PUT,
+            &format!("/api/v1/items/{id}/status"),
+            body,
+            true,
+        )
+        .await
+    }
+
+    async fn item(&mut self, id: &str) -> Value {
+        self.get(&format!("/api/v1/items/{id}")).await.json()
+    }
+
+    /// Titles of the list's items matching `query`, e.g. `q=is:archived`.
+    async fn find(&mut self, list: &str, query: &str) -> Vec<String> {
+        let res = self
+            .get(&format!("/api/v1/lists/{list}/items?{query}"))
+            .await;
+        assert_eq!(res.status, StatusCode::OK, "{query}: {}", res.body);
+        res.json()
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|i| i["title"].as_str().unwrap().to_owned())
+            .collect()
+    }
+}
+
+fn id(item: &Value) -> String {
+    item["id"].as_str().unwrap().to_owned()
+}
+
+fn time(value: &Value) -> jiff::Timestamp {
+    value.as_str().unwrap().parse().unwrap()
+}
+
+/// `bob`, logged in, member of `list` at `permission`.
+async fn bob(app: &Router, state: &AppState, list: &str, permission: &str) -> Browser {
+    add_user(state, "bob", PASSWORD).await;
+    add_membership(state, list, "bob", permission).await;
+    let mut bob = Browser::new(app);
+    assert_eq!(
+        bob.login("bob", PASSWORD).await.status,
+        StatusCode::SEE_OTHER
+    );
+    bob
+}
+
+#[tokio::test]
+async fn status_is_unread_or_archived_with_a_reason() {
+    let state = state(Config::default()).await;
+    let app = router(state.clone());
+    let mut alice = setup(&app).await;
+    let list = default_list(&state, "alice").await;
+    let n = id(&alice
+        .add_item(&list, json!({"url": "https://example.org/n", "title": "N"}))
+        .await
+        .json());
+    let start = state.clock.now();
+
+    // No row yet: unread, with the item's expiry as deadline.
+    let item = alice.item(&n).await;
+    assert_eq!(item["status"], "unread");
+    assert_eq!(item["reason"], Value::Null);
+    assert_eq!(item["deadline"], item["expires_at"]);
+
+    // Done and Not for me archive it, with their reason; unarchive brings it back.
+    for reason in ["read", "not_interesting"] {
+        let res = alice.set_status(&n, reason).await;
+        assert_eq!(res.status, StatusCode::OK);
+        let item = res.json();
+        assert_eq!(
+            (&item["status"], &item["reason"]),
+            (&json!("archived"), &json!(reason))
+        );
+        assert!(alice.titles(&list, "").await.is_empty());
+        assert_eq!(alice.find(&list, "q=is:archived").await, ["N"]);
+        assert_eq!(
+            alice.set_status(&n, "unread").await.json()["status"],
+            "unread"
+        );
+    }
+
+    // Unarchiving gives a fresh deadline.
+    assert_eq!(time(&alice.item(&n).await["deadline"]) - start, days(14));
+    state.clock.advance(days(1));
+
+    // Unread past the deadline is archived as expired, from that moment.
+    state
+        .clock
+        .advance(days(13) - jiff::SignedDuration::from_secs(1));
+    assert_eq!(alice.titles(&list, "").await, ["N"]);
+    state.clock.advance(jiff::SignedDuration::from_secs(1));
+    assert!(alice.titles(&list, "").await.is_empty());
+    let item = alice.item(&n).await;
+    assert_eq!(
+        (&item["status"], &item["reason"]),
+        (&json!("archived"), &json!("expired"))
+    );
+    assert_eq!(alice.find(&list, "q=is:archived").await, ["N"]);
+
+    // Unarchiving an expired item gives a fresh deadline, from now.
+    let item = alice.set_status(&n, "unread").await.json();
+    assert_eq!(item["status"], "unread");
+    assert_eq!(time(&item["deadline"]) - state.clock.now(), days(14));
+    assert_eq!(alice.titles(&list, "").await, ["N"]);
+
+    // Archived stays archived past the deadline.
+    alice.set_status(&n, "read").await;
+    state.clock.advance(days(100));
+    alice.login("alice", PASSWORD).await;
+    assert_eq!(alice.item(&n).await["reason"], "read");
+
+    for bad in [
+        json!({"status": "opened"}),
+        json!({"status": "read"}),
+        json!({"status": "dismissed"}),
+        json!({"status": "expired"}),
+        json!({"status": "archived"}),
+        json!({"status": "archived", "reason": "expired"}),
+        json!({"status": "archived", "reason": "bogus"}),
+        json!({"status": "unread", "reason": "read"}),
+    ] {
+        let res = alice.put_status(&n, bad.clone()).await;
+        assert_eq!(res.status, StatusCode::UNPROCESSABLE_ENTITY, "{bad}");
+    }
+    let res = alice
+        .json(
+            Method::PUT,
+            &format!("/api/v1/items/{n}/status"),
+            json!({"status": "unread"}),
+            false,
+        )
+        .await;
+    assert_eq!(res.status, StatusCode::FORBIDDEN);
+    assert_eq!(
+        alice.set_status("nope", "read").await.status,
+        StatusCode::NOT_FOUND
+    );
+}
+
+#[tokio::test]
+async fn must_items_have_no_deadline() {
+    let state = state(Config::default()).await;
+    let app = router(state.clone());
+    let mut alice = setup(&app).await;
+    let list = default_list(&state, "alice").await;
+    let m = id(&alice
+        .add_item(
+            &list,
+            json!({"url": "https://example.org/m", "importance": "must"}),
+        )
+        .await
+        .json());
+    assert_eq!(
+        alice.set_status(&m, "not_interesting").await.json()["deadline"],
+        Value::Null
+    );
+    let item = alice.set_status(&m, "unread").await.json();
+    assert_eq!(item["deadline"], Value::Null);
+    state.clock.advance(days(1000));
+    alice.login("alice", PASSWORD).await;
+    assert_eq!(alice.item(&m).await["status"], "unread");
+
+    // Unread, it cannot be snoozed: there is no deadline to push, so no countdown or Snooze.
+    let res = alice.set_status(&m, "unread").await;
+    assert_eq!(res.status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert!(res.body.contains("never expires"));
+    assert!(!alice.get("/").await.body.contains(r#"class="countdown""#));
+    let page = alice.get(&format!("/items/{m}")).await.body;
+    assert!(!page.contains(r#"class="countdown""#));
+}
+
+#[tokio::test]
+async fn snooze_pushes_the_deadline_when_it_would() {
+    let state = state(Config::default()).await;
+    let app = router(state.clone());
+    let mut alice = setup(&app).await;
+    let list = default_list(&state, "alice").await;
+    let n = id(&alice
+        .add_item(&list, json!({"url": "https://example.org/n", "title": "N"}))
+        .await
+        .json());
+    let page = format!("/items/{n}");
+
+    // Just added, snoozing would not push the deadline: no countdown, no Snooze.
+    assert!(!alice.get("/").await.body.contains(r#"class="countdown""#));
+    assert!(!alice.get(&page).await.body.contains(r#"class="countdown""#));
+
+    // Any time later on the item page, but in the last 3 days on the card.
+    state.clock.advance(jiff::SignedDuration::from_hours(1));
+    let item_page = alice.get(&page).await.body;
+    assert!(item_page.contains(r#"class="countdown""#) && item_page.contains(">Snooze<"));
+    assert!(item_page.contains(">14 d<"));
+    state.clock.advance(days(10));
+    let home = alice.get("/").await.body;
+    assert!(!home.contains(r#"class="countdown""#) && !home.contains("expires in"));
+    state.clock.advance(days(2));
+    let home = alice.get("/").await.body;
+    assert!(home.contains(r#"class="countdown""#) && home.contains(">Snooze<"));
+    assert!(home.contains("expires in 2 days"));
+    assert!(home.contains(&format!(r#"hx-post="/items/{n}/status" hx-swap="delete""#)));
+
+    // Snooze from the card: a fresh deadline, so the countdown is gone.
+    let status = format!("/items/{n}/status");
+    let snooze = [("status", "unread"), ("back", "/")];
+    let res = alice.post(&status, &snooze).await;
+    assert_eq!(res.status, StatusCode::SEE_OTHER);
+    assert_eq!(res.location(), "/");
+    let item = alice.item(&n).await;
+    assert_eq!(item["status"], "unread");
+    assert_eq!(time(&item["deadline"]) - state.clock.now(), days(14));
+    assert!(!alice.get("/").await.body.contains(r#"class="countdown""#));
+    assert_eq!(
+        alice.post_htmx(&status, &snooze).await.status,
+        StatusCode::OK
+    );
+
+    // From the item page, back to it; in French, Repousser.
+    state.clock.advance(days(1));
+    alice
+        .json(Method::PATCH, "/api/v1/me", json!({"language": "fr"}), true)
+        .await;
+    let item_page = alice.get(&page).await.body;
+    assert!(item_page.contains(">Repousser<") && item_page.contains(">13 j<"));
+    let res = alice
+        .post(&status, &[("status", "unread"), ("back", &page)])
+        .await;
+    assert_eq!(res.location(), page);
+    assert_eq!(
+        time(&alice.item(&n).await["deadline"]) - state.clock.now(),
+        days(14)
+    );
+
+    // Snoozing via the API, from the queue (the deadline moves into updated_since).
+    state.clock.advance(days(1));
+    let item = alice.set_status(&n, "unread").await.json();
+    assert_eq!(time(&item["deadline"]) - state.clock.now(), days(14));
+}
+
+#[tokio::test]
+async fn unread_ends_with_a_summary() {
+    let state = state(Config::default()).await;
+    let app = router(state.clone());
+    let mut alice = setup(&app).await;
+    let list = default_list(&state, "alice").await;
+    for (slug, importance) in [
+        ("old", "normal"),
+        ("a", "normal"),
+        ("b", "low"),
+        ("c", "high"),
+        ("m", "must"),
+    ] {
+        // Read 8 days ago: not this week.
+        if slug == "a" {
+            state.clock.advance(days(8));
+        }
+        let body = json!({"url": format!("https://example.org/{slug}"), "importance": importance});
+        let added = id(&alice.add_item(&list, body).await.json());
+        if matches!(slug, "old" | "c") {
+            alice.set_status(&added, "read").await;
+        }
+    }
+
+    let home = alice.get("/").await.body;
+    assert!(home.contains("3 unread · 1 expires this week · 1 read this week"));
+    alice
+        .add_item(
+            &list,
+            json!({"url": "https://example.org/d", "importance": "low"}),
+        )
+        .await;
+    let home = alice.get(&format!("/?list={list}")).await.body;
+    assert!(home.contains("4 unread · 2 expire this week · 1 read this week"));
+    for other in ["/?q=", "/?q=is:archived", "/?q=is:fav"] {
+        assert!(
+            !alice.get(other).await.body.contains("queue-summary"),
+            "{other}"
+        );
+    }
+    alice
+        .json(Method::PATCH, "/api/v1/me", json!({"language": "fr"}), true)
+        .await;
+    let home = alice.get("/").await.body;
+    assert!(home.contains("4 non lus · 2 expirent cette semaine · 1 lu cette semaine"));
+}
+
+#[tokio::test]
+async fn statuses_are_per_member() {
+    let state = state(Config::default()).await;
+    let app = router(state.clone());
+    let mut alice = setup(&app).await;
+    let list = default_list(&state, "alice").await;
+    let mut bob = bob(&app, &state, &list, "viewer").await;
+    let a = id(&alice
+        .add_item(&list, json!({"url": "https://example.org/a", "title": "A"}))
+        .await
+        .json());
+
+    assert_eq!(alice.set_status(&a, "read").await.status, StatusCode::OK);
+    assert_eq!(bob.item(&a).await["status"], "unread");
+    assert_eq!(bob.titles(&list, "").await, ["A"]);
+    // A read member sets their own status.
+    assert_eq!(
+        bob.set_status(&a, "not_interesting").await.status,
+        StatusCode::OK
+    );
+    assert_eq!(alice.item(&a).await["reason"], "read");
+    assert_eq!(bob.item(&a).await["reason"], "not_interesting");
+}
+
+#[tokio::test]
+async fn queue_ranks_by_my_deadline() {
+    let state = state(Config::default()).await;
+    let app = router(state.clone());
+    let mut alice = setup(&app).await;
+    let list = default_list(&state, "alice").await;
+    let old = id(&alice
+        .add_item(
+            &list,
+            json!({"url": "https://example.org/old", "title": "old"}),
+        )
+        .await
+        .json());
+    state.clock.advance(days(1));
+    alice
+        .add_item(
+            &list,
+            json!({"url": "https://example.org/new", "title": "new"}),
+        )
+        .await;
+    state.clock.advance(days(9));
+    assert_eq!(alice.titles(&list, "score").await, ["new", "old"]);
+    // Archived then unarchived, old now has 14 days left out of 14; new has 5.
+    alice.set_status(&old, "read").await;
+    alice.set_status(&old, "unread").await;
+    assert_eq!(alice.titles(&list, "score").await, ["old", "new"]);
+    assert_eq!(alice.titles(&list, "date").await, ["new", "old"]);
+}
+
+/// The card titles on a page, in order.
+fn card_titles(body: &str) -> Vec<String> {
+    body.split(r#"<a class="title""#)
+        .skip(1)
+        .map(|card| card[card.find('>').unwrap() + 1..card.find("</a>").unwrap()].to_owned())
+        .collect()
+}
+
+impl Browser {
+    /// Titles of the list's items matching the search `q`, through the API; Browse on the same
+    /// search, scoped to the list, must show the same.
+    async fn search(&mut self, list: &str, q: &str) -> Vec<String> {
+        let query = serde_urlencoded::to_string([("q", q)]).unwrap();
+        let api = self.find(list, &query).await;
+        let page = self.get(&format!("/?{query}&list={list}")).await;
+        assert_eq!(page.status, StatusCode::OK);
+        assert_eq!(card_titles(&page.body), api, "{q}");
+        api
+    }
+}
+
+#[tokio::test]
+async fn items_are_searched() {
+    let state = state(Config::default()).await;
+    let app = router(state.clone());
+    let mut alice = setup(&app).await;
+    let list = default_list(&state, "alice").await;
+    let mut bob = bob(&app, &state, &list, "editor").await;
+    let distilling = id(&alice
+        .add_item(
+            &list,
+            json!({"url": "https://arxiv.org/abs/1", "title": "Distilling", "importance": "high",
+                   "source": "arXiv", "type": "paper", "tags": ["nlp", "distillation"]}),
+        )
+        .await
+        .json());
+    state.clock.advance(days(1));
+    let rust = id(&bob
+        .add_item(
+            &list,
+            json!({"url": "https://blog.example/rust", "title": "Async Rust", "tags": ["rust"],
+                   "source": "Medium"}),
+        )
+        .await
+        .json());
+    state.clock.advance(days(1));
+    alice
+        .add_item(
+            &list,
+            json!({"url": "https://example.org/models", "title": "Large language models",
+                   "importance": "low"}),
+        )
+        .await;
+    alice.favourite(&rust, true).await;
+    alice.set_status(&distilling, "read").await;
+
+    // Words: AND-ed, any case, over title, URL, source and tags; quotes keep a phrase.
+    assert_eq!(alice.search(&list, "arxiv").await, ["Distilling"]);
+    assert_eq!(alice.search(&list, "BLOG.example").await, ["Async Rust"]);
+    assert_eq!(alice.search(&list, "distillation").await, ["Distilling"]);
+    assert_eq!(alice.search(&list, "s rust").await, ["Async Rust"]);
+    assert_eq!(
+        alice.search(&list, r#""language models""#).await,
+        ["Large language models"]
+    );
+    assert!(alice.search(&list, r#""models language""#).await.is_empty());
+    // Each filter.
+    assert_eq!(alice.search(&list, "is:archived").await, ["Distilling"]);
+    assert_eq!(
+        alice.search(&list, "is:unread").await,
+        ["Async Rust", "Large language models"]
+    );
+    assert_eq!(alice.search(&list, "is:fav").await, ["Async Rust"]);
+    assert_eq!(alice.search(&list, "reason:read").await, ["Distilling"]);
+    assert!(
+        alice
+            .search(&list, "reason:not_interesting")
+            .await
+            .is_empty()
+    );
+    assert_eq!(alice.search(&list, "importance:high").await, ["Distilling"]);
+    assert_eq!(alice.search(&list, "tag:NLP").await, ["Distilling"]);
+    assert!(alice.search(&list, "tag:nl").await.is_empty());
+    assert_eq!(alice.search(&list, "source:medi").await, ["Async Rust"]);
+    assert_eq!(alice.search(&list, "by:Bob").await, ["Async Rust"]);
+    // My own note, not bob's.
+    alice.note(&distilling, "Read twice").await;
+    bob.note(&rust, "Not mine to alice").await;
+    assert_eq!(alice.search(&list, "has:note").await, ["Distilling"]);
+    assert_eq!(bob.search(&list, "has:note").await, ["Async Rust"]);
+    assert_eq!(
+        alice.search(&list, "-is:tagged").await,
+        ["Large language models"]
+    );
+    assert_eq!(alice.search(&list, "type:paper").await, ["Distilling"]);
+    // One field each: "models" is in a title and a URL, "arxiv" in a URL and a source.
+    assert_eq!(
+        alice.search(&list, "title:\"language models\"").await,
+        ["Large language models"]
+    );
+    assert!(alice.search(&list, "title:arxiv").await.is_empty());
+    assert_eq!(
+        alice.search(&list, "url:https://arxiv.org").await,
+        ["Distilling"]
+    );
+    assert!(alice.search(&list, "url:nlp").await.is_empty());
+    // Added two days ago, one day ago and now; an age is strictly less or more.
+    assert_eq!(
+        alice.search(&list, "age:<1d").await,
+        ["Large language models"]
+    );
+    assert_eq!(alice.search(&list, "age:>1d").await, ["Distilling"]);
+    assert_eq!(
+        alice.search(&list, "age:>23h age:<1w -age:>47h").await,
+        ["Async Rust"]
+    );
+    // Negation, of filters and of words, and several filters at once.
+    assert_eq!(
+        alice.search(&list, "-by:bob").await,
+        ["Distilling", "Large language models"]
+    );
+    assert_eq!(
+        alice.search(&list, "-is:archived -rust").await,
+        ["Large language models"]
+    );
+    assert!(
+        alice
+            .search(&list, "tag:rust importance:high")
+            .await
+            .is_empty()
+    );
+    assert_eq!(alice.search(&list, "").await.len(), 3);
+
+    // Sorts: by date, and last archived first.
+    alice.set_status(&rust, "not_interesting").await;
+    let sorted = |sort| format!("sort={sort}");
+    assert_eq!(
+        alice.find(&list, &sorted("date")).await,
+        ["Large language models", "Async Rust", "Distilling"]
+    );
+    assert_eq!(
+        alice.find(&list, &sorted("archived")).await,
+        ["Async Rust", "Distilling", "Large language models"]
+    );
+    let archive = alice.get("/?q=is:archived").await.body;
+    assert_eq!(card_titles(&archive), ["Async Rust", "Distilling"]);
+    assert_eq!(
+        card_titles(&alice.get("/?q=is:fav").await.body),
+        ["Async Rust"]
+    );
+    assert_eq!(
+        card_titles(&alice.get("/?q=reason:read").await.body),
+        ["Distilling"]
+    );
+    assert_eq!(
+        card_titles(&alice.get("/").await.body),
+        ["Large language models"]
+    );
+    // One screen: the box holds the whole search, `is:unread` by default, and the page is
+    // named after it. Editing `is:unread` into `is:archived` finds the archived items.
+    let home = alice.get("/").await.body;
+    assert!(home.contains(r#"action="/" role="search""#));
+    assert!(home.contains("<h1>Unread</h1>"));
+    assert!(archive.contains("<h1>Archive</h1>"));
+    assert!(
+        alice
+            .get("/?q=is:archived+rust")
+            .await
+            .body
+            .contains("<h1>Browse</h1>")
+    );
+    assert!(home.contains(r#"name="q" type="search" value="is:unread""#));
+    assert!(archive.contains(r#"value="is:archived""#));
+    assert_eq!(
+        card_titles(&alice.get("/?q=is:archived&sort=score").await.body).len(),
+        2
+    );
+
+    // The old pages redirect to the one screen, Browse keeping its query.
+    for (from, to) in [
+        ("/favourites", "/?q=is:fav"),
+        ("/archive", "/?q=is:archived"),
+        ("/browse", "/?q="),
+        ("/browse?list=x", "/?q=&list=x"),
+        ("/browse?q=tag:nlp&sort=date", "/?q=tag:nlp&sort=date"),
+    ] {
+        assert_eq!(alice.get(from).await.location(), to, "{from}");
+    }
+
+    // Unknown filters: refused by the API, named and ignored on the page.
+    for bad in [
+        "q=is:gone",
+        "q=status:unread",
+        "q=importance:urgent",
+        "q=tag:",
+        "q=has:thumbnail",
+        "q=age:7d",
+        "updated_since=yesterday",
+        "include=everything",
+    ] {
+        let res = alice
+            .get(&format!("/api/v1/lists/{list}/items?{bad}"))
+            .await;
+        assert_eq!(res.status, StatusCode::UNPROCESSABLE_ENTITY, "{bad}");
+    }
+    let res = alice
+        .get(&format!("/api/v1/lists/{list}/items?q=tg:nlp+rust"))
+        .await;
+    assert_eq!(res.json()["error"], "Unknown filters: tg:nlp");
+    let page = alice.get("/?q=tg:nlp+rust").await;
+    assert_eq!(page.status, StatusCode::OK);
+    assert!(page.body.contains("Unknown filters, ignored: tg:nlp"));
+    assert_eq!(card_titles(&page.body), ["Async Rust"]);
+    // The old filter parameters are gone from the API.
+    let doc = alice.get("/api/v1/openapi.json").await.json();
+    let params = doc["paths"]["/api/v1/lists/{id}/items"]["get"]["parameters"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|p| p["name"].as_str().unwrap().to_owned())
+        .collect::<Vec<_>>();
+    assert!(params.contains(&"q".to_owned()));
+    assert!(
+        !params
+            .iter()
+            .any(|p| ["status", "importance", "tag"].contains(&p.as_str()))
+    );
+}
+
+#[tokio::test]
+async fn updated_since_reports_edits_statuses_and_expiries() {
+    let state = state(Config::default()).await;
+    let app = router(state.clone());
+    let mut alice = setup(&app).await;
+    let list = default_list(&state, "alice").await;
+    let mut bob = bob(&app, &state, &list, "viewer").await;
+    let add = |title: &'static str| json!({"url": format!("https://example.org/{title}"), "title": title});
+    let edited = id(&alice.add_item(&list, add("edited")).await.json());
+    let read = id(&alice.add_item(&list, add("read")).await.json());
+    alice.add_item(&list, add("expiring")).await;
+    alice
+        .add_item(
+            &list,
+            json!({"url": "https://example.org/must", "title": "must", "importance": "must"}),
+        )
+        .await;
+    let since = |t: jiff::Timestamp| format!("updated_since={}", t);
+
+    state.clock.advance(days(13));
+    let t = state.clock.now();
+    assert!(alice.find(&list, &since(t)).await.is_empty());
+    state.clock.advance(jiff::SignedDuration::from_secs(5));
+    alice
+        .json(
+            Method::PATCH,
+            &format!("/api/v1/items/{edited}"),
+            json!({"title": "edited"}),
+            true,
+        )
+        .await;
+    // Another member's status counts too.
+    bob.set_status(&read, "read").await;
+    let mut found = alice.find(&list, &since(t)).await;
+    found.sort();
+    assert_eq!(found, ["edited", "read"]);
+
+    // The expiry passing counts as a change at the deadline, for every member.
+    state.clock.advance(days(2));
+    let mut found = alice.find(&list, &since(t)).await;
+    found.sort();
+    assert_eq!(found, ["edited", "expiring", "read"]);
+    assert_eq!(bob.find(&list, &since(state.clock.now())).await.len(), 0);
+
+    // Fractional seconds and offsets are accepted.
+    let res = alice
+        .get(&format!(
+            "/api/v1/lists/{list}/items?updated_since=2026-01-01T00:00:00.5%2B02:00"
+        ))
+        .await;
+    assert_eq!(res.status, StatusCode::OK);
+}
+
+#[tokio::test]
+async fn items_added_since_my_last_visit_are_highlighted() {
+    let state = state(Config::default()).await;
+    let app = router(state.clone());
+    let mut alice = setup(&app).await;
+    let list = default_list(&state, "alice").await;
+    let mut bob = bob(&app, &state, &list, "editor").await;
+    let new_cards = |body: &str| {
+        body.split("<li class=\"card")
+            .skip(1)
+            .filter(|card| card.starts_with(" new"))
+            .map(|card| card.contains("From Bob"))
+            .collect::<Vec<_>>()
+    };
+    alice.get("/").await;
+
+    // Bob adds an item after Alice's visit ended; during a visit, nothing is highlighted yet.
+    state.clock.advance(jiff::SignedDuration::from_mins(1));
+    bob.add_item(
+        &list,
+        json!({"url": "https://example.org/b", "title": "From Bob"}),
+    )
+    .await;
+    assert!(new_cards(&alice.get("/").await.body).is_empty());
+
+    // After a gap of over 30 minutes, the new visit shows what others added since the last
+    // one ended; Alice's own additions are never highlighted.
+    state.clock.advance(jiff::SignedDuration::from_mins(31));
+    alice
+        .add_item(
+            &list,
+            json!({"url": "https://example.org/a", "title": "Mine"}),
+        )
+        .await;
+    let home = alice.get("/").await.body;
+    assert!(home.contains("Mine"));
+    assert_eq!(new_cards(&home), [true]);
+    assert!(home.contains(">New<"));
+    let only_new = alice.get("/?q=is:new").await.body;
+    assert!(only_new.contains("From Bob") && !only_new.contains("Mine"));
+    // It stays highlighted for the whole visit.
+    state.clock.advance(jiff::SignedDuration::from_mins(10));
+    assert_eq!(new_cards(&alice.get("/").await.body), [true]);
+
+    // Nothing new on the next visit.
+    state.clock.advance(jiff::SignedDuration::from_mins(31));
+    assert!(new_cards(&alice.get("/").await.body).is_empty());
+}
+
+#[tokio::test]
+async fn queue_and_browse_pages_set_statuses() {
+    let state = state(Config::default()).await;
+    let app = router(state.clone());
+    let mut alice = setup(&app).await;
+    let list = default_list(&state, "alice").await;
+    let x = id(&alice
+        .add_item(
+            &list,
+            json!({"url": "https://example.org/x#part", "title": "X", "tags": ["nlp"]}),
+        )
+        .await
+        .json());
+
+    // The title opens the item page, whose Open goes to the original; neither sets a status.
+    let home = alice.get("/").await.body;
+    assert!(home.contains(&format!(r#"class="title" href="/items/{x}""#)));
+    let page = alice.get(&format!("/items/{x}")).await.body;
+    assert!(page.contains(
+        r#"href="https://example.org/x#part" target="_blank" rel="noopener noreferrer""#
+    ));
+    assert_eq!(
+        alice.get(&format!("/items/{x}/open")).await.status,
+        StatusCode::NOT_FOUND
+    );
+    assert_eq!(alice.item(&x).await["status"], "unread");
+    // Cards offer Done only; Not for me is on the item page.
+    assert!(home.contains(r#"name="reason" value="read""#));
+    assert!(!home.contains(r#"value="not_interesting""#));
+    assert!(home.contains(&format!(r#"hx-post="/items/{x}/status""#)));
+
+    let status = format!("/items/{x}/status");
+    let done = [("status", "archived"), ("reason", "read"), ("back", "/")];
+    let res = alice.post(&status, &done).await;
+    assert_eq!(res.status, StatusCode::SEE_OTHER);
+    assert_eq!(res.location(), "/");
+    assert_eq!(alice.item(&x).await["reason"], "read");
+    assert!(!alice.get("/").await.body.contains(">X<"));
+    alice.post(&status, &[("status", "unread")]).await;
+
+    // From htmx, Done answers "Archived" with Undo; Undo answers Done again, with a fresh
+    // deadline.
+    let res = alice.post_htmx(&status, &done).await;
+    assert_eq!(res.status, StatusCode::OK);
+    assert!(res.body.contains("Archived") && res.body.contains(">Undo<"));
+    assert!(res.body.contains(r#"class="actions undo""#));
+    // The card goes away after a few seconds, unless undone first.
+    assert!(res.body.contains(r#"hx-trigger="load delay:5s""#));
+    assert!(
+        res.body
+            .contains(r#"hx-target="closest li" hx-swap="delete""#)
+    );
+    assert!(!res.body.contains("<html"));
+    assert_eq!(alice.item(&x).await["status"], "archived");
+    state.clock.advance(days(2));
+    let undo = [("status", "unread"), ("back", "/")];
+    let res = alice.post_htmx(&status, &undo).await;
+    assert_eq!(res.status, StatusCode::OK);
+    assert!(res.body.contains(r#"name="reason" value="read""#));
+    let item = alice.item(&x).await;
+    assert_eq!(item["status"], "unread");
+    assert_eq!(time(&item["deadline"]) - state.clock.now(), days(14));
+
+    // Browse finds it by status and tag and unarchives it, back to the same search.
+    alice.post(&status, &done).await;
+    let back = "/?q=is:archived+tag:nlp&sort=date";
+    let browse = alice.get(back).await;
+    assert_eq!(browse.status, StatusCode::OK);
+    assert!(browse.body.contains(">X<"));
+    assert!(browse.body.contains(">Unarchive<"));
+    assert!(browse.body.contains(r#"<span>Read</span>"#));
+    assert!(browse.body.contains(r#"<option value="date" selected>"#));
+    assert!(
+        alice
+            .get("/?q=is:unread+tag:none")
+            .await
+            .body
+            .contains("No items match.")
+    );
+    assert!(browse.body.contains(&format!(
+        r#"name="back" value="{}""#,
+        back.replace('&', "&#38;")
+    )));
+    let res = alice
+        .post(&status, &[("status", "unread"), ("back", back)])
+        .await;
+    assert_eq!(res.location(), back);
+    assert_eq!(alice.item(&x).await["status"], "unread");
+
+    // Only same-site paths are followed back.
+    for evil in [
+        "https://evil.example/",
+        "//evil.example/",
+        "/\\evil.example",
+        "/a\nb",
+    ] {
+        let res = alice
+            .post(
+                &status,
+                &[("status", "archived"), ("reason", "read"), ("back", evil)],
+            )
+            .await;
+        assert_eq!(res.location(), "/", "{evil:?}");
+    }
+    for bad in [
+        &[("status", "read")][..],
+        &[("status", "archived")],
+        &[("status", "archived"), ("reason", "expired")],
+        &[("status", "unread"), ("reason", "read")],
+    ] {
+        let res = alice.post(&status, bad).await;
+        assert_eq!(res.status, StatusCode::UNPROCESSABLE_ENTITY, "{bad:?}");
+    }
+    let res = alice.post_raw(&status, &[("status", "unread")]).await;
+    assert_eq!(res.status, StatusCode::FORBIDDEN);
+
+    alice.accept_language = Some("fr");
+    alice
+        .json(Method::PATCH, "/api/v1/me", json!({"language": "fr"}), true)
+        .await;
+    let browse = alice.get("/?q=is:archived+is:gone").await.body;
+    assert!(browse.contains("Parcourir"));
+    assert!(browse.contains("Filtres inconnus, ignorés : is:gone"));
+    assert!(
+        alice
+            .get("/?q=is:fav")
+            .await
+            .body
+            .contains("<h1>Favoris</h1>")
+    );
+    assert!(
+        alice
+            .get("/?q=is:archived")
+            .await
+            .body
+            .contains("<h1>Archives</h1>")
+    );
+    assert!(browse.contains("Désarchiver"));
+}
+
+impl Browser {
+    async fn favourite(&mut self, id: &str, favourite: bool) -> Res {
+        let uri = format!("/api/v1/items/{id}/favourite");
+        let body = json!({ "favourite": favourite });
+        self.json(Method::PUT, &uri, body, true).await
+    }
+
+    async fn note(&mut self, id: &str, note: &str) -> Res {
+        let uri = format!("/api/v1/items/{id}/note");
+        self.json(Method::PUT, &uri, json!({ "note": note }), true)
+            .await
+    }
+}
+
+/// Every member's (name, status, reason, favourite, note) in `item`'s states.
+fn states(item: &Value) -> Vec<(String, Value, Value, bool, Value)> {
+    item["states"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|s| {
+            (
+                s["name"].as_str().unwrap().to_owned(),
+                s["status"].clone(),
+                s["reason"].clone(),
+                s["favourite"].as_bool().unwrap(),
+                s["note"].clone(),
+            )
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn favourites_and_notes() {
+    let state = state(Config::default()).await;
+    let app = router(state.clone());
+    let mut alice = setup(&app).await;
+    let list = default_list(&state, "alice").await;
+    let mut bob = bob(&app, &state, &list, "viewer").await;
+    let a = alice.add_url(&list, "https://example.org/a", "A").await;
+
+    // Star and unstar, whatever the status.
+    alice.set_status(&a, "read").await;
+    let res = alice.favourite(&a, true).await;
+    assert_eq!(res.status, StatusCode::OK);
+    let item = res.json();
+    assert_eq!(item["favourite"], true);
+    assert_eq!(item["reason"], "read");
+    assert_eq!(alice.favourite(&a, false).await.json()["favourite"], false);
+    alice.favourite(&a, true).await;
+
+    // A note is trimmed, edited, then cleared by an empty one.
+    let res = alice.note(&a, "  Check the appendix.  ").await;
+    assert_eq!(res.json()["note"], "Check the appendix.");
+    assert_eq!(
+        alice.note(&a, "More like this.").await.json()["note"],
+        "More like this."
+    );
+    let res = alice.note(&a, &"x".repeat(2001)).await;
+    assert_eq!(res.status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(alice.item(&a).await["note"], "More like this.");
+    assert_eq!(
+        alice.note(&a, &"é".repeat(2000)).await.status,
+        StatusCode::OK
+    );
+    assert_eq!(alice.note(&a, " ").await.json()["note"], Value::Null);
+    alice.note(&a, "More like this.").await;
+
+    // A viewer stars and writes notes too.
+    assert_eq!(bob.favourite(&a, true).await.status, StatusCode::OK);
+    bob.note(&a, "Seen it.").await;
+
+    // Every member sees every member's state, on the item and with include=states.
+    let read = (json!("archived"), json!("read"));
+    let want = vec![
+        (
+            "alice".into(),
+            read.0,
+            read.1,
+            true,
+            json!("More like this."),
+        ),
+        (
+            "bob".into(),
+            json!("unread"),
+            Value::Null,
+            true,
+            json!("Seen it."),
+        ),
+    ];
+    assert_eq!(states(&bob.item(&a).await), want);
+    let uri = format!("/api/v1/lists/{list}/items?include=states");
+    let items = bob.get(&uri).await.json();
+    assert_eq!(states(&items[0]), want);
+    // Bob's own view has his star and note.
+    assert_eq!(items[0]["favourite"], true);
+    assert_eq!(items[0]["note"], "Seen it.");
+    // Without include, no states; an unknown include is refused.
+    let items = bob.get(&format!("/api/v1/lists/{list}/items")).await.json();
+    assert!(items[0].get("states").is_none());
+    let res = bob
+        .get(&format!("/api/v1/lists/{list}/items?include=feedback"))
+        .await;
+    assert_eq!(res.status, StatusCode::UNPROCESSABLE_ENTITY);
+
+    // CSRF, and items of lists one is not a member of.
+    let uri = format!("/api/v1/items/{a}/favourite");
+    let res = alice
+        .json(Method::PUT, &uri, json!({"favourite": true}), false)
+        .await;
+    assert_eq!(res.status, StatusCode::FORBIDDEN);
+    add_user(&state, "carol", PASSWORD).await;
+    let mut carol = Browser::new(&app);
+    carol.login("carol", PASSWORD).await;
+    assert_eq!(
+        carol.favourite(&a, true).await.status,
+        StatusCode::NOT_FOUND
+    );
+    assert_eq!(carol.note(&a, "Hi").await.status, StatusCode::NOT_FOUND);
+    assert_eq!(alice.note("nope", "Hi").await.status, StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn updated_since_sees_favourites_and_notes() {
+    let state = state(Config::default()).await;
+    let app = router(state.clone());
+    let mut alice = setup(&app).await;
+    let list = default_list(&state, "alice").await;
+    let mut bob = bob(&app, &state, &list, "viewer").await;
+    let a = alice.add_url(&list, "https://example.org/a", "A").await;
+    alice.add_url(&list, "https://example.org/b", "B").await;
+    let since = |t: jiff::Timestamp| format!("updated_since={}", t.to_string().replace('+', "%2B"));
+
+    state.clock.advance(days(1));
+    let t1 = state.clock.now();
+    state.clock.advance(days(1));
+    assert!(alice.find(&list, &since(t1)).await.is_empty());
+    bob.favourite(&a, true).await;
+    assert_eq!(alice.find(&list, &since(t1)).await, ["A"]);
+
+    state.clock.advance(days(1));
+    let t2 = state.clock.now();
+    state.clock.advance(days(1));
+    // Starring again changes nothing.
+    bob.favourite(&a, true).await;
+    assert!(alice.find(&list, &since(t2)).await.is_empty());
+    bob.note(&a, "Less hype.").await;
+    assert_eq!(alice.find(&list, &since(t2)).await, ["A"]);
+
+    state.clock.advance(days(1));
+    let t3 = state.clock.now();
+    state.clock.advance(days(1));
+    bob.note(&a, "Less hype. ").await;
+    assert!(alice.find(&list, &since(t3)).await.is_empty());
+    bob.note(&a, "").await;
+    assert_eq!(alice.find(&list, &since(t3)).await, ["A"]);
+}
+
+#[tokio::test]
+async fn star_note_and_item_page() {
+    let state = state(Config::default()).await;
+    let app = router(state.clone());
+    let mut alice = setup(&app).await;
+    let list = default_list(&state, "alice").await;
+    let mut bob = bob(&app, &state, &list, "viewer").await;
+    let x = id(&alice
+        .add_item(
+            &list,
+            json!({
+                "url": "https://example.org/x",
+                "title": "X",
+                "summary": "All about X. ".repeat(20),
+                "why": "Settles the X debate.",
+                "source": "Example Blog",
+                "tags": ["a", "b", "c", "large models"],
+            }),
+        )
+        .await
+        .json());
+    let star = format!(r#"action="/items/{x}/favourite""#);
+
+    // The card: its title opens the item page, 3 tag chips to Browse, then the count left.
+    let home = alice.get("/").await.body;
+    assert!(home.contains(&format!(r#"class="title" href="/items/{x}""#)));
+    assert!(home.contains(r#"<a href="/?q=tag%3Aa">a</a>"#));
+    assert!(home.contains(r#"<a href="/?q=tag%3Ac">c</a>"#));
+    assert!(!home.contains(">large models</a>"));
+    assert!(home.contains(r#"<li class="more-tags">+1</li>"#));
+    // The why; without one, the start of the summary.
+    assert!(home.contains(r#"<span class="visually-hidden">Why: </span>Settles the X debate."#));
+    assert!(!home.contains("All about X."));
+    alice
+        .json(
+            Method::PATCH,
+            &format!("/api/v1/items/{x}"),
+            json!({"why": ""}),
+            true,
+        )
+        .await;
+    let home = alice.get("/").await.body;
+    assert!(home.contains(r#"<span class="visually-hidden">Summary: </span>All about X."#));
+    assert!(home.contains("All about X. All about…</p>"));
+    alice
+        .json(
+            Method::PATCH,
+            &format!("/api/v1/items/{x}"),
+            json!({"why": "Settles the X debate."}),
+            true,
+        )
+        .await;
+
+    // The queue's card has the star, through htmx.
+    let home = alice.get("/").await.body;
+    assert!(home.contains(&star));
+    assert!(home.contains(&format!(r#"hx-post="/items/{x}/favourite""#)));
+    assert!(home.contains(r#"aria-pressed="false""#));
+    let res = alice
+        .post_htmx(
+            &format!("/items/{x}/favourite"),
+            &[("favourite", "true"), ("back", "/")],
+        )
+        .await;
+    assert_eq!(res.status, StatusCode::OK);
+    assert!(res.body.contains(r#"aria-pressed="true""#));
+    assert!(res.body.contains(r#"name="favourite" value="false""#));
+    assert!(!res.body.contains("<li"));
+    assert_eq!(alice.item(&x).await["favourite"], true);
+    // Without htmx it goes back.
+    let res = alice
+        .post(
+            &format!("/items/{x}/favourite"),
+            &[("favourite", "false"), ("back", "/browse")],
+        )
+        .await;
+    assert_eq!(res.location(), "/browse");
+    assert_eq!(alice.item(&x).await["favourite"], false);
+    let res = alice
+        .post_raw(&format!("/items/{x}/favourite"), &[("favourite", "true")])
+        .await;
+    assert_eq!(res.status, StatusCode::FORBIDDEN);
+
+    // The item page: its star without htmx, my note, then every member.
+    let page = alice.get(&format!("/items/{x}")).await.body;
+    assert!(page.contains(&"All about X. ".repeat(20).trim_end().to_owned()));
+    assert!(page.contains("Why, by alice</h2>"));
+    assert!(page.contains(&star));
+    // Only the note saves itself, and Refresh leaves it alone.
+    assert_eq!(page.matches("hx-post").count(), 2);
+    assert!(page.contains(&format!(r#"hx-post="/items/{x}/refresh" hx-params="csrf""#)));
+    assert!(page.contains(&format!(r#"hx-post="/items/{x}/note""#)));
+    assert!(page.contains(r#"name="reason" value="not_interesting""#));
+    // The source, Open, then the details: adder, date, list, expiry.
+    assert!(page.contains(r#"class="source">Example Blog"#));
+    assert!(page.contains(r#"href="https://example.org/x" target="_blank""#));
+    assert!(page.contains("Added by</dt> <dd>alice</dd>"));
+    assert!(page.contains("Added on</dt> <dd>2"));
+    assert!(page.contains("List</dt> <dd>"));
+    assert!(page.contains("Expires on</dt> <dd>2"));
+    // Open scrolls to the feedback (app.js).
+    assert!(page.contains("data-open") && page.contains("panel feedback"));
+    // Every tag, and the source, lead to Browse.
+    assert!(page.contains(r#"<a href="/?q=tag%3A%22large+models%22">large models</a>"#));
+    assert!(
+        page.contains(r#"<a href="/?q=source%3A%22Example+Blog%22">More from Example Blog</a>"#)
+    );
+    let res = alice
+        .post(
+            &format!("/items/{x}/note"),
+            &[("note", "<b>Bold</b> claim.")],
+        )
+        .await;
+    assert_eq!(res.status, StatusCode::SEE_OTHER);
+    assert_eq!(res.location(), format!("/items/{x}"));
+    bob.favourite(&x, true).await;
+    bob.note(&x, "Agreed.").await;
+    let page = alice.get(&format!("/items/{x}")).await.body;
+    // Notes are plain text, in the form and in the members list.
+    assert!(!page.contains("<b>Bold</b>"));
+    assert_eq!(
+        page.matches("&#60;b&#62;Bold&#60;/b&#62; claim.").count(),
+        2
+    );
+    assert!(page.contains("Agreed."));
+    assert!(page.contains("<strong>bob</strong>"));
+    assert!(page.contains("★"));
+    let res = alice
+        .post(&format!("/items/{x}/note"), &[("note", &"x".repeat(2001))])
+        .await;
+    assert_eq!(res.status, StatusCode::UNPROCESSABLE_ENTITY);
+    let res = alice
+        .post(&format!("/items/{x}/note"), &[("note", "")])
+        .await;
+    assert_eq!(res.status, StatusCode::SEE_OTHER);
+    assert_eq!(alice.item(&x).await["note"], Value::Null);
+    let res = alice
+        .post_raw(&format!("/items/{x}/note"), &[("note", "Hi")])
+        .await;
+    assert_eq!(res.status, StatusCode::FORBIDDEN);
+    // As I type, htmx gets a bare 204. A form's line breaks are stored as htmx's.
+    let uri = format!("/items/{x}/note");
+    let res = alice.post_htmx(&uri, &[("note", "One\nTwo")]).await;
+    assert_eq!(res.status, StatusCode::NO_CONTENT);
+    assert_eq!(alice.item(&x).await["note"], "One\nTwo");
+    alice.post(&uri, &[("note", "One\r\nTwo, three")]).await;
+    assert_eq!(alice.item(&x).await["note"], "One\nTwo, three");
+    // A lost session must not look like a save: app.js trusts only the 204.
+    let res = Browser::new(&app).post_htmx(&uri, &[("note", "Hi")]).await;
+    assert_ne!(res.status, StatusCode::NO_CONTENT);
+    // Nor can someone outside the list write one.
+    add_user(&state, "carol", PASSWORD).await;
+    let mut carol = Browser::new(&app);
+    carol.login("carol", PASSWORD).await;
+    let res = carol.post_htmx(&uri, &[("note", "Hi")]).await;
+    assert_eq!(res.status, StatusCode::NOT_FOUND);
+
+    alice.accept_language = Some("fr");
+    alice
+        .json(Method::PATCH, "/api/v1/me", json!({"language": "fr"}), true)
+        .await;
+    let page = alice.get(&format!("/items/{x}")).await.body;
+    assert!(page.contains("Ma note"));
+    assert!(page.contains("Membres"));
+    assert!(page.contains(">Ouvrir<"));
+    assert!(page.contains("Ajouté par"));
+    assert!(page.contains("Plus de Example Blog"));
+
+    // Done on the item page archives it, saves the note typed next to it and comes back to the page, without its expiry.
+    let res = alice
+        .post(
+            &format!("/items/{x}/status"),
+            &[
+                ("status", "archived"),
+                ("reason", "read"),
+                ("back", &format!("/items/{x}")),
+                ("note", "Typed, then Done."),
+            ],
+        )
+        .await;
+    assert_eq!(res.location(), format!("/items/{x}"));
+    let page = alice.get(&format!("/items/{x}")).await.body;
+    assert!(page.contains("<span>Lu</span>"));
+    assert_eq!(alice.item(&x).await["note"], "Typed, then Done.");
+    assert!(!page.contains("Expire le"));
+    assert!(page.contains(r#"name="status" value="unread""#));
+}
+
+#[tokio::test]
+async fn welcome_before_the_first_item() {
+    let state = state(Config::default()).await;
+    let app = router(state.clone());
+    let mut alice = setup(&app).await;
+    let list = default_list(&state, "alice").await;
+    let open = r#"<details class="add" open>"#;
+
+    // A new user is welcomed, and its button opens the add form.
+    let home = alice.get("/").await.body;
+    assert!(home.contains("Welcome!"));
+    assert!(home.contains(r#"href="/?add=true""#));
+    assert!(!home.contains(open));
+    assert!(alice.get("/?add=true").await.body.contains(open));
+
+    // Once an item was added, the usual empty queue, even after it left the queue.
+    let x = id(&alice
+        .add_item(&list, json!({"url": "https://example.org/x", "title": "X"}))
+        .await
+        .json());
+    alice
+        .json(
+            Method::PUT,
+            &format!("/api/v1/items/{x}/status"),
+            json!({"status": "archived", "reason": "read"}),
+            true,
+        )
+        .await;
+    let home = alice.get("/?add=true").await.body;
+    assert!(home.contains("Nothing to read yet."));
+    assert!(!home.contains("Welcome!"));
+    assert!(!home.contains(open));
+}
+
+impl Browser {
+    /// Creates a list through the API; returns its id.
+    async fn create_list(&mut self, list: Value) -> String {
+        let res = self.json(Method::POST, "/api/v1/lists", list, true).await;
+        assert_eq!(res.status, StatusCode::CREATED, "{}", res.body);
+        res.json()["id"].as_str().unwrap().to_owned()
+    }
+
+    /// Adds `url` to `list` through the API; returns the item's id.
+    async fn add_url(&mut self, list: &str, url: &str, title: &str) -> String {
+        let res = self
+            .add_item(list, json!({"url": url, "title": title}))
+            .await;
+        res.json()["id"].as_str().unwrap().to_owned()
+    }
+}
+
+#[tokio::test]
+async fn lists_are_created_changed_and_deleted() {
+    let state = state(Config::default()).await;
+    let app = router(state.clone());
+    let mut alice = setup(&app).await;
+    let reading = default_list(&state, "alice").await;
+
+    let res = alice
+        .json(
+            Method::POST,
+            "/api/v1/lists",
+            json!({"name": " Papers ", "description": "ML", "ttl_low_days": 2}),
+            true,
+        )
+        .await;
+    assert_eq!(res.status, StatusCode::CREATED);
+    let papers = res.json();
+    assert_eq!(papers["name"], "Papers");
+    assert_eq!(papers["description"], "ML");
+    assert_eq!(papers["ttl_low_days"], 2);
+    assert_eq!(papers["ttl_high_days"], Value::Null);
+    assert_eq!(papers["permission"], "owner");
+    let id = papers["id"].as_str().unwrap();
+    let uri = format!("/api/v1/lists/{id}");
+
+    // The default list comes first.
+    let mine = alice.get("/api/v1/lists").await.json();
+    let ids: Vec<&str> = mine
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|l| l["id"].as_str().unwrap())
+        .collect();
+    assert_eq!(ids, [reading.as_str(), id]);
+    assert_eq!(alice.get(&uri).await.json()["name"], "Papers");
+
+    // Absent fields are kept, null clears.
+    let res = alice
+        .json(
+            Method::PATCH,
+            &uri,
+            json!({"name": "ML papers", "ttl_high_days": 60, "ttl_low_days": null}),
+            true,
+        )
+        .await;
+    assert_eq!(res.status, StatusCode::OK);
+    let changed = res.json();
+    assert_eq!(changed["name"], "ML papers");
+    assert_eq!(changed["description"], "ML");
+    assert_eq!(changed["ttl_high_days"], 60);
+    assert_eq!(changed["ttl_low_days"], Value::Null);
+    let res = alice
+        .json(Method::PATCH, &uri, json!({"description": null}), true)
+        .await;
+    assert_eq!(res.json()["description"], Value::Null);
+
+    for bad in [
+        json!({"name": ""}),
+        json!({"name": "x".repeat(101)}),
+        json!({"name": "x", "description": "x".repeat(501)}),
+        json!({"name": "x", "ttl_normal_days": 0}),
+        json!({"name": "x", "ttl_high_days": 3651}),
+    ] {
+        let res = alice
+            .json(Method::POST, "/api/v1/lists", bad.clone(), true)
+            .await;
+        assert_eq!(res.status, StatusCode::UNPROCESSABLE_ENTITY, "{bad}");
+        let res = alice.json(Method::PATCH, &uri, bad.clone(), true).await;
+        assert_eq!(res.status, StatusCode::UNPROCESSABLE_ENTITY, "{bad}");
+    }
+    let res = alice
+        .json(Method::POST, "/api/v1/lists", json!({"name": "x"}), false)
+        .await;
+    assert_eq!(res.status, StatusCode::FORBIDDEN);
+    let res = alice.json(Method::DELETE, &uri, json!({}), false).await;
+    assert_eq!(res.status, StatusCode::FORBIDDEN);
+
+    // Non-members do not see the list; members below owner cannot change it.
+    add_user(&state, "bob", PASSWORD).await;
+    let mut bob = Browser::new(&app);
+    bob.login("bob", PASSWORD).await;
+    assert_eq!(bob.get(&uri).await.status, StatusCode::NOT_FOUND);
+    let res = bob
+        .json(Method::PATCH, &uri, json!({"name": "x"}), true)
+        .await;
+    assert_eq!(res.status, StatusCode::NOT_FOUND);
+    add_membership(&state, id, "bob", "editor").await;
+    let seen = bob.get(&uri).await.json();
+    assert_eq!(seen["permission"], "editor");
+    let res = bob
+        .json(Method::PATCH, &uri, json!({"name": "x"}), true)
+        .await;
+    assert_eq!(res.status, StatusCode::FORBIDDEN);
+    let res = bob.json(Method::DELETE, &uri, json!({}), true).await;
+    assert_eq!(res.status, StatusCode::FORBIDDEN);
+
+    let res = alice.json(Method::DELETE, &uri, json!({}), true).await;
+    assert_eq!(res.status, StatusCode::NO_CONTENT);
+    assert_eq!(alice.get(&uri).await.status, StatusCode::NOT_FOUND);
+    assert_eq!(bob.get(&uri).await.status, StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn list_ttls_apply_to_items_added_afterwards() {
+    let state = state(Config::default()).await;
+    let app = router(state.clone());
+    let mut alice = setup(&app).await;
+    let list = default_list(&state, "alice").await;
+    let expiry = |item: &Value| {
+        let created: jiff::Timestamp = item["created_at"].as_str().unwrap().parse().unwrap();
+        let expires: jiff::Timestamp = item["expires_at"].as_str().unwrap().parse().unwrap();
+        expires.duration_since(created)
+    };
+
+    let before = alice
+        .add_item(&list, json!({"url": "https://example.org/a"}))
+        .await
+        .json();
+    assert_eq!(expiry(&before), days(14));
+    let uri = format!("/api/v1/lists/{list}");
+    alice
+        .json(Method::PATCH, &uri, json!({"ttl_normal_days": 3}), true)
+        .await;
+    let after = alice
+        .add_item(&list, json!({"url": "https://example.org/b"}))
+        .await
+        .json();
+    assert_eq!(expiry(&after), days(3));
+    // Items already there keep their expiry.
+    let item = format!("/api/v1/items/{}", before["id"].as_str().unwrap());
+    assert_eq!(expiry(&alice.get(&item).await.json()), days(14));
+
+    alice
+        .json(Method::PATCH, &uri, json!({"ttl_normal_days": null}), true)
+        .await;
+    let again = alice
+        .add_item(&list, json!({"url": "https://example.org/c"}))
+        .await
+        .json();
+    assert_eq!(expiry(&again), days(14));
+}
+
+#[tokio::test]
+async fn deleting_a_list_deletes_its_items_and_statuses() {
+    let state = state(Config::default()).await;
+    let app = router(state.clone());
+    let mut alice = setup(&app).await;
+    let reading = default_list(&state, "alice").await;
+    let papers = alice.create_list(json!({"name": "Papers"})).await;
+    let kept = alice
+        .add_url(&papers, "https://example.org/k", "Kept")
+        .await;
+    let gone = alice
+        .add_url(&reading, "https://example.org/g", "Gone")
+        .await;
+    alice.note(&gone, "Gone soon.").await;
+
+    let res = alice
+        .json(
+            Method::DELETE,
+            &format!("/api/v1/lists/{reading}"),
+            json!({}),
+            true,
+        )
+        .await;
+    assert_eq!(res.status, StatusCode::NO_CONTENT);
+    for query in [
+        "SELECT COUNT(*) FROM items WHERE id = ?",
+        "SELECT COUNT(*) FROM statuses WHERE item_id = ?",
+    ] {
+        let left: i64 = sqlx::query_scalar(query)
+            .bind(&gone)
+            .fetch_one(&state.db)
+            .await
+            .unwrap();
+        assert_eq!(left, 0, "{query}");
+    }
+    let uri = format!("/api/v1/items/{kept}");
+    assert_eq!(alice.get(&uri).await.status, StatusCode::OK);
+
+    // The next list becomes the default: the add form adds to it.
+    let home = alice.get("/").await.body;
+    assert!(home.contains(&format!(r#"name="list_id" value="{papers}""#)));
+
+    // Without any list, home invites to create one.
+    alice.post(&format!("/lists/{papers}/delete"), &[]).await;
+    let home = alice.get("/").await;
+    assert_eq!(home.status, StatusCode::OK);
+    assert!(home.body.contains("You have no lists."));
+    assert!(!home.body.contains(r#"action="/items""#));
+}
+
+#[tokio::test]
+async fn items_move_between_lists() {
+    let state = state(Config::default()).await;
+    let app = router(state.clone());
+    let mut alice = setup(&app).await;
+    let reading = default_list(&state, "alice").await;
+    let papers = alice
+        .create_list(json!({"name": "Papers", "ttl_high_days": 90}))
+        .await;
+    let id = alice.add_url(&reading, "https://example.org/a", "A").await;
+    let item_uri = format!("/api/v1/items/{id}");
+    alice
+        .json(
+            Method::PUT,
+            &format!("{item_uri}/status"),
+            json!({"status": "archived", "reason": "read"}),
+            true,
+        )
+        .await;
+    alice.favourite(&id, true).await;
+    alice.note(&id, "Keep.").await;
+    let before = alice.get(&item_uri).await.json();
+    state.clock.advance(days(1));
+
+    let res = alice
+        .json(Method::PATCH, &item_uri, json!({"list_id": papers}), true)
+        .await;
+    assert_eq!(res.status, StatusCode::OK);
+    let moved = res.json();
+    assert_eq!(moved["list_id"], papers.as_str());
+    assert_eq!(moved["reason"], "read");
+    for kept in ["created_at", "expires_at", "deadline"] {
+        assert_eq!(moved[kept], before[kept], "{kept}");
+    }
+    assert_ne!(moved["updated_at"], before["updated_at"]);
+    assert_eq!(moved["favourite"], true);
+    assert_eq!(moved["note"], "Keep.");
+    // The target's updated_since sees it.
+    let since = before["updated_at"].as_str().unwrap().replace('+', "%2B");
+    let res = alice
+        .get(&format!(
+            "/api/v1/lists/{papers}/items?updated_since={since}"
+        ))
+        .await;
+    assert_eq!(res.json().as_array().unwrap().len(), 1);
+
+    // An importance change in the same request uses the new list's TTLs.
+    let res = alice
+        .json(
+            Method::PATCH,
+            &item_uri,
+            json!({"list_id": reading, "importance": "high"}),
+            true,
+        )
+        .await;
+    let back = res.json();
+    let created: jiff::Timestamp = back["created_at"].as_str().unwrap().parse().unwrap();
+    let expires: jiff::Timestamp = back["expires_at"].as_str().unwrap().parse().unwrap();
+    assert_eq!(expires.duration_since(created), days(30));
+
+    // The target already holds the same canonical URL.
+    alice
+        .add_url(&papers, "https://example.org/a#frag", "Dup")
+        .await;
+    let res = alice
+        .json(
+            Method::PATCH,
+            &item_uri,
+            json!({"list_id": papers, "title": "New"}),
+            true,
+        )
+        .await;
+    assert_eq!(res.status, StatusCode::CONFLICT);
+    assert_eq!(alice.get(&item_uri).await.json()["title"], "A");
+
+    // Unknown target, or one I cannot write to.
+    let res = alice
+        .json(Method::PATCH, &item_uri, json!({"list_id": "nope"}), true)
+        .await;
+    assert_eq!(res.status, StatusCode::UNPROCESSABLE_ENTITY);
+    add_membership(&state, "shared", "alice", "viewer").await;
+    let res = alice
+        .json(Method::PATCH, &item_uri, json!({"list_id": "shared"}), true)
+        .await;
+    assert_eq!(res.status, StatusCode::FORBIDDEN);
+    assert_eq!(
+        alice.get(&item_uri).await.json()["list_id"],
+        reading.as_str()
+    );
+
+    // The edit page moves too, and shows a refusal.
+    let page = alice.get(&format!("/items/{id}/edit")).await.body;
+    assert!(page.contains(r#"name="list_id""#));
+    assert!(!page.contains(r#"value="shared""#));
+    let res = alice
+        .post(
+            &format!("/items/{id}/edit"),
+            &[("list_id", &papers), ("title", "A"), ("importance", "high")],
+        )
+        .await;
+    assert_eq!(res.status, StatusCode::CONFLICT);
+    assert!(res.body.contains("That list already holds this URL."));
+    let other = alice.create_list(json!({"name": "Other"})).await;
+    let res = alice
+        .post(
+            &format!("/items/{id}/edit"),
+            &[("list_id", &other), ("title", "A"), ("importance", "high")],
+        )
+        .await;
+    assert_eq!(res.status, StatusCode::SEE_OTHER);
+    assert_eq!(alice.get(&item_uri).await.json()["list_id"], other.as_str());
+}
+
+#[tokio::test]
+async fn editors_move_an_item_from_its_page() {
+    let state = state(Config::default()).await;
+    let app = router(state.clone());
+    let mut alice = setup(&app).await;
+    let reading = default_list(&state, "alice").await;
+    let id = alice.add_url(&reading, "https://example.org/a", "A").await;
+    let page = format!("/items/{id}");
+    let uri = format!("{page}/move");
+    let button = format!(r#"formaction="{uri}""#);
+    // Nowhere to move it to.
+    assert!(!alice.get(&page).await.body.contains(&button));
+
+    let papers = alice.create_list(json!({"name": "Papers"})).await;
+    let full = alice.create_list(json!({"name": "Full"})).await;
+    let twin = alice
+        .add_url(&full, "https://example.org/a#x", "Twin")
+        .await;
+    add_membership(&state, "shared", "alice", "viewer").await;
+    let mut bob = bob(&app, &state, &reading, "viewer").await;
+    bob.note(&id, "Bob's.").await;
+    let body = alice.get(&page).await.body;
+    assert!(body.contains(&button));
+    assert!(body.contains(&format!(r#"<option value="{reading}" selected>"#)));
+    assert!(body.contains(&format!(r#"<option value="{papers}">Papers</option>"#)));
+    // Not the one I only read.
+    assert!(!body.contains(r#"<option value="shared""#));
+
+    // Refused: the page says why, once, and leads to the item in the way. The note is saved.
+    let form = [("list_id", full.as_str()), ("note", "Typed.")];
+    let res = alice.post(&uri, &form).await;
+    assert_eq!(res.location(), page);
+    let body = alice.get(&page).await.body;
+    assert!(body.contains(&format!(
+        r#"<a href="/items/{twin}">Not moved: Full already has this link.</a>"#
+    )));
+    assert!(!alice.get(&page).await.body.contains("Not moved"));
+    let item = alice.item(&id).await;
+    assert_eq!(item["list_id"], reading.as_str());
+    assert_eq!(item["note"], "Typed.");
+    alice.post(&uri, &[("list_id", "shared")]).await;
+    let body = alice.get(&page).await.body;
+    assert!(body.contains("You cannot add items to that list."));
+    alice.post(&uri, &[("list_id", "nope")]).await;
+    assert!(alice.get(&page).await.body.contains("No such list."));
+    // Its own list changes nothing.
+    alice.post(&uri, &[("list_id", &reading)]).await;
+    let after = alice.item(&id).await;
+    assert_eq!(after["list_id"], reading.as_str());
+    assert_eq!(after["updated_at"], item["updated_at"]);
+
+    // A viewer cannot, even to a list of theirs, nor a request without the CSRF token.
+    assert!(!bob.get(&page).await.body.contains(&button));
+    let bobs = default_list(&state, "bob").await;
+    let res = bob.post(&uri, &[("list_id", &bobs)]).await;
+    assert_eq!(res.status, StatusCode::FORBIDDEN);
+    let res = alice.post_raw(&uri, &[("list_id", &papers)]).await;
+    assert_eq!(res.status, StatusCode::FORBIDDEN);
+    assert_eq!(alice.item(&id).await["list_id"], reading.as_str());
+
+    // Moved: bob, only on the list it left, loses sight of it, and his note is shown to nobody.
+    let form = [("list_id", papers.as_str()), ("note", "Typed, then moved.")];
+    alice.post(&uri, &form).await;
+    let body = alice.get(&page).await.body;
+    assert!(body.contains("Moved to Papers."));
+    assert!(!body.contains("Bob's.") && !body.contains("Bob&#39;s."));
+    let item = alice.item(&id).await;
+    assert_eq!(item["list_id"], papers.as_str());
+    assert_eq!(item["note"], "Typed, then moved.");
+    assert_eq!(bob.get(&page).await.status, StatusCode::NOT_FOUND);
+    let res = bob.post(&uri, &[("list_id", &bobs)]).await;
+    assert_eq!(res.status, StatusCode::NOT_FOUND);
+    // Back where it was, so is his note.
+    alice.post(&uri, &[("list_id", &reading)]).await;
+    assert_eq!(bob.item(&id).await["note"], "Bob's.");
+}
+
+#[tokio::test]
+async fn refresh_fills_only_what_is_missing() {
+    let state = state(Config::default()).await;
+    let app = router(state.clone());
+    let mut alice = setup(&app).await;
+    let list = default_list(&state, "alice").await;
+    let url = "https://example.org/a";
+    let id = alice.add_item(&list, json!({ "url": url })).await.json()["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let (page_uri, uri) = (format!("/items/{id}"), format!("/items/{id}/refresh"));
+    let api = format!("/api/v1/items/{id}/refresh");
+    let before = alice.item(&id).await;
+
+    // The page still cannot be read: said, and nothing changes. The note is saved.
+    state.clock.advance(jiff::SignedDuration::from_secs(60));
+    let res = alice.post(&uri, &[("note", "Typed.")]).await;
+    assert_eq!(res.location(), page_uri);
+    let body = alice.get(&page_uri).await.body;
+    assert!(body.contains("The page could not be read."));
+    let item = alice.item(&id).await;
+    assert_eq!(item["note"], "Typed.");
+    assert_eq!(item["title"], url);
+    assert_eq!(item["updated_at"], before["updated_at"]);
+
+    // Viewers, strangers and requests without the CSRF token are refused.
+    let mut bob = bob(&app, &state, &list, "viewer").await;
+    assert!(!bob.get(&page_uri).await.body.contains(&uri));
+    assert_eq!(bob.post(&uri, &[]).await.status, StatusCode::FORBIDDEN);
+    let res = bob.json(Method::POST, &api, json!({}), true).await;
+    assert_eq!(res.status, StatusCode::FORBIDDEN);
+    add_user(&state, "carol", PASSWORD).await;
+    let mut carol = Browser::new(&app);
+    carol.login("carol", PASSWORD).await;
+    assert_eq!(carol.post(&uri, &[]).await.status, StatusCode::NOT_FOUND);
+    let res = carol.json(Method::POST, &api, json!({}), true).await;
+    assert_eq!(res.status, StatusCode::NOT_FOUND);
+    let res = alice.post_raw(&uri, &[]).await;
+    assert_eq!(res.status, StatusCode::FORBIDDEN);
+    let res = alice.json(Method::POST, &api, json!({}), false).await;
+    assert_eq!(res.status, StatusCode::FORBIDDEN);
+
+    // The page is back, its image is not. The summary, written by hand, stays.
+    let patch = json!({"summary": "Mine"});
+    let item_uri = format!("/api/v1/items/{id}");
+    alice.json(Method::PATCH, &item_uri, patch, true).await;
+    state.fetcher.serve(
+        url,
+        page(
+            r#"<title>Page title</title><meta property="og:description" content="Theirs">
+               <meta property="og:image" content="/cover.png">"#,
+            300,
+        ),
+    );
+    let res = alice.json(Method::POST, &api, json!({}), true).await;
+    assert_eq!(res.status, StatusCode::OK);
+    let item = res.json();
+    let filled = json!(["title", "source", "read_minutes", "image_url"]);
+    assert_eq!(item["filled"], filled);
+    assert_eq!(item["failed"], json!(["image"]));
+    assert_eq!(item["title"], "Page title");
+    assert_eq!(item["source"], "example.org");
+    assert_eq!(item["summary"], "Mine");
+    assert_eq!(item["read_minutes"], 2);
+    assert_eq!(item["thumbnail"], false);
+    assert_ne!(item["updated_at"], before["updated_at"]);
+
+    // From htmx: the item as it now is, and what happened, on the page itself.
+    state
+        .fetcher
+        .serve("https://example.org/cover.png", png(40, 40));
+    let body = alice.post_htmx(&uri, &[]).await.body;
+    assert!(body.contains(&format!("{item_uri}/thumbnail")));
+    assert!(body.contains(">Filled in: thumbnail.</p>"));
+    assert_eq!(alice.item(&id).await["note"], "Typed.");
+
+    // Nothing is missing: whatever the page now says, nothing changes.
+    state.clock.advance(jiff::SignedDuration::from_secs(60));
+    let before = alice.item(&id).await;
+    state
+        .fetcher
+        .serve(url, page("<title>Changed</title>", 9000));
+    let res = alice.json(Method::POST, &api, json!({}), true).await.json();
+    assert_eq!((&res["filled"], &res["failed"]), (&json!([]), &json!([])));
+    assert_eq!(alice.item(&id).await, before);
+    let body = alice.post_htmx(&uri, &[]).await.body;
+    assert!(body.contains("Nothing new to fill in."));
+}
+
+#[tokio::test]
+async fn refresh_keeps_what_is_filled_in_while_it_reads_the_page() {
+    let state = state(Config::default()).await;
+    let app = router(state.clone());
+    let mut alice = setup(&app).await;
+    let list = default_list(&state, "alice").await;
+    let url = "https://example.org/slow";
+    let item = alice.add_item(&list, json!({ "url": url })).await.json();
+    let id = item["id"].as_str().unwrap().to_owned();
+    let mut bob = bob(&app, &state, &list, "editor").await;
+    state.fetcher.serve(url, page("<title>Theirs</title>", 300));
+
+    let Fetcher::Stub(pages) = &state.fetcher else {
+        unreachable!()
+    };
+    let slow = pages.lock().await;
+    let uri = format!("/items/{id}/refresh");
+    let refresh = tokio::spawn(async move { bob.post(&uri, &[("note", "Started")]).await });
+    // Bob's note is saved once his request has read the item, before the page.
+    while !refresh.is_finished() && !alice.item(&id).await.to_string().contains("Started") {
+        tokio::task::yield_now().await;
+    }
+    let patch = json!({"title": "Hers", "summary": "Hers too"});
+    let res = alice
+        .json(Method::PATCH, &format!("/api/v1/items/{id}"), patch, true)
+        .await;
+    assert_eq!(res.status, StatusCode::OK);
+    drop(slow);
+    assert_eq!(refresh.await.unwrap().status, StatusCode::SEE_OTHER);
+
+    let item = alice.item(&id).await;
+    assert_eq!(item["title"], "Hers");
+    assert_eq!(item["summary"], "Hers too");
+    assert_eq!(item["source"], "example.org");
+    assert_eq!(item["read_minutes"], 2);
+}
+
+#[tokio::test]
+async fn an_editor_removed_while_the_page_is_read_adds_nothing() {
+    let state = state(Config::default()).await;
+    let app = router(state.clone());
+    let mut alice = setup(&app).await;
+    let list = default_list(&state, "alice").await;
+    let mut bob = bob(&app, &state, &list, "editor").await;
+
+    let Fetcher::Stub(pages) = &state.fetcher else {
+        unreachable!()
+    };
+    let slow = pages.lock().await;
+    let uri = format!("/api/v1/lists/{list}/items");
+    let new = json!({"url": "https://example.org/slow"});
+    let add = tokio::spawn(async move { bob.json(Method::POST, &uri, new, true).await });
+    // Time to get to the page, which nothing tells.
+    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    assert!(!add.is_finished());
+    let member = format!("/api/v1/lists/{list}/members/bob");
+    let res = alice.json(Method::DELETE, &member, json!({}), true).await;
+    assert_eq!(res.status, StatusCode::NO_CONTENT);
+    drop(slow);
+    assert_eq!(add.await.unwrap().status, StatusCode::NOT_FOUND);
+    let res = alice.get(&format!("/api/v1/lists/{list}/items")).await;
+    assert_eq!(res.json(), json!([]));
+}
+
+#[tokio::test]
+async fn queue_spans_my_lists_or_one() {
+    let state = state(Config::default()).await;
+    let app = router(state.clone());
+    let mut alice = setup(&app).await;
+    let reading = default_list(&state, "alice").await;
+    alice
+        .add_url(&reading, "https://example.org/r", "In reading")
+        .await;
+
+    // With one list, no list select and no list names.
+    let home = alice.get("/").await.body;
+    assert!(!home.contains("All lists"));
+    assert!(!home.contains(r#"<select name="list_id""#));
+
+    let papers = alice.create_list(json!({"name": "Papers"})).await;
+    alice
+        .add_url(&papers, "https://example.org/p", "In papers")
+        .await;
+    // Every list I am a member of fills my queue, one I curate included (ADR 0001).
+    let curated = alice.create_list(json!({"name": "Curated"})).await;
+    alice
+        .add_url(&curated, "https://example.org/c", "In curated")
+        .await;
+
+    let home = alice.get("/").await.body;
+    assert!(home.contains("In reading") && home.contains("In papers"));
+    assert!(home.contains("In curated"));
+    assert!(home.contains("All lists"));
+    assert!(home.contains(r#"class="source">Papers<"#));
+    assert!(home.contains(&format!(r#"<option value="{papers}">Papers<"#)));
+
+    let one = alice.get(&format!("/?list={papers}&sort=date")).await.body;
+    assert!(one.contains("In papers") && !one.contains("In reading"));
+    assert!(!one.contains(r#"class="source">Papers<"#));
+    // The search form keeps the list and the sort.
+    assert!(one.contains(&format!(r#"<option value="{papers}" selected>"#)));
+    assert!(one.contains(r#"<option value="date" selected>"#));
+    // The add form picks the list shown first.
+    let select = &one[one.find(r#"<select name="list_id">"#).unwrap()..];
+    let first = &select[select.find("<option").unwrap()..];
+    assert!(first.starts_with(&format!(r#"<option value="{papers}""#)));
+    let res = alice
+        .post(
+            "/items",
+            &[
+                ("list_id", &papers),
+                ("url", "https://example.org/p2"),
+                ("title", "Second paper"),
+                ("back", &format!("/?list={papers}")),
+            ],
+        )
+        .await;
+    assert_eq!(res.location(), format!("/?list={papers}"));
+    assert_eq!(
+        alice.titles(&papers, "date").await,
+        ["Second paper", "In papers"]
+    );
+
+    // Another user's list shows nothing and cannot be added to.
+    add_user(&state, "bob", PASSWORD).await;
+    let mut bob = Browser::new(&app);
+    bob.login("bob", PASSWORD).await;
+    let peek = bob.get(&format!("/?list={papers}")).await.body;
+    assert!(!peek.contains("In papers"));
+    let res = bob
+        .post(
+            "/items",
+            &[("list_id", &papers), ("url", "https://example.org/x")],
+        )
+        .await;
+    assert_eq!(res.status, StatusCode::NOT_FOUND);
+
+    // Browse filters by list.
+    let browse = alice.get("/?q=").await.body;
+    assert!(browse.contains("In reading") && browse.contains("In curated"));
+    let browse = alice.get(&format!("/?list={papers}&q=")).await.body;
+    assert!(browse.contains("In papers") && !browse.contains("In reading"));
+    assert!(browse.contains(&format!(r#"<option value="{papers}" selected>"#)));
+}
+
+#[tokio::test]
+async fn list_pages_create_change_and_delete() {
+    let state = state(Config::default()).await;
+    let app = router(state.clone());
+    let mut alice = setup(&app).await;
+
+    let res = alice.post("/lists", &[("name", "")]).await;
+    assert_eq!(res.status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert!(res.body.contains("List names are 1 to 100 characters."));
+    let res = alice
+        .post("/lists", &[("name", "Papers"), ("description", "ML")])
+        .await;
+    assert_eq!(res.status, StatusCode::SEE_OTHER);
+    let id = res.location().strip_prefix("/?list=").unwrap().to_owned();
+    let page = alice.get("/lists").await.body;
+    assert!(page.contains("Reading") && page.contains("Papers"));
+    assert!(page.contains(&format!(r#"href="/lists/{id}""#)));
+
+    let uri = format!("/lists/{id}");
+    let page = alice.get(&uri).await.body;
+    assert!(page.contains(r#"placeholder="30""#));
+    assert!(page.contains(r#"name="ttl_high_days""#));
+    let res = alice
+        .post(
+            &uri,
+            &[
+                ("name", "ML papers"),
+                ("description", ""),
+                ("ttl_high_days", "60"),
+                ("ttl_normal_days", ""),
+                ("ttl_low_days", "abc"),
+            ],
+        )
+        .await;
+    assert_eq!(res.status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert!(res.body.contains(r#"value="abc""#));
+    let res = alice
+        .post(&uri, &[("name", "ML papers"), ("ttl_high_days", "60")])
+        .await;
+    assert_eq!(res.status, StatusCode::SEE_OTHER);
+    let page = alice.get(res.location()).await.body;
+    assert!(page.contains("Saved.") && page.contains(r#"value="60""#));
+    let list = alice.get(&format!("/api/v1/lists/{id}")).await.json();
+    assert_eq!(list["name"], "ML papers");
+    assert_eq!(list["description"], Value::Null);
+    assert_eq!(list["ttl_high_days"], 60);
+    let res = alice.post_raw(&uri, &[("name", "Nope")]).await;
+    assert_eq!(res.status, StatusCode::FORBIDDEN);
+
+    // Other members see the settings, without changing them.
+    add_user(&state, "bob", PASSWORD).await;
+    let mut bob = Browser::new(&app);
+    bob.login("bob", PASSWORD).await;
+    assert_eq!(bob.get(&uri).await.status, StatusCode::NOT_FOUND);
+    add_membership(&state, &id, "bob", "editor").await;
+    let page = bob.get(&uri).await.body;
+    assert!(!page.contains(r#"name="ttl_high_days""#) && !page.contains("Delete this list"));
+    assert!(page.contains("60 days") && page.contains("14 days"));
+    assert_eq!(
+        bob.post(&uri, &[("name", "x")]).await.status,
+        StatusCode::FORBIDDEN
+    );
+    let delete = format!("/lists/{id}/delete");
+    assert_eq!(bob.post(&delete, &[]).await.status, StatusCode::FORBIDDEN);
+
+    let res = alice.post(&delete, &[]).await;
+    assert_eq!(res.location(), "/lists");
+    assert!(!alice.get("/lists").await.body.contains("ML papers"));
+    assert_eq!(alice.get(&uri).await.status, StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn owners_give_a_list_an_icon_every_member_sees() {
+    let state = state(Config::default()).await;
+    let app = router(state.clone());
+    let mut alice = setup(&app).await;
+
+    // Through the forms.
+    let res = alice
+        .post("/lists", &[("name", "Papers"), ("icon", "brain")])
+        .await;
+    let id = res.location().strip_prefix("/?list=").unwrap().to_owned();
+    let (page, uri) = (format!("/lists/{id}"), format!("/api/v1/lists/{id}"));
+    assert_eq!(alice.get(&uri).await.json()["icon"], "brain");
+    let button = r#"aria-label="Icon, Brain""#;
+    assert!(
+        alice
+            .get(&format!("/lists/{id}"))
+            .await
+            .body
+            .contains(button)
+    );
+    let body = alice.get(&page).await.body;
+    assert!(body.contains(r#"value="brain" aria-label="Brain" checked"#));
+    let res = alice
+        .post(&page, &[("name", "Papers"), ("icon", "nope")])
+        .await;
+    assert_eq!(res.status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert!(res.body.contains("List icons are chosen among"));
+
+    // Through the API: absent is kept, unknown is refused, null clears.
+    let res = alice
+        .json(Method::PATCH, &uri, json!({"name": "ML"}), true)
+        .await;
+    assert_eq!(res.json()["icon"], "brain");
+    for (method, uri) in [(Method::POST, "/api/v1/lists"), (Method::PATCH, &uri)] {
+        for bad in ["nope", "Brain", "\"><script>"] {
+            let res = alice
+                .json(method.clone(), uri, json!({"name": "x", "icon": bad}), true)
+                .await;
+            assert_eq!(res.status, StatusCode::UNPROCESSABLE_ENTITY, "{bad}");
+        }
+    }
+    alice
+        .json(Method::PATCH, &uri, json!({"icon": "rss"}), true)
+        .await;
+
+    // An editor sees it in the sidebar, on Lists and on the list's page, but cannot change it.
+    add_user(&state, "bob", PASSWORD).await;
+    add_membership(&state, &id, "bob", "editor").await;
+    let mut bob = Browser::new(&app);
+    bob.login("bob", PASSWORD).await;
+    for (path, times) in [("/", 2), ("/lists", 3), (page.as_str(), 3)] {
+        let body = bob.get(path).await.body;
+        // The sidebar is there twice, once in the phone menu; the picker's own do not count.
+        let used =
+            body.matches(r##"#rss"/>"##).count() - body.matches(r#"aria-label="Feed""#).count();
+        assert_eq!(used, times, "{path}");
+    }
+    let body = bob.get(&page).await.body;
+    assert!(!body.contains(r#"name="icon""#));
+    let res = bob
+        .json(Method::PATCH, &uri, json!({"icon": "star"}), true)
+        .await;
+    assert_eq!(res.status, StatusCode::FORBIDDEN);
+    let res = bob.post(&page, &[("name", "x"), ("icon", "star")]).await;
+    assert_eq!(res.status, StatusCode::FORBIDDEN);
+    assert_eq!(bob.get(&uri).await.json()["icon"], "rss");
+
+    let res = alice
+        .json(Method::PATCH, &uri, json!({"icon": null}), true)
+        .await;
+    assert_eq!(res.json()["icon"], Value::Null);
+    assert!(!alice.get("/").await.body.contains("list-icons.svg"));
+
+    let doc = alice.get("/api/v1/openapi.json").await.json();
+    for schema in ["ListView", "NewList", "ListPatch"] {
+        let icon = &doc["components"]["schemas"][schema]["properties"]["icon"];
+        assert!(icon["enum"].as_array().unwrap().contains(&json!("brain")));
+    }
+}
+
+#[tokio::test]
+async fn sidebar_shows_my_lists_with_unread_counts_and_the_current_page() {
+    let state = state(Config::default()).await;
+    let app = router(state.clone());
+    let mut alice = setup(&app).await;
+    let reading = default_list(&state, "alice").await;
+    add_membership(&state, "L2", "alice", "owner").await;
+    add_user(&state, "bob", PASSWORD).await;
+    add_membership(&state, "L3", "bob", "owner").await;
+    sqlx::query("UPDATE lists SET name = 'Secret' WHERE id = 'L3'")
+        .execute(&state.db)
+        .await
+        .unwrap();
+
+    alice
+        .add_item(&reading, json!({"url": "https://a.example/"}))
+        .await;
+    let read = alice
+        .add_item(&reading, json!({"url": "https://b.example/"}))
+        .await
+        .json();
+    alice.set_status(&id(&read), "read").await;
+    alice
+        .add_item(
+            &reading,
+            json!({"url": "https://c.example/", "importance": "low"}),
+        )
+        .await;
+    for url in ["https://d.example/", "https://e.example/"] {
+        alice.add_item("L2", json!({"url": url})).await;
+    }
+    // The low item expires.
+    state.clock.advance(days(6));
+
+    let home = alice.get("/").await;
+    assert_eq!(home.status, StatusCode::OK);
+    assert!(home.body.contains(&format!(
+        r#"<a href="/?list={reading}"><span>Reading</span> <span class="count">1</span></a>"#
+    )));
+    assert!(
+        home.body
+            .contains(r#"<a href="/?list=L2"><span>Other</span> <span class="count">2</span></a>"#)
+    );
+    assert!(!home.body.contains("Secret"));
+    for href in ["/?q=is:archived", "/?q=", "/lists", "/tags", "/settings"] {
+        assert!(home.body.contains(&format!(r#"href="{href}""#)), "{href}");
+    }
+    assert!(
+        home.body
+            .contains(r#"<a href="/" aria-current="page">Unread</a>"#)
+    );
+
+    let current =
+        |body: &str, href: &str| body.contains(&format!(r#"href="{href}" aria-current="page""#));
+    let fav = alice.get("/?q=is:fav").await.body;
+    assert!(current(&fav, "/?q=is:fav"));
+    assert!(!current(&fav, "/"));
+    let list = alice.get("/?list=L2").await.body;
+    assert!(current(&list, "/?list=L2"));
+    assert!(list.contains(r#"<span class="bar-title">Other</span>"#));
+    assert!(current(&alice.get("/tags").await.body, "/tags"));
+    assert!(current(&alice.get("/lists/L2").await.body, "/lists"));
+
+    // The shortcuts' help is on every page, its button waiting for app.js.
+    let help = r#"popovertarget="shortcuts" hidden"#;
+    assert!(home.body.contains(help) && home.body.contains(r#"id="shortcuts""#));
+    assert!(!get(app.clone(), "/about").await.body.contains("shortcuts"));
+
+    // htmx partials carry no sidebar; logged-out pages neither.
+    let partial = alice
+        .post_htmx(
+            &format!("/items/{}/favourite", id(&read)),
+            &[("favourite", "true")],
+        )
+        .await;
+    assert!(!partial.body.contains("bar-title"));
+    assert!(!get(app.clone(), "/about").await.body.contains("bar-title"));
+}
+
+#[tokio::test]
+async fn tags_page_counts_tags_on_items_in_my_lists() {
+    let state = state(Config::default()).await;
+    let app = router(state.clone());
+    let mut alice = setup(&app).await;
+    let reading = default_list(&state, "alice").await;
+    assert!(alice.get("/tags").await.body.contains("No tags yet."));
+    for (url, tags) in [
+        ("https://a.example/", json!(["nlp", "rust"])),
+        ("https://b.example/", json!(["nlp"])),
+        ("https://c.example/", json!(["two words"])),
+    ] {
+        alice
+            .add_item(&reading, json!({"url": url, "tags": tags}))
+            .await;
+    }
+    let mut bob = bob(&app, &state, "L3", "owner").await;
+    bob.add_item(
+        "L3",
+        json!({"url": "https://d.example/", "tags": ["nlp", "secret"]}),
+    )
+    .await;
+
+    let api = alice.get("/api/v1/tags").await;
+    assert_eq!(api.status, StatusCode::OK);
+    assert_eq!(
+        api.json(),
+        json!([
+            {"tag": "nlp", "count": 2},
+            {"tag": "rust", "count": 1},
+            {"tag": "two words", "count": 1},
+        ])
+    );
+    let page = alice.get("/tags").await.body;
+    assert!(page.contains(r#"href="/?q=tag%3Anlp""#));
+    assert!(page.contains(r#"href="/?q=tag%3A%22two+words%22""#));
+    assert!(!page.contains("secret"));
+    assert!(!page.contains("tag-filter") && !page.contains("Most used"));
+    // The link finds the item.
+    let found = alice.get("/?q=tag%3A%22two+words%22").await.body;
+    assert!(found.contains("https://c.example/"));
+    assert!(!found.contains("https://a.example/"));
+}
+
+#[tokio::test]
+async fn many_tags_get_a_filter_and_the_most_used_first() {
+    let state = state(Config::default()).await;
+    let app = router(state.clone());
+    let mut alice = setup(&app).await;
+    let reading = default_list(&state, "alice").await;
+    let tags: Vec<String> = ('a'..='s').map(|c| format!("{c}-tag")).collect();
+    for (url, tags) in [
+        ("https://a.example/", json!(tags)),
+        ("https://b.example/", json!(["zebra", "éclair"])),
+        ("https://c.example/", json!(["zebra"])),
+    ] {
+        let added = alice
+            .add_item(&reading, json!({"url": url, "tags": tags}))
+            .await;
+        assert_eq!(added.status, StatusCode::CREATED);
+    }
+    let page = alice.get("/tags").await.body;
+    assert!(page.contains(r#"id="tag-filter" hidden"#));
+    let (top, all) = page.split_once("All tags").unwrap();
+    // On top, only tags on several items; below, all of them under their letter.
+    assert!(top.contains("<span>zebra</span>") && !top.contains("<span>a-tag</span>"));
+    assert!(all.contains("<h3>E</h3>") && !all.contains("<h3>É</h3>"));
+    let at = |tag: &str| all.find(&format!("<span>{tag}</span>")).unwrap();
+    assert!(at("e-tag") < at("éclair") && at("éclair") < at("f-tag") && at("f-tag") < at("zebra"));
+    assert!(all.contains("2 items") && all.contains("1 item<"));
+}
+
+#[tokio::test]
+async fn random_opens_an_unread_item_of_mine() {
+    let state = state(Config::default()).await;
+    let app = router(state.clone());
+    let mut alice = setup(&app).await;
+    let reading = default_list(&state, "alice").await;
+    let unread = alice
+        .add_item(&reading, json!({"url": "https://a.example/"}))
+        .await
+        .json();
+    let read = alice
+        .add_item(&reading, json!({"url": "https://b.example/"}))
+        .await
+        .json();
+    alice.set_status(&id(&read), "read").await;
+    let mut bob = bob(&app, &state, "L3", "owner").await;
+    bob.add_item("L3", json!({"url": "https://c.example/"}))
+        .await;
+
+    assert!(alice.get("/").await.body.contains(r#"href="/random""#));
+    for _ in 0..10 {
+        let res = alice.get("/random").await;
+        assert_eq!(res.status, StatusCode::SEE_OTHER);
+        assert_eq!(res.location(), format!("/items/{}", id(&unread)));
+    }
+    assert_eq!(alice.get("/random?list=L3").await.location(), "/?list=L3");
+
+    alice.set_status(&id(&unread), "read").await;
+    assert_eq!(alice.get("/random").await.location(), "/");
+    assert!(!alice.get("/").await.body.contains(r#"href="/random""#));
+}
+
+#[tokio::test]
+async fn search_filters_are_marked_when_picked() {
+    let state = state(Config::default()).await;
+    let app = router(state.clone());
+    let mut alice = setup(&app).await;
+    add_membership(&state, "L2", "alice", "owner").await;
+
+    let plain = r#"class="icon-button search-options""#;
+    let marked = r#"class="icon-button search-options active""#;
+    assert!(alice.get("/").await.body.contains(plain));
+    let list = alice.get("/?list=L2").await.body;
+    assert!(list.contains(plain));
+    assert!(alice.get("/?list=L2&sort=date").await.body.contains(marked));
+
+    // The queue of one list is named after it; another search in it keeps its own name.
+    assert!(list.contains("<h1>Other</h1>") && list.contains("<title>Other · "));
+    let fav = alice.get("/?q=is:fav&list=L2").await.body;
+    assert!(fav.contains("<h1>Favourites</h1>"));
+    // One list picked: a way to its page.
+    let settings = r#"href="/lists/L2" aria-label="List settings""#;
+    assert!(list.contains(settings) && fav.contains(settings));
+    assert!(!alice.get("/").await.body.contains("List settings"));
+    // Not mine: not named.
+    let unknown = alice.get("/?list=L9").await.body;
+    assert!(unknown.contains("<h1>Unread</h1>"));
+
+    // app.js submits the form when a select marked for it changes.
+    for select in ["list", "sort"] {
+        assert!(list.contains(&format!(r#"<select name="{select}" data-submit>"#)));
+    }
+    assert!(list.contains("/assets/app.js?v="));
+    let js = alice.get("/assets/app.js").await;
+    assert_eq!(js.status, StatusCode::OK);
+    assert!(alice.get("/?q=is:fav&sort=date").await.body.contains(plain));
+    assert!(
+        alice
+            .get("/?q=is:fav&sort=score")
+            .await
+            .body
+            .contains(marked)
+    );
+}
+
+// Sharing
+
+impl Browser {
+    async fn add_member(&mut self, list: &str, name: &str, permission: &str) -> Res {
+        let uri = format!("/api/v1/lists/{list}/members");
+        let body = json!({"email": mail(name), "permission": permission});
+        self.json(Method::POST, &uri, body, true).await
+    }
+
+    async fn set_permission(&mut self, list: &str, name: &str, permission: &str) -> Res {
+        let user_id = self.member_id(list, name).await;
+        let uri = format!("/api/v1/lists/{list}/members/{user_id}");
+        let body = json!({ "permission": permission });
+        self.json(Method::PATCH, &uri, body, true).await
+    }
+
+    async fn remove_member(&mut self, list: &str, name: &str) -> Res {
+        let user_id = self.member_id(list, name).await;
+        let uri = format!("/api/v1/lists/{list}/members/{user_id}");
+        self.json(Method::DELETE, &uri, json!({}), true).await
+    }
+
+    /// The id of the member named `name`, or `name` if there is none.
+    async fn member_id(&mut self, list: &str, name: &str) -> String {
+        let res = self.get(&format!("/api/v1/lists/{list}/members")).await;
+        let members: Vec<Value> = serde_json::from_str(&res.body).unwrap_or_default();
+        members
+            .iter()
+            .find(|m| m["display_name"] == name)
+            .map_or(name, |m| m["user_id"].as_str().unwrap())
+            .to_owned()
+    }
+
+    async fn members(&mut self, list: &str) -> Vec<(String, String)> {
+        let res = self.get(&format!("/api/v1/lists/{list}/members")).await;
+        assert_eq!(res.status, StatusCode::OK);
+        res.json()
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|m| {
+                let s = |k: &str| m[k].as_str().unwrap().to_owned();
+                (s("display_name"), s("permission"))
+            })
+            .collect()
+    }
+}
+
+fn pairs(members: &[(&str, &str)]) -> Vec<(String, String)> {
+    members
+        .iter()
+        .map(|(u, p)| (u.to_string(), p.to_string()))
+        .collect()
+}
+
+#[tokio::test]
+async fn owners_manage_members() {
+    let state = state(Config::default()).await;
+    let app = router(state.clone());
+    let mut alice = setup(&app).await;
+    let list = default_list(&state, "alice").await;
+    add_user(&state, "bob", PASSWORD).await;
+    let mut bob = Browser::new(&app);
+    bob.login("bob", PASSWORD).await;
+
+    let res = alice.add_member(&list, "nobody", "viewer").await;
+    assert_eq!(res.status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(res.json()["error"], "No user has that email.");
+    // Usernames match without case; the permission defaults to viewer.
+    let uri = format!("/api/v1/lists/{list}/members");
+    let res = alice
+        .json(
+            Method::POST,
+            &uri,
+            json!({"email": " BOB@Mail.Test "}),
+            true,
+        )
+        .await;
+    assert_eq!(res.status, StatusCode::CREATED);
+    assert_eq!(res.json()["display_name"], "bob");
+    assert_eq!(res.json()["permission"], "viewer");
+    assert_eq!(
+        alice.add_member(&list, "bob", "editor").await.status,
+        StatusCode::CONFLICT
+    );
+    let want = pairs(&[("alice", "owner"), ("bob", "viewer")]);
+    assert_eq!(alice.members(&list).await, want);
+    // Every member sees the members.
+    assert_eq!(bob.members(&list).await, want);
+
+    assert_eq!(
+        alice.set_permission(&list, "carol", "editor").await.status,
+        StatusCode::NOT_FOUND
+    );
+    let res = alice.set_permission(&list, "bob", "editor").await;
+    assert_eq!(res.status, StatusCode::OK);
+    assert_eq!(res.json()["permission"], "editor");
+
+    // A list keeps at least one owner.
+    let res = alice.set_permission(&list, "alice", "editor").await;
+    assert_eq!(res.status, StatusCode::CONFLICT);
+    assert_eq!(
+        res.json()["error"],
+        "A list keeps at least one owner: make someone else owner first."
+    );
+    assert_eq!(
+        alice.remove_member(&list, "alice").await.status,
+        StatusCode::CONFLICT
+    );
+    // With two owners, one can leave; then the other is the last.
+    alice.set_permission(&list, "bob", "owner").await;
+    assert_eq!(
+        alice.remove_member(&list, "alice").await.status,
+        StatusCode::NO_CONTENT
+    );
+    assert_eq!(
+        alice.get(&format!("/api/v1/lists/{list}")).await.status,
+        StatusCode::NOT_FOUND
+    );
+    assert_eq!(bob.members(&list).await, pairs(&[("bob", "owner")]));
+    assert_eq!(
+        bob.set_permission(&list, "bob", "viewer").await.status,
+        StatusCode::CONFLICT
+    );
+    assert_eq!(
+        bob.remove_member(&list, "bob").await.status,
+        StatusCode::CONFLICT
+    );
+
+    // An owner removes others; a member who is not an owner can only leave.
+    bob.add_member(&list, "alice", "editor").await;
+    add_user(&state, "carol", PASSWORD).await;
+    bob.add_member(&list, "carol", "viewer").await;
+    assert_eq!(
+        alice.remove_member(&list, "carol").await.status,
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(
+        bob.remove_member(&list, "carol").await.status,
+        StatusCode::NO_CONTENT
+    );
+    assert_eq!(
+        alice.remove_member(&list, "alice").await.status,
+        StatusCode::NO_CONTENT
+    );
+    assert_eq!(bob.members(&list).await, pairs(&[("bob", "owner")]));
+}
+
+#[tokio::test]
+async fn leaving_deletes_only_my_states() {
+    let state = state(Config::default()).await;
+    let app = router(state.clone());
+    let mut alice = setup(&app).await;
+    let list = default_list(&state, "alice").await;
+    let mut bob = bob(&app, &state, &list, "viewer").await;
+    let a = id(&alice
+        .add_item(&list, json!({"url": "https://example.org/a"}))
+        .await
+        .json());
+    for who in [&mut alice, &mut bob] {
+        who.set_status(&a, "read").await;
+        who.favourite(&a, true).await;
+        who.note(&a, "Note.").await;
+    }
+
+    assert_eq!(
+        bob.remove_member(&list, "bob").await.status,
+        StatusCode::NO_CONTENT
+    );
+    let left: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM statuses WHERE user_id = 'bob'")
+        .fetch_one(&state.db)
+        .await
+        .unwrap();
+    assert_eq!(left, 0);
+    let item = alice.item(&a).await;
+    assert_eq!(item["reason"], "read");
+    assert_eq!(item["note"], "Note.");
+    assert_eq!(states(&item).len(), 1);
+
+    // Coming back starts afresh.
+    alice.add_member(&list, "bob", "viewer").await;
+    let item = bob.item(&a).await;
+    assert_eq!(item["status"], "unread");
+    assert_eq!(item["favourite"], false);
+    assert_eq!(item["note"], Value::Null);
+}
+
+#[tokio::test]
+async fn a_late_member_sees_only_live_items_unread() {
+    let state = state(Config::default()).await;
+    let app = router(state.clone());
+    let mut alice = setup(&app).await;
+    let list = default_list(&state, "alice").await;
+    let low = |url: &str| json!({"url": url, "importance": "low"});
+    let old = id(&alice
+        .add_item(&list, low("https://example.org/old"))
+        .await
+        .json());
+    state.clock.advance(days(4));
+    let fresh = id(&alice
+        .add_item(&list, low("https://example.org/new"))
+        .await
+        .json());
+    state.clock.advance(days(2));
+
+    let mut bob = bob(&app, &state, &list, "viewer").await;
+    let item = bob.item(&old).await;
+    assert_eq!(item["status"], "archived");
+    assert_eq!(item["reason"], "expired");
+    assert_eq!(bob.item(&fresh).await["status"], "unread");
+    assert_eq!(bob.titles(&list, "").await.len(), 1);
+    // A viewer is not offered Edit and Delete on the item page; an owner is.
+    let page = format!("/items/{fresh}");
+    let edit = format!(r#"href="/items/{fresh}/edit""#);
+    let delete = format!(r#"action="/items/{fresh}/delete""#);
+    let seen = bob.get(&page).await.body;
+    assert!(!seen.contains(&edit) && !seen.contains(&delete));
+    let seen = alice.get(&page).await.body;
+    assert!(seen.contains(&edit) && seen.contains(&delete));
+    // Add an item is greyed where a viewer cannot add, and works on their own list.
+    let off = r#"<button class="add-off" type="button" disabled>"#;
+    assert!(bob.get(&format!("/?list={list}")).await.body.contains(off));
+    let mine = bob.create_list(json!({"name": "Mine"})).await;
+    let home = bob.get(&format!("/?list={mine}")).await.body;
+    assert!(!home.contains(off) && home.contains(r#"<details class="add""#));
+    assert!(
+        !alice
+            .get(&format!("/?list={list}"))
+            .await
+            .body
+            .contains(off)
+    );
+}
+
+#[tokio::test]
+async fn an_added_member_is_alerted_once() {
+    let state = state(Config::default()).await;
+    let app = router(state.clone());
+    let mut alice = setup(&app).await;
+    let list = default_list(&state, "alice").await;
+    add_user(&state, "bob", PASSWORD).await;
+    sqlx::query("UPDATE users SET language = 'fr' WHERE display_name = 'bob'")
+        .execute(&state.db)
+        .await
+        .unwrap();
+    let mut bob = Browser::new(&app);
+    bob.login("bob", PASSWORD).await;
+
+    // Creating a list alerts nobody.
+    let papers = alice.create_list(json!({"name": "Papers"})).await;
+    assert!(!alice.get("/").await.body.contains(r#"class="alerts""#));
+
+    // Added from the list page, in the new member's language, linking to the list.
+    let res = alice
+        .post(
+            &format!("/lists/{list}/members"),
+            &[("email", "bob@mail.test"), ("permission", "editor")],
+        )
+        .await;
+    assert_eq!(res.status, StatusCode::SEE_OTHER);
+    assert_eq!(res.location(), format!("/lists/{list}/members"));
+    let alert = format!(r#"<p><a href="/lists/{list}">alice vous a ajouté à Reading.</a></p>"#);
+    // Neither an htmx request nor a POST uses it up.
+    let req = Request::get("/").header("hx-request", "true");
+    assert!(!bob.send(req, Body::empty()).await.body.contains(&alert));
+    let item = alice
+        .add_item(&list, json!({"url": "https://example.org/a"}))
+        .await
+        .json();
+    bob.post(
+        &format!("/items/{}/favourite", id(&item)),
+        &[("favourite", "true")],
+    )
+    .await;
+    assert!(bob.get("/tags").await.body.contains(&alert));
+    assert!(!bob.get("/tags").await.body.contains(&alert));
+
+    // Removed, or the list deleted, before the next visit: no alert.
+    alice.add_member(&papers, "bob", "viewer").await;
+    alice.remove_member(&papers, "bob").await;
+    let other = alice.create_list(json!({"name": "Other"})).await;
+    alice.add_member(&other, "bob", "viewer").await;
+    alice.post(&format!("/lists/{other}/delete"), &[]).await;
+    assert!(!bob.get("/").await.body.contains(r#"class="alerts""#));
+}
+
+#[tokio::test]
+async fn list_page_manages_members() {
+    let state = state(Config::default()).await;
+    let app = router(state.clone());
+    let mut alice = setup(&app).await;
+    let list = default_list(&state, "alice").await;
+    add_user(&state, "bob", PASSWORD).await;
+    let page = format!("/lists/{list}/members");
+    let me = alice.member_id(&list, "alice").await;
+
+    let res = alice.post(&page, &[("email", "nobody@mail.test")]).await;
+    assert_eq!(res.status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert!(res.body.contains("No user has that email."));
+    alice.post(&page, &[("email", "bob@mail.test")]).await;
+    let body = alice.get(&page).await.body;
+    // The last owner has no controls on their own row; others do.
+    assert!(!body.contains(&format!(r#"action="{page}/{me}/remove""#)));
+    assert!(body.contains(&format!(r#"action="{page}/bob""#)));
+    assert!(body.contains(r#"<option value="viewer" selected>Viewer</option>"#));
+
+    let res = alice
+        .post(&format!("{page}/bob"), &[("permission", "owner")])
+        .await;
+    assert_eq!(res.status, StatusCode::SEE_OTHER);
+    let res = alice
+        .post(&format!("{page}/{me}"), &[("permission", "nope")])
+        .await;
+    assert_eq!(res.status, StatusCode::UNPROCESSABLE_ENTITY);
+    // Two owners: alice can leave, and lands on her lists.
+    let body = alice.get(&page).await.body;
+    assert!(body.contains(&format!(r#"action="{page}/{me}/remove""#)));
+    assert!(body.contains(">Leave</button>"));
+    let res = alice.post(&format!("{page}/{me}/remove"), &[]).await;
+    assert_eq!(res.status, StatusCode::SEE_OTHER);
+    assert_eq!(res.location(), "/lists");
+    assert_eq!(alice.get(&page).await.status, StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn emails_show_to_list_owners_only() {
+    let state = state(Config::default()).await;
+    let app = router(state.clone());
+    let mut alice = setup(&app).await;
+    let list = default_list(&state, "alice").await;
+    for name in ["bob", "carol"] {
+        add_user(&state, name, PASSWORD).await;
+        alice.add_member(&list, name, "editor").await;
+    }
+    let item = alice
+        .add_url(&list, "https://example.org/a", "Shared")
+        .await;
+    let mut bob = Browser::new(&app);
+    bob.login("bob", PASSWORD).await;
+    let secret = bob.new_token(json!({"name": "agent"})).await;
+
+    let pages = [
+        format!("/api/v1/lists/{list}/members"),
+        format!("/lists/{list}/members"),
+        format!("/items/{item}"),
+        format!("/api/v1/items/{item}"),
+        format!("/api/v1/lists/{list}/items?include=states"),
+        format!("/?list={list}"),
+        "/api/v1/export".into(),
+    ];
+    for uri in &pages[..2] {
+        assert!(
+            alice.get(uri).await.body.contains("carol@mail.test"),
+            "{uri}"
+        );
+    }
+    for uri in &pages {
+        let res = bob.get(uri).await;
+        assert_eq!(res.status, StatusCode::OK, "{uri}");
+        for other in ["alice@", "carol@"] {
+            assert!(!res.body.contains(other), "{uri}: {}", res.body);
+        }
+        let res = bearer(&app, Method::GET, uri, &secret, None).await;
+        for other in ["alice@", "carol@"] {
+            assert!(!res.body.contains(other), "{uri}: {}", res.body);
+        }
+    }
+
+    // Two people can have the same name; the id tells them apart.
+    alice
+        .create_user(json!({"email": "bob@other.test", "password": PASSWORD}))
+        .await;
+    alice.add_member(&list, "bob@other.test", "viewer").await;
+    let members = alice.get(&pages[0]).await.json();
+    let bobs = members.as_array().unwrap().iter();
+    assert_eq!(bobs.filter(|m| m["display_name"] == "bob").count(), 2);
+}
+
+/// Sends one MCP request to `/mcp`, under a public host name as behind a proxy.
+async fn rpc(app: &Router, token: &str, method: &str, params: Value) -> Res {
+    let body = json!({"jsonrpc": "2.0", "id": 1, "method": method, "params": params});
+    let req = Request::post("/mcp")
+        .header(header::HOST, "read.example.com")
+        .header(header::AUTHORIZATION, format!("Bearer {token}"))
+        .header(header::CONTENT_TYPE, "application/json")
+        .header(header::ACCEPT, "application/json, text/event-stream")
+        .body(Body::from(body.to_string()))
+        .unwrap();
+    send(app.clone(), req).await
+}
+
+/// Calls an MCP tool: its JSON result, or the text of its error.
+async fn tool(app: &Router, token: &str, name: &str, args: Value) -> Result<Value, String> {
+    let params = json!({"name": name, "arguments": args});
+    let res = rpc(app, token, "tools/call", params).await;
+    assert_eq!(res.status, StatusCode::OK, "{}", res.body);
+    let result = &res.json()["result"];
+    let text = result["content"][0]["text"]
+        .as_str()
+        .unwrap_or_else(|| panic!("{}", res.body));
+    if result["isError"] == true {
+        return Err(text.to_owned());
+    }
+    Ok(serde_json::from_str(text).unwrap())
+}
+
+#[tokio::test]
+async fn mcp_needs_a_live_token() {
+    let state = state(Config::default()).await;
+    let app = router(state.clone());
+    // Even before the first account exists: never a redirect.
+    let res = send(
+        app.clone(),
+        Request::post("/mcp").body(Body::empty()).unwrap(),
+    )
+    .await;
+    assert_eq!(res.status, StatusCode::UNAUTHORIZED);
+
+    let mut alice = setup(&app).await;
+    let res = alice.json(Method::POST, "/mcp", json!({}), true).await;
+    assert_eq!(res.status, StatusCode::UNAUTHORIZED, "sessions do not work");
+    let res = rpc(&app, "tsk_nope", "tools/list", json!({})).await;
+    assert_eq!(res.status, StatusCode::UNAUTHORIZED);
+
+    let secret = alice.new_token(json!({"name": "agent"})).await;
+    let res = rpc(&app, &secret, "tools/list", json!({})).await;
+    assert_eq!(res.status, StatusCode::OK, "{}", res.body);
+    let id = alice.get("/api/v1/tokens").await.json()[0]["id"].clone();
+    let uri = format!("/api/v1/tokens/{}", id.as_str().unwrap());
+    alice.json(Method::DELETE, &uri, json!({}), true).await;
+    let res = rpc(&app, &secret, "tools/list", json!({})).await;
+    assert_eq!(res.status, StatusCode::UNAUTHORIZED);
+}
+
+#[tokio::test]
+async fn mcp_describes_its_five_tools() {
+    let app = app().await;
+    let secret = setup(&app).await.new_token(json!({"name": "agent"})).await;
+    let params = json!({
+        "protocolVersion": "2025-06-18",
+        "capabilities": {},
+        "clientInfo": {"name": "test", "version": "1"},
+    });
+    let res = rpc(&app, &secret, "initialize", params).await;
+    assert_eq!(res.status, StatusCode::OK, "{}", res.body);
+    let result = &res.json()["result"];
+    assert_eq!(result["serverInfo"]["name"], "delire");
+    assert_eq!(result["serverInfo"]["version"], env!("CARGO_PKG_VERSION"));
+
+    let res = rpc(&app, &secret, "tools/list", json!({})).await.json();
+    let tools = res["result"]["tools"].as_array().unwrap();
+    let mut names: Vec<&str> = tools.iter().map(|t| t["name"].as_str().unwrap()).collect();
+    names.sort_unstable();
+    assert_eq!(
+        names,
+        [
+            "add_item",
+            "get_item",
+            "list_items",
+            "list_lists",
+            "update_item"
+        ]
+    );
+    let add = tools.iter().find(|t| t["name"] == "add_item").unwrap();
+    assert_eq!(add["inputSchema"]["required"], json!(["list_id", "url"]));
+    for field in ["title", "type", "importance", "why", "tags"] {
+        assert!(
+            add["inputSchema"]["properties"][field].is_object(),
+            "{field}: {add}"
+        );
+    }
+    assert!(
+        add["description"]
+            .as_str()
+            .unwrap()
+            .contains("Do not retry")
+    );
+}
+
+#[tokio::test]
+async fn mcp_tools_curate_a_shared_list() {
+    let state = state(Config::default()).await;
+    let app = router(state.clone());
+    let mut alice = setup(&app).await;
+    add_user(&state, "scout", PASSWORD).await;
+    let mut scout = Browser::new(&app);
+    scout.login("scout", PASSWORD).await;
+    let token = scout.new_token(json!({"name": "agent"})).await;
+
+    let list = default_list(&state, "alice").await;
+    let uri = format!("/api/v1/lists/{list}");
+    let brief = json!({"description": "Small models, no hype"});
+    let res = alice.json(Method::PATCH, &uri, brief, true).await;
+    assert_eq!(res.status, StatusCode::OK, "{}", res.body);
+
+    // Not a member yet, then a viewer, then an editor.
+    let add = json!({
+        "list_id": list, "url": "https://example.com/a", "title": "Small & good",
+        "type": "post", "importance": "low", "tags": ["nlp"],
+    });
+    let err = tool(&app, &token, "add_item", add.clone())
+        .await
+        .unwrap_err();
+    assert!(err.starts_with("404"), "{err}");
+    add_membership(&state, &list, "scout", "viewer").await;
+    let err = tool(&app, &token, "add_item", add.clone())
+        .await
+        .unwrap_err();
+    assert!(err.starts_with("403"), "{err}");
+    sqlx::query("UPDATE memberships SET permission = 'editor' WHERE user_id = 'scout'")
+        .execute(&state.db)
+        .await
+        .unwrap();
+
+    let lists = tool(&app, &token, "list_lists", json!({})).await.unwrap();
+    let shared = lists
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|l| l["id"] == list.as_str())
+        .unwrap();
+    assert_eq!(shared["description"], "Small models, no hype");
+    assert_eq!(shared["permission"], "editor");
+
+    let added = tool(&app, &token, "add_item", add.clone()).await.unwrap();
+    assert_eq!(added["created"], true);
+    assert_eq!(added["item"]["type"], "post");
+    assert_eq!(added["item"]["added_by"], "scout");
+    let id = added["item"]["id"].as_str().unwrap().to_owned();
+    let again = tool(&app, &token, "add_item", add).await.unwrap();
+    assert_eq!(again["created"], false);
+    assert_eq!(again["item"]["id"], id.as_str());
+    assert!(again["item"]["states"].is_array());
+
+    let args = json!({"item_id": id, "read_minutes": 9});
+    tool(&app, &token, "update_item", args).await.unwrap();
+    let args = json!({"item_id": id, "importance": "high"});
+    let updated = tool(&app, &token, "update_item", args).await.unwrap();
+    assert_eq!(updated["importance"], "high");
+    assert_eq!(updated["title"], "Small & good", "absent fields are kept");
+    assert_eq!(updated["read_minutes"], 9, "absent fields are kept");
+
+    let args = json!({"list_id": list, "q": "tag:nlp \"small & good\""});
+    let found = tool(&app, &token, "list_items", args).await.unwrap();
+    assert_eq!(found["items"].as_array().unwrap().len(), 1);
+    assert!(found["items"][0]["states"].is_null());
+    let args = json!({"list_id": list, "q": "tag:other"});
+    let found = tool(&app, &token, "list_items", args).await.unwrap();
+    assert_eq!(found["items"], json!([]));
+    let args = json!({"list_id": list, "q": "is:nope"});
+    let err = tool(&app, &token, "list_items", args).await.unwrap_err();
+    assert!(err.starts_with("422") && err.contains("is:nope"), "{err}");
+
+    let item = tool(&app, &token, "get_item", json!({"item_id": id}))
+        .await
+        .unwrap();
+    assert_eq!(item["states"].as_array().unwrap().len(), 2);
+    for bad in ["../tokens", "", "01"] {
+        let err = tool(&app, &token, "get_item", json!({"item_id": bad})).await;
+        assert!(err.unwrap_err().starts_with("not an id"));
+    }
+}
+
+#[tokio::test]
+async fn mcp_as_of_is_the_next_updated_since() {
+    let state = state(Config::default()).await;
+    let app = router(state.clone());
+    let mut alice = setup(&app).await;
+    let token = alice.new_token(json!({"name": "agent"})).await;
+    let list = default_list(&state, "alice").await;
+    let item = json!({"url": "https://example.com/a", "title": "A"});
+    let id = alice.add_item(&list, item).await.json()["id"].clone();
+    state.clock.advance(days(1));
+
+    let args = json!({"list_id": list});
+    let seen = tool(&app, &token, "list_items", args).await.unwrap();
+    let since = json!({
+        "list_id": list, "updated_since": seen["as_of"], "include_states": true,
+    });
+    let changed = tool(&app, &token, "list_items", since.clone())
+        .await
+        .unwrap();
+    assert_eq!(changed["items"], json!([]));
+
+    // Within the same second as the first call: still not missed.
+    let uri = format!("/api/v1/items/{}/note", id.as_str().unwrap());
+    let note = json!({"note": "more like this"});
+    alice.json(Method::PUT, &uri, note, true).await;
+    let changed = tool(&app, &token, "list_items", since).await.unwrap();
+    assert_eq!(changed["items"][0]["states"][0]["note"], "more like this");
+}
+
+#[tokio::test]
+async fn mcp_reads_do_not_use_the_write_limit() {
+    let state = state(Config::default()).await;
+    let app = router(state.clone());
+    let mut alice = setup(&app).await;
+    let token = alice.new_token(json!({"name": "agent"})).await;
+    for _ in 0..65 {
+        tool(&app, &token, "list_lists", json!({})).await.unwrap();
+    }
+    let list = default_list(&state, "alice").await;
+    let add = json!({"list_id": list, "url": "https://example.com/a", "title": "A"});
+    for _ in 0..60 {
+        tool(&app, &token, "add_item", add.clone()).await.unwrap();
+    }
+    let err = tool(&app, &token, "add_item", add).await.unwrap_err();
+    assert!(err.starts_with("429"), "{err}");
+}
+
+impl Browser {
+    /// Creates a user as an admin, through the API; returns their id.
+    async fn create_user(&mut self, user: Value) -> String {
+        let res = self
+            .json(Method::POST, "/api/v1/admin/users", user, true)
+            .await;
+        assert_eq!(res.status, StatusCode::CREATED, "{}", res.body);
+        id(&res.json())
+    }
+
+    async fn patch_user(&mut self, id: &str, patch: Value) -> Res {
+        let uri = format!("/api/v1/admin/users/{id}");
+        self.json(Method::PATCH, &uri, patch, true).await
+    }
+
+    async fn delete_user(&mut self, id: &str) -> Res {
+        let uri = format!("/api/v1/admin/users/{id}");
+        self.json(Method::DELETE, &uri, json!(null), true).await
+    }
+
+    /// The user named `name`, as the admin API shows them.
+    async fn admin_view(&mut self, name: &str) -> Value {
+        let users = self.get("/api/v1/admin/users").await.json();
+        let found = users.as_array().unwrap().iter();
+        found
+            .into_iter()
+            .find(|u| u["display_name"] == name)
+            .cloned()
+            .unwrap_or(Value::Null)
+    }
+
+    async fn patch_settings(&mut self, patch: Value) -> Res {
+        self.json(Method::PATCH, "/api/v1/admin/settings", patch, true)
+            .await
+    }
+}
+
+#[tokio::test]
+async fn administration_is_for_admins_in_a_browser() {
+    let state = state(Config::default()).await;
+    let app = router(state.clone());
+    let mut alice = setup(&app).await;
+    let bob_id = alice
+        .create_user(json!({"email": "bob@mail.test", "password": PASSWORD}))
+        .await;
+    let mut bob = Browser::new(&app);
+    bob.login("bob", PASSWORD).await;
+    let user_page = format!("/admin/users/{bob_id}");
+    for uri in [
+        "/admin",
+        "/admin/users",
+        &user_page,
+        "/api/v1/admin/users",
+        "/api/v1/admin/sessions",
+        "/api/v1/admin/settings",
+    ] {
+        let res = alice.get(uri).await;
+        assert_eq!(res.status, StatusCode::OK, "{uri}");
+        assert!(!res.body.contains(" style="), "{uri}");
+        assert_eq!(bob.get(uri).await.status, StatusCode::FORBIDDEN, "{uri}");
+        let anonymous = get(app.clone(), uri).await.status;
+        let expected = if uri.starts_with("/api/") {
+            StatusCode::UNAUTHORIZED
+        } else {
+            StatusCode::SEE_OTHER
+        };
+        assert_eq!(anonymous, expected, "{uri}");
+    }
+    let res = bob.patch_user(&bob_id, json!({"role": "admin"})).await;
+    assert_eq!(res.status, StatusCode::FORBIDDEN);
+    let res = bob.delete_user(&bob_id).await;
+    assert_eq!(res.status, StatusCode::FORBIDDEN);
+
+    // An admin's own token reaches none of it, and writes need the CSRF token.
+    let token = alice
+        .json(
+            Method::POST,
+            "/api/v1/tokens",
+            json!({"name": "agent"}),
+            true,
+        )
+        .await
+        .json();
+    let secret = token["secret"].as_str().unwrap();
+    let res = bearer(&app, Method::GET, "/api/v1/admin/users", secret, None).await;
+    assert_eq!(res.status, StatusCode::FORBIDDEN);
+    let uri = format!("/api/v1/admin/users/{bob_id}");
+    let res = alice.json(Method::DELETE, &uri, json!(null), false).await;
+    assert_eq!(res.status, StatusCode::FORBIDDEN);
+    let res = alice
+        .post_raw(&format!("{user_page}/delete"), &[("csrf", "no")])
+        .await;
+    assert_eq!(res.status, StatusCode::FORBIDDEN);
+
+    // Only admins have the menu entry, and lists stay private to their members.
+    assert!(alice.get("/").await.body.contains(r#"href="/admin""#));
+    assert!(!bob.get("/").await.body.contains(r#"href="/admin""#));
+    let list = default_list(&state, "bob").await;
+    for uri in [
+        format!("/lists/{list}"),
+        format!("/lists/{list}/members"),
+        format!("/lists/{list}/sources"),
+        format!("/lists/{list}/feed"),
+        format!("/api/v1/lists/{list}"),
+        format!("/api/v1/lists/{list}/items"),
+    ] {
+        assert_eq!(alice.get(&uri).await.status, StatusCode::NOT_FOUND, "{uri}");
+    }
+}
+
+#[tokio::test]
+async fn admins_create_users() {
+    let state = state(Config::default()).await;
+    let app = router(state.clone());
+    let mut alice = setup(&app).await;
+    // An agent: no password, active once its token is used.
+    let scout = alice.create_user(json!({"email": "scout@mail.test"})).await;
+    let view = alice.admin_view("scout").await;
+    assert_eq!(view["role"], "user");
+    assert_eq!(view["has_password"], false);
+    assert_eq!(view["last_active_at"], Value::Null);
+    let res = Browser::new(&app).login("scout", "").await;
+    assert_eq!(res.status, StatusCode::UNAUTHORIZED);
+    let now = state.clock.now();
+    let token = delire::tokens::create(&state.db, &scout, "t", None, now).await;
+    let secret = token.unwrap().unwrap().secret;
+    bearer(&app, Method::GET, "/api/v1/lists", &secret, None).await;
+    let view = alice.admin_view("scout").await;
+    assert_eq!(view["last_active_at"], now.to_string());
+
+    for (user, status) in [
+        (json!({"email": "SCOUT@mail.test"}), StatusCode::CONFLICT),
+        (
+            json!({"email": "a b@mail.test"}),
+            StatusCode::UNPROCESSABLE_ENTITY,
+        ),
+        (
+            json!({"email": "carol@mail.test", "password": "short"}),
+            StatusCode::UNPROCESSABLE_ENTITY,
+        ),
+    ] {
+        let res = alice
+            .json(Method::POST, "/api/v1/admin/users", user, true)
+            .await;
+        assert_eq!(res.status, status, "{}", res.body);
+    }
+
+    // The same from the page, where a blank password is none.
+    let form = [
+        ("email", "dan@mail.test"),
+        ("password", ""),
+        ("role", "admin"),
+    ];
+    let res = alice.post("/admin/users", &form).await;
+    assert_eq!(res.status, StatusCode::SEE_OTHER);
+    let view = alice.admin_view("dan").await;
+    assert_eq!(view["role"], "admin");
+    assert_eq!(view["has_password"], false);
+    assert_eq!(res.location(), format!("/admin/users/{}", id(&view)));
+    let res = alice.post("/admin/users", &form).await;
+    assert_eq!(res.status, StatusCode::CONFLICT);
+    assert!(res.body.contains("already has that email"));
+}
+
+#[tokio::test]
+async fn disabling_stops_sessions_and_tokens() {
+    let state = state(Config::default()).await;
+    let app = router(state.clone());
+    let mut alice = setup(&app).await;
+    let bob_id = alice
+        .create_user(json!({"email": "bob@mail.test", "password": PASSWORD}))
+        .await;
+    let mut bob = Browser::new(&app);
+    bob.login("bob", PASSWORD).await;
+    let token = delire::tokens::create(&state.db, &bob_id, "t", None, state.clock.now()).await;
+    let secret = token.unwrap().unwrap().secret;
+
+    let uri = format!("/admin/users/{bob_id}");
+    let res = alice.post(&uri, &[("disabled", "true")]).await;
+    assert_eq!(res.location(), format!("{uri}?saved"));
+    assert_eq!(bob.get("/").await.location(), "/login");
+    let res = bearer(&app, Method::GET, "/api/v1/lists", &secret, None).await;
+    assert_eq!(res.status, StatusCode::UNAUTHORIZED);
+    assert!(alice.admin_view("bob").await["disabled_at"].is_string());
+
+    // Re-enabled: the token works again, the old session does not.
+    alice.post(&uri, &[("disabled", "false")]).await;
+    let res = bearer(&app, Method::GET, "/api/v1/lists", &secret, None).await;
+    assert_eq!(res.status, StatusCode::OK);
+    assert_eq!(bob.get("/").await.location(), "/login");
+    let res = bob.login("bob", PASSWORD).await;
+    assert_eq!(res.status, StatusCode::SEE_OTHER);
+}
+
+#[tokio::test]
+async fn the_last_active_admin_stays() {
+    let app = app().await;
+    let mut alice = setup(&app).await;
+    let me = id(&alice.get("/api/v1/me").await.json());
+    let bob = alice.create_user(json!({"email": "bob@mail.test"})).await;
+    let demote = json!({"role": "user"});
+    let disable = json!({"disabled": true});
+
+    // A disabled admin does not count.
+    alice.patch_user(&bob, json!({"role": "admin"})).await;
+    alice.patch_user(&bob, disable.clone()).await;
+    for patch in [&demote, &disable] {
+        let res = alice.patch_user(&me, patch.clone()).await;
+        assert_eq!(res.status, StatusCode::CONFLICT);
+    }
+    assert_eq!(alice.delete_user(&me).await.status, StatusCode::CONFLICT);
+    let uri = format!("/admin/users/{me}");
+    let res = alice.post(&uri, &[("role", "user")]).await;
+    assert_eq!(res.status, StatusCode::CONFLICT);
+    assert!(res.body.contains("only active admin"));
+    let res = alice.patch_user(&me, json!({"role": "admin"})).await;
+    assert_eq!(res.status, StatusCode::OK);
+
+    // With another active admin, I can step down.
+    alice.patch_user(&bob, json!({"disabled": false})).await;
+    let res = alice.post(&uri, &[("role", "user")]).await;
+    assert_eq!(res.location(), "/");
+    assert_eq!(alice.get("/admin").await.status, StatusCode::FORBIDDEN);
+}
+
+#[tokio::test]
+async fn unknown_users_are_not_found() {
+    let app = app().await;
+    let mut alice = setup(&app).await;
+    let res = alice.patch_user("nobody", json!({"disabled": true})).await;
+    assert_eq!(res.status, StatusCode::NOT_FOUND);
+    let res = alice.patch_user("nobody", json!({"role": "admin"})).await;
+    assert_eq!(res.status, StatusCode::NOT_FOUND);
+    let res = alice.delete_user("nobody").await;
+    assert_eq!(res.status, StatusCode::NOT_FOUND);
+    let res = alice.get("/admin/users/nobody").await;
+    assert_eq!(res.status, StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn deleting_a_user_hands_over_shared_lists() {
+    let state = state(Config::default()).await;
+    let app = router(state.clone());
+    let mut alice = setup(&app).await;
+    let bob_id = alice
+        .create_user(json!({"email": "bob@mail.test", "password": PASSWORD}))
+        .await;
+    let mut bob = Browser::new(&app);
+    bob.login("bob", PASSWORD).await;
+    let private = default_list(&state, "bob").await;
+    bob.add_item(&private, json!({"url": "https://example.org/private"}))
+        .await;
+
+    // Shared with, in the order they joined: a viewer, a disabled editor, two editors.
+    let shared = bob.create_list(json!({"name": "Papers"})).await;
+    for (name, permission) in [
+        ("viewer", "viewer"),
+        ("gone", "editor"),
+        ("carol", "editor"),
+        ("dan", "editor"),
+    ] {
+        state.clock.advance(jiff::SignedDuration::from_secs(1));
+        let new = alice
+            .create_user(json!({"email": mail(name), "password": PASSWORD}))
+            .await;
+        bob.add_member(&shared, name, permission).await;
+        if name == "gone" {
+            alice.patch_user(&new, json!({"disabled": true})).await;
+        }
+    }
+    // One bob co-owns: its other owner keeps it.
+    let owned = alice.create_list(json!({"name": "Ours"})).await;
+    alice.add_member(&owned, "bob", "owner").await;
+    let item = bob
+        .add_item(
+            &shared,
+            json!({"url": "https://example.org/a", "why": "Good."}),
+        )
+        .await
+        .json();
+    bob.set_status(&id(&item), "read").await;
+
+    let view = alice.admin_view("bob").await;
+    assert_eq!(view["lists"], 3);
+    assert_eq!(view["items"], 2);
+    assert_eq!(view["lists_deleted"], 1);
+    assert_eq!(view["lists_handed_over"], 1);
+    let page = format!("/admin/users/{bob_id}");
+    let body = alice.get(&page).await.body;
+    assert!(body.contains("1 list that nobody else is on will be deleted"));
+    assert!(body.contains("1 shared list that they alone own will pass"));
+    assert!(!body.contains("Papers"));
+
+    let res = alice.post(&format!("{page}/delete"), &[]).await;
+    assert_eq!(res.location(), "/admin/users");
+    assert_eq!(alice.admin_view("bob").await, Value::Null);
+    assert_eq!(bob.get("/").await.location(), "/login");
+    let lists: Vec<String> = sqlx::query_scalar("SELECT id FROM lists")
+        .fetch_all(&state.db)
+        .await
+        .unwrap();
+    assert!(!lists.contains(&private) && lists.contains(&shared) && lists.contains(&owned));
+
+    // The first active editor owns the list, and is told so.
+    let mut carol = Browser::new(&app);
+    carol.login("carol", PASSWORD).await;
+    let home = carol.get("/").await.body;
+    assert!(home.contains("You now own Papers"), "{home}");
+    let uri = format!("/api/v1/lists/{shared}/members");
+    let members = carol.get(&uri).await.json();
+    let owners: Vec<_> = members
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|m| m["permission"] == "owner")
+        .map(|m| m["display_name"].as_str().unwrap())
+        .collect();
+    assert_eq!(owners, ["carol"]);
+    // Bob's item stays, without him.
+    let page = carol.get(&format!("/items/{}", id(&item))).await.body;
+    assert!(page.contains("Why, by a deleted user"));
+    assert_eq!(carol.item(&id(&item)).await["added_by"], Value::Null);
+}
+
+#[tokio::test]
+async fn admins_see_and_revoke_any_session() {
+    let app = app().await;
+    let mut alice = setup(&app).await;
+    alice
+        .create_user(json!({"email": "bob@mail.test", "password": PASSWORD}))
+        .await;
+    let mut bob = Browser::new(&app);
+    let mut phone = Browser::new(&app);
+    bob.login("bob", PASSWORD).await;
+    phone.login("bob", PASSWORD).await;
+    let sessions = alice.get("/api/v1/admin/sessions").await.json();
+    let of_bob: Vec<String> = sessions
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|s| s["email"] == "bob@mail.test")
+        .map(id)
+        .collect();
+    assert_eq!((sessions.as_array().unwrap().len(), of_bob.len()), (3, 2));
+
+    let uri = format!("/api/v1/admin/sessions/{}", of_bob[0]);
+    let res = alice.json(Method::DELETE, &uri, json!(null), true).await;
+    assert_eq!(res.status, StatusCode::NO_CONTENT);
+    let res = alice.json(Method::DELETE, &uri, json!(null), true).await;
+    assert_eq!(res.status, StatusCode::NOT_FOUND);
+    let alive = |status| status == StatusCode::OK;
+    let left = [bob.get("/").await.status, phone.get("/").await.status];
+    assert_eq!(left.into_iter().filter(|s| alive(*s)).count(), 1);
+    // From a user's page, all at once; their tokens stay.
+    bob.login("bob", PASSWORD).await;
+    phone.login("bob", PASSWORD).await;
+    let secret = bob.new_token(json!({"name": "agent"})).await;
+    let page = format!("/admin/users/{}", id(&alice.admin_view("bob").await));
+    let shown = alice.get(&page).await.body;
+    assert!(shown.contains("active sessions.") && shown.contains("Log out everywhere"));
+    let uri = format!("{page}/logout");
+    assert_eq!(bob.post(&uri, &[]).await.status, StatusCode::FORBIDDEN);
+    let res = alice.post_raw(&uri, &[("csrf", "no")]).await;
+    assert_eq!(res.status, StatusCode::FORBIDDEN);
+    let res = alice.post(&uri, &[]).await;
+    assert_eq!(res.location(), format!("{page}?saved"));
+    assert_eq!(bob.get("/").await.location(), "/login");
+    assert_eq!(phone.get("/").await.location(), "/login");
+    assert_eq!(alice.get("/").await.status, StatusCode::OK);
+    let res = bearer(&app, Method::GET, "/api/v1/lists", &secret, None).await;
+    assert_eq!(res.status, StatusCode::OK);
+    assert!(!alice.get(&page).await.body.contains("Log out everywhere"));
+    // On my own page, me too.
+    let me = format!("/admin/users/{}", id(&alice.admin_view("alice").await));
+    let res = alice.post(&format!("{me}/logout"), &[]).await;
+    assert_eq!(res.location(), "/login");
+    assert_eq!(alice.get("/").await.location(), "/login");
+}
+
+#[tokio::test]
+async fn instance_settings_name_the_pages_and_set_default_ttls() {
+    let state = state(Config::default()).await;
+    let app = router(state.clone());
+    let mut alice = setup(&app).await;
+    let list = default_list(&state, "alice").await;
+    let days_left = |item: &Value| {
+        let left = time(&item["expires_at"]).duration_since(time(&item["created_at"]));
+        left.as_hours() / 24
+    };
+    let before = alice
+        .add_item(&list, json!({"url": "https://example.org/a"}))
+        .await
+        .json();
+    assert_eq!(days_left(&before), 14);
+
+    let form = [
+        ("name", "Chez nous"),
+        ("ttl_high_days", "40"),
+        ("ttl_normal_days", "7"),
+        ("ttl_low_days", "2"),
+    ];
+    let res = alice.post("/admin", &form).await;
+    assert_eq!(res.location(), "/admin?saved");
+    assert_eq!(
+        alice.get("/api/v1/admin/settings").await.json(),
+        json!({"name": "Chez nous", "signup": false, "ttl_high_days": 40,
+               "ttl_normal_days": 7, "ttl_low_days": 2,
+               "snooze_days": null, "session_days": null})
+    );
+    let login = get(app.clone(), "/login").await.body;
+    assert!(login.contains("· Chez nous</title>"));
+    assert!(login.contains(r#"<span class="brand-name">Chez nous</span>"#));
+    assert!(!login.contains("délire"));
+    let page = alice.get(&format!("/lists/{list}")).await.body;
+    assert!(page.contains(r#"placeholder="7""#));
+    let after = alice
+        .add_item(&list, json!({"url": "https://example.org/b"}))
+        .await
+        .json();
+    assert_eq!(days_left(&after), 7);
+    assert_eq!(days_left(&alice.item(&id(&before)).await), 14);
+
+    // Absent fields are kept, and nothing is saved from a refused change.
+    let res = alice.patch_settings(json!({"ttl_low_days": 3})).await;
+    assert_eq!(res.json()["name"], "Chez nous");
+    for bad in [
+        json!({"name": " "}),
+        json!({"name": "New", "ttl_high_days": 0}),
+        json!({"ttl_low_days": 3651}),
+    ] {
+        let res = alice.patch_settings(bad).await;
+        assert_eq!(res.status, StatusCode::UNPROCESSABLE_ENTITY);
+    }
+    let res = alice
+        .post("/admin", &[&form[..3], &[("ttl_low_days", "")]].concat())
+        .await;
+    assert_eq!(res.status, StatusCode::UNPROCESSABLE_ENTITY);
+    let kept = alice.get("/api/v1/admin/settings").await.json();
+    assert_eq!(
+        (&kept["name"], &kept["ttl_low_days"]),
+        (&json!("Chez nous"), &json!(3))
+    );
+}
+
+#[tokio::test]
+async fn admins_set_how_long_a_snooze_lasts() {
+    let state = state(Config::default()).await;
+    let app = router(state.clone());
+    let mut alice = setup(&app).await;
+    let list = default_list(&state, "alice").await;
+    let n = id(&alice
+        .add_item(&list, json!({"url": "https://example.org/n"}))
+        .await
+        .json());
+    let res = alice.patch_settings(json!({"snooze_days": 7})).await;
+    assert_eq!(res.json()["snooze_days"], 7);
+    let countdown = r#"class="countdown""#;
+
+    // 13 days left of 14: a snooze is not offered, and through the API changes nothing.
+    state.clock.advance(days(1));
+    assert!(!alice.get("/").await.body.contains(countdown));
+    let item = alice.set_status(&n, "unread").await.json();
+    assert_eq!(time(&item["deadline"]) - state.clock.now(), days(13));
+
+    // 2 days left: it pushes the deadline to 7.
+    state.clock.advance(days(11));
+    assert!(alice.get("/").await.body.contains(countdown));
+    let item = alice.set_status(&n, "unread").await.json();
+    assert_eq!(time(&item["deadline"]) - state.clock.now(), days(7));
+    assert!(!alice.get("/").await.body.contains(countdown));
+
+    // Unarchiving still gives a full time to live, and so does a snooze once cleared.
+    alice.set_status(&n, "read").await;
+    let item = alice.set_status(&n, "unread").await.json();
+    assert_eq!(time(&item["deadline"]) - state.clock.now(), days(14));
+    let res = alice.patch_settings(json!({"snooze_days": null})).await;
+    assert_eq!(res.json()["snooze_days"], Value::Null);
+    state.clock.advance(days(1));
+    let item = alice.set_status(&n, "unread").await.json();
+    assert_eq!(time(&item["deadline"]) - state.clock.now(), days(14));
+}
+
+#[tokio::test]
+async fn admins_set_how_long_a_session_lasts() {
+    let state = state(Config::default()).await;
+    let app = router(state.clone());
+    let mut alice = setup(&app).await;
+    let form = [
+        ("name", "délire"),
+        ("ttl_high_days", "30"),
+        ("ttl_normal_days", "14"),
+        ("ttl_low_days", "5"),
+        ("snooze_days", ""),
+        ("session_days", "2"),
+    ];
+    let res = alice.post("/admin", &form).await;
+    assert_eq!(res.location(), "/admin?saved");
+    let page = alice.get("/admin").await.body;
+    assert!(page.contains(r#"value="2" placeholder="30""#));
+
+    // Later logins only: the open session keeps its 30 days.
+    let mut phone = Browser::new(&app);
+    phone.login("alice", PASSWORD).await;
+    state.clock.advance(days(1));
+    assert_eq!(phone.get("/").await.status, StatusCode::OK);
+    state.clock.advance(days(1));
+    assert_eq!(phone.get("/").await.location(), "/login");
+    assert_eq!(alice.get("/").await.status, StatusCode::OK);
+
+    // Refused values change nothing; a blank one goes back to the configuration's.
+    for bad in [json!({"session_days": 0}), json!({"snooze_days": 3651})] {
+        let res = alice.patch_settings(bad).await;
+        assert_eq!(res.status, StatusCode::UNPROCESSABLE_ENTITY);
+    }
+    let bad = [&form[..5], &[("session_days", "soon")]].concat();
+    let res = alice.post("/admin", &bad).await;
+    assert_eq!(res.status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert!(res.body.contains("Durations are a number of days"));
+    let settings = alice.get("/api/v1/admin/settings").await.json();
+    assert_eq!(settings["session_days"], 2);
+    alice.post("/admin", &form[..5]).await;
+    let settings = alice.get("/api/v1/admin/settings").await.json();
+    assert_eq!(settings["session_days"], Value::Null);
+}
+
+#[tokio::test]
+async fn lists_i_own_and_lists_shared_with_me_are_apart() {
+    let state = state(Config::default()).await;
+    let app = router(state.clone());
+    let mut alice = setup(&app).await;
+    for uri in ["/", "/lists"] {
+        let page = alice.get(uri).await.body;
+        assert!(page.contains("My lists") && !page.contains("Shared lists"));
+    }
+    add_membership(&state, "L2", "alice", "owner").await;
+    add_membership(&state, "L3", "alice", "editor").await;
+    add_membership(&state, "L4", "alice", "viewer").await;
+    for uri in ["/tags", "/lists"] {
+        let page = alice.get(uri).await.body;
+        // The last heading: on /lists, the page's own rather than the sidebar's.
+        let shared = page.rfind("Shared lists").unwrap();
+        let mine = page[..shared].rfind("My lists").unwrap();
+        let entry = if uri == "/lists" {
+            "/lists/"
+        } else {
+            "/?list="
+        };
+        let at = |id: &str| page.rfind(&format!(r#"href="{entry}{id}""#)).unwrap();
+        assert!(mine < at("L2") && at("L2") < shared, "{uri}");
+        assert!(shared < at("L3") && shared < at("L4"), "{uri}");
+    }
+}
+
+#[tokio::test]
+async fn signup_is_off_until_an_admin_allows_it() {
+    let app = app().await;
+    let mut alice = setup(&app).await;
+    let mut bob = Browser::new(&app);
+    let form = [
+        ("email", "bob@mail.test"),
+        ("password", PASSWORD),
+        ("repeat", PASSWORD),
+    ];
+    assert_eq!(bob.get("/signup").await.status, StatusCode::NOT_FOUND);
+    let res = bob.post("/signup", &form).await;
+    assert_eq!(res.status, StatusCode::NOT_FOUND);
+    assert!(!bob.get("/login").await.body.contains("/signup"));
+
+    alice.patch_settings(json!({"signup": true})).await;
+    assert!(bob.get("/login").await.body.contains("/signup"));
+    assert_eq!(bob.get("/signup").await.status, StatusCode::OK);
+    let res = bob
+        .post_raw("/signup", &[&form[..], &[("csrf", "no")]].concat())
+        .await;
+    assert_eq!(res.status, StatusCode::FORBIDDEN);
+    let typo = [form[0], form[1], ("repeat", "correct hrose")];
+    let res = bob.post("/signup", &typo).await;
+    assert_eq!(res.status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert!(res.body.contains("not the same") && res.body.contains(r#"value="bob@mail.test""#));
+    let res = bob.post("/signup", &form).await;
+    assert_eq!(res.location(), "/");
+    let me = bob.get("/api/v1/me").await.json();
+    assert_eq!(
+        (&me["display_name"], &me["role"]),
+        (&json!("bob"), &json!("user"))
+    );
+
+    // Taken, then too many attempts from one address.
+    let mut other = Browser::new(&app);
+    let res = other.post("/signup", &form).await;
+    assert_eq!(res.status, StatusCode::CONFLICT);
+    for _ in 0..8 {
+        other.post("/signup", &form).await;
+    }
+    let res = other
+        .post(
+            "/signup",
+            &[
+                ("email", "eve@mail.test"),
+                ("password", PASSWORD),
+                ("repeat", PASSWORD),
+            ],
+        )
+        .await;
+    assert_eq!(res.status, StatusCode::TOO_MANY_REQUESTS);
+}
+
+#[tokio::test]
+async fn signup_needs_local_accounts() {
+    let mut config = Config::default();
+    let state = {
+        config.auth.local = false;
+        state(config).await
+    };
+    let app = router(state.clone());
+    add_user(&state, "bob", PASSWORD).await;
+    sqlx::query("INSERT INTO settings (key, value) VALUES ('signup', 'true')")
+        .execute(&state.db)
+        .await
+        .unwrap();
+    assert_eq!(get(app, "/signup").await.status, StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn the_shell_recovers_an_account() {
+    use delire::{admin, auth::Role, i18n::Lang};
+    let state = state(Config::default()).await;
+    let app = router(state.clone());
+    let now = state.clock.now();
+    // The first account is an admin, or nobody could administer the instance.
+    let created = admin::create_user(
+        &state.db,
+        "alice@mail.test",
+        None,
+        Role::User,
+        Lang::En,
+        now,
+    )
+    .await;
+    let alice_id = created.unwrap().unwrap();
+    admin::reset_password(&state.db, &alice_id, PASSWORD.into())
+        .await
+        .unwrap();
+    let mut alice = Browser::new(&app);
+    alice.login("alice", PASSWORD).await;
+    assert_eq!(alice.get("/admin").await.status, StatusCode::OK);
+
+    admin::reset_password(&state.db, &alice_id, "another password".into())
+        .await
+        .unwrap();
+    assert_eq!(alice.get("/").await.location(), "/login");
+    let res = alice.login("alice", PASSWORD).await;
+    assert_eq!(res.status, StatusCode::UNAUTHORIZED);
+    let res = alice.login("alice", "another password").await;
+    assert_eq!(res.status, StatusCode::SEE_OTHER);
+}
+
+#[tokio::test]
+async fn the_manifest_makes_it_installable_and_a_share_target() {
+    // Public, even before setup.
+    let app = app().await;
+    let res = get(app.clone(), "/manifest.webmanifest").await;
+    assert_eq!(res.status, StatusCode::OK);
+    assert_eq!(
+        res.headers[header::CONTENT_TYPE],
+        "application/manifest+json"
+    );
+    let manifest = res.json();
+    assert_eq!(manifest["name"], "délire");
+    assert_eq!(manifest["share_target"]["action"], "/add");
+    assert_eq!(manifest["share_target"]["method"], "GET");
+    let icons = manifest["icons"].as_array().unwrap();
+    assert_eq!(icons.len(), 3);
+    for icon in icons {
+        let res = get(app.clone(), icon["src"].as_str().unwrap()).await;
+        assert_eq!(res.status, StatusCode::OK, "{icon}");
+        assert_eq!(res.headers[header::CONTENT_TYPE], "image/png");
+    }
+    let body = get(app, "/setup").await.body;
+    assert!(body.contains(r#"<link rel="manifest" href="/manifest.webmanifest">"#));
+}
+
+#[tokio::test]
+async fn sharing_opens_quick_add_which_adds_on_submit() {
+    let state = state(Config::default()).await;
+    let app = router(state.clone());
+    let mut alice = setup(&app).await;
+    let papers = alice.create_list(json!({"name": "Papers"})).await;
+    let count = || async {
+        sqlx::query_scalar::<_, i64>("SELECT count(*) FROM items")
+            .fetch_one(&state.db)
+            .await
+            .unwrap()
+    };
+
+    let res = alice
+        .get("/add?title=Hello&text=Read%20this%3A%20https%3A%2F%2Fexample.org%2Fpost")
+        .await;
+    assert_eq!(res.status, StatusCode::OK);
+    assert!(res.body.contains(r#"value="https://example.org/post""#));
+    assert!(res.body.contains("Papers"));
+    assert_eq!(count().await, 0, "opening the page adds nothing");
+
+    let form = [
+        ("quick", "true"),
+        ("list_id", papers.as_str()),
+        ("importance", "high"),
+        ("url", "https://example.org/post"),
+    ];
+    let res = alice.post("/items", &form).await;
+    assert_eq!(res.status, StatusCode::SEE_OTHER);
+    assert_eq!(res.location(), "/");
+    let (id, list, importance): (String, String, String) =
+        sqlx::query_as("SELECT id, list_id, importance FROM items")
+            .fetch_one(&state.db)
+            .await
+            .unwrap();
+    assert_eq!((list, importance.as_str()), (papers.clone(), "high"));
+
+    // Known already: its page, with the alert.
+    let res = alice.post("/items", &form).await;
+    assert_eq!(res.location(), format!("/items/{id}"));
+    assert!(
+        alice
+            .get(&format!("/items/{id}"))
+            .await
+            .body
+            .contains("Already in Papers.")
+    );
+
+    // An error stays on the quick-add page and keeps what was picked.
+    let bad = [&form[..3], &[("url", "ftp://example.org")]].concat();
+    let res = alice.post("/items", &bad).await;
+    assert_eq!(res.status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert!(res.body.contains(r#"name="quick""#) && res.body.contains(r#"role="alert""#));
+    assert!(res.body.contains(r#"value="ftp://example.org""#));
+    assert!(res.body.contains(&format!(r#"value="{papers}" selected"#)));
+    assert!(res.body.contains(r#"value="high" checked"#));
+    assert_eq!(count().await, 1);
+}
+
+#[tokio::test]
+async fn sharing_while_logged_out_comes_back_after_login() {
+    let app = app().await;
+    setup(&app).await;
+    let mut phone = Browser::new(&app);
+    let shared = "/add?url=https%3A%2F%2Fexample.org%2Fa;b";
+    let res = phone.get(shared).await;
+    assert_eq!(res.location(), "/login");
+    // A wrong password does not lose it.
+    phone.login("alice", "wrong password").await;
+    let res = phone.login("alice", PASSWORD).await;
+    assert_eq!(res.location(), "/add?url=https%3A%2F%2Fexample.org%2Fa%3Bb");
+    let page = phone.get(res.location()).await;
+    assert!(page.body.contains(r#"value="https://example.org/a;b""#));
+
+    // Once only.
+    assert_eq!(phone.login("alice", PASSWORD).await.location(), "/");
+
+    // A planted cookie cannot send anyone to another site.
+    for planted in ["//evil.example", "https://evil.example", "/\\evil.example"] {
+        let mut victim = Browser::new(&app);
+        victim.cookies.push(("delire_next".into(), planted.into()));
+        let res = victim.login("alice", PASSWORD).await;
+        assert_eq!(res.location(), "/", "{planted}");
+    }
+}
+
+#[tokio::test]
+async fn settings_offer_a_bookmarklet() {
+    let config = Config {
+        public_url: Some("https://read.example.com/".into()),
+        ..Config::default()
+    };
+    let mut alice = setup(&router(state(config).await)).await;
+    let body = alice.get("/settings/tokens").await.body;
+    assert!(body.contains("javascript:void window.open("), "{body}");
+    assert!(body.contains("https://read.example.com/add?url="));
+    assert!(body.contains("Add to délire"));
+
+    // Without a public URL, the address the browser used.
+    let mut alice = setup(&app().await).await;
+    for (host, link) in [
+        ("127.0.0.1:8080", Some("http://127.0.0.1:8080/add?url=")),
+        (
+            "read.example.com",
+            Some("https://read.example.com/add?url="),
+        ),
+        ("x');alert('", None),
+    ] {
+        let req = Request::get("/settings/tokens").header(header::HOST, host);
+        let body = alice.send(req, Body::empty()).await.body;
+        match link {
+            Some(link) => assert!(body.contains(link), "{host}"),
+            None => assert!(!body.contains("javascript:"), "{host}"),
+        }
+    }
+}
+
+impl Browser {
+    /// Makes my feed address for `list` and returns its path, secret included.
+    async fn feed_address(&mut self, list: &str) -> String {
+        let res = self.post(&format!("/lists/{list}/feed"), &[]).await;
+        assert_eq!(res.status, StatusCode::OK);
+        let (_, rest) = res.body.split_once(r#"<code class="secret">"#).unwrap();
+        let address = rest.split('<').next().unwrap();
+        address[address.find("/feeds/").unwrap()..].to_owned()
+    }
+}
+
+#[tokio::test]
+async fn a_feed_shows_the_items_and_nothing_personal() {
+    let state = state(Config {
+        public_url: Some("https://read.example.com/".into()),
+        ..Config::default()
+    })
+    .await;
+    let app = router(state.clone());
+    let mut alice = setup(&app).await;
+    let list = alice.create_list(json!({"name": "R&D <b>"})).await;
+    let mut bob = bob(&app, &state, &list, "viewer").await;
+    let old = alice
+        .add_url(&list, "https://example.org/old", "Older")
+        .await;
+    state.clock.advance(days(1));
+    let new = alice
+        .add_item(
+            &list,
+            json!({
+                "url": "https://example.org/a b?x=1&y=\"2\"",
+                "title": "<script>alert(1)</script> & ]]> \u{0}\u{8}\u{1b}\u{ffff}é😀",
+                "source": "A \"quoted\" <source>",
+                "why": "Why & how",
+                "summary": "]]><entry/>",
+                "tags": ["a\"><b"],
+            }),
+        )
+        .await;
+    let new = id(&new.json());
+    alice.note(&new, "PRIVATE-NOTE").await;
+    bob.note(&new, "PRIVATE-NOTE").await;
+    alice.favourite(&new, true).await;
+    alice.set_status(&old, "read").await;
+
+    let page = bob.post(&format!("/lists/{list}/feed"), &[]).await;
+    assert!(page.body.contains("https://read.example.com/feeds/"));
+    let address = bob.feed_address(&list).await;
+    // Shown once.
+    let page = bob.get(&format!("/lists/{list}/feed")).await;
+    assert!(page.body.contains("Your feed address") && !page.body.contains("/feeds/"));
+    let stored: Vec<String> = sqlx::query_scalar("SELECT hash FROM feed_addresses")
+        .fetch_all(&state.db)
+        .await
+        .unwrap();
+    assert_eq!(
+        stored,
+        [delire::auth::sha256_hex(&address["/feeds/".len()..])]
+    );
+
+    let before = bob.item(&new).await;
+    let res = get(app.clone(), &address).await;
+    assert_eq!(res.status, StatusCode::OK);
+    assert_eq!(
+        res.headers[header::CONTENT_TYPE],
+        "application/atom+xml; charset=utf-8"
+    );
+    assert_eq!(res.headers[header::CACHE_CONTROL], "no-store");
+    assert_eq!(res.headers[header::REFERRER_POLICY], "same-origin");
+    assert!(res.headers.get(header::SET_COOKIE).is_none());
+    assert_eq!(bob.item(&new).await, before);
+
+    let xml = res.body;
+    assert!(xml.starts_with(r#"<?xml version="1.0" encoding="utf-8"?>"#));
+    for part in [
+        "<title>R&#38;D &#60;b&#62;</title>",
+        "<title>&#60;script&#62;alert(1)&#60;/script&#62; &#38; ]]&#62; é😀</title>",
+        "href=\"https://example.org/a%20b?x=1&#38;y=%222%22\"",
+        "<name>A &#34;quoted&#34; &#60;source&#62;</name>",
+        "<summary>Why &#38; how\n\n]]&#62;&#60;entry/&#62;</summary>",
+        "<category term=\"a&#34;&#62;&#60;b\"/>",
+        "href=\"https://read.example.com/?list=",
+    ] {
+        assert!(xml.contains(part), "{part} in {xml}");
+    }
+    let at = |id: &str| xml.find(&format!("<id>urn:ulid:{id}</id>")).unwrap();
+    assert!(at(&new) < at(&old), "newest first");
+    assert_eq!(xml.matches("<entry>").count(), 2);
+    let secret = &address["/feeds/".len()..];
+    for private in ["PRIVATE-NOTE", secret, "alice", "bob"] {
+        assert!(!xml.contains(private), "{private}");
+    }
+}
+
+#[tokio::test]
+async fn a_feed_address_works_only_for_an_active_member() {
+    let state = state(Config::default()).await;
+    let app = router(state.clone());
+    let mut alice = setup(&app).await;
+    let list = alice.create_list(json!({"name": "Papers"})).await;
+    alice
+        .add_url(&list, "https://example.org/x", "SECRET-ITEM")
+        .await;
+    let mut bob = bob(&app, &state, &list, "viewer").await;
+    let bob_id: String = sqlx::query_scalar("SELECT id FROM users WHERE display_name = 'bob'")
+        .fetch_one(&state.db)
+        .await
+        .unwrap();
+    let mut eve = {
+        add_user(&state, "eve", PASSWORD).await;
+        let mut eve = Browser::new(&app);
+        eve.login("eve", PASSWORD).await;
+        eve
+    };
+
+    let works = async |address: &str| get(app.clone(), address).await.status == StatusCode::OK;
+    let unknown = get(app.clone(), "/feeds/unknown").await;
+    assert_eq!(unknown.status, StatusCode::NOT_FOUND);
+    assert_eq!(unknown.body, "");
+    let refused = async |address: &str| {
+        let res = get(app.clone(), address).await;
+        assert_eq!(
+            (res.status, &res.headers, &res.body),
+            (unknown.status, &unknown.headers, &unknown.body)
+        );
+    };
+
+    // Making or removing one takes a member and the CSRF token.
+    let path = format!("/lists/{list}/feed");
+    let res = bob.post_raw(&path, &[("csrf", "wrong")]).await;
+    assert_eq!(res.status, StatusCode::FORBIDDEN);
+    for uri in [path.clone(), format!("{path}/remove")] {
+        assert_eq!(eve.post(&uri, &[]).await.status, StatusCode::NOT_FOUND);
+    }
+
+    // Replacing stops the old one; removing mine leaves the others'.
+    let hers = alice.feed_address(&list).await;
+    let first = bob.feed_address(&list).await;
+    let second = bob.feed_address(&list).await;
+    assert!(works(&second).await);
+    refused(&first).await;
+    let res = bob.post_raw(&format!("{path}/remove"), &[]).await;
+    assert_eq!(res.status, StatusCode::FORBIDDEN);
+    assert!(works(&second).await);
+    let res = bob.post(&format!("{path}/remove"), &[]).await;
+    assert_eq!(res.location(), format!("/lists/{list}/feed"));
+    refused(&second).await;
+    assert!(works(&hers).await);
+
+    // Removed from the list, then back on it: the old address stays dead.
+    let address = bob.feed_address(&list).await;
+    alice.remove_member(&list, "bob").await;
+    refused(&address).await;
+    alice.add_member(&list, "bob", "viewer").await;
+    refused(&address).await;
+    // The same when he leaves.
+    let address = bob.feed_address(&list).await;
+    bob.remove_member(&list, "bob").await;
+    refused(&address).await;
+    alice.add_member(&list, "bob", "viewer").await;
+
+    let address = bob.feed_address(&list).await;
+    alice.patch_user(&bob_id, json!({"disabled": true})).await;
+    refused(&address).await;
+    alice.patch_user(&bob_id, json!({"disabled": false})).await;
+    assert!(works(&address).await);
+    alice.delete_user(&bob_id).await;
+    refused(&address).await;
+
+    // The secret is neither a token nor a session, and a token is not a feed address.
+    let secret = &hers["/feeds/".len()..];
+    let res = bearer(&app, Method::GET, "/api/v1/lists", secret, None).await;
+    assert_eq!(res.status, StatusCode::UNAUTHORIZED);
+    let mut thief = Browser::new(&app);
+    thief
+        .cookies
+        .push(("delire_session".into(), secret.to_owned()));
+    assert_eq!(
+        thief.get("/api/v1/lists").await.status,
+        StatusCode::UNAUTHORIZED
+    );
+    let token = alice.new_token(json!({"name": "t"})).await;
+    refused(&format!("/feeds/{token}")).await;
+
+    alice
+        .json(
+            Method::DELETE,
+            &format!("/api/v1/lists/{list}"),
+            json!({}),
+            true,
+        )
+        .await;
+    refused(&hers).await;
+}
+
+#[derive(Clone, Default)]
+struct LogBuffer(std::sync::Arc<std::sync::Mutex<Vec<u8>>>);
+
+impl std::io::Write for LogBuffer {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        self.0.lock().unwrap().extend(bytes);
+        Ok(bytes.len())
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+/// Everything this test's thread logs, at every level, until it is dropped.
+struct Log {
+    buffer: LogBuffer,
+    _guard: tracing::subscriber::DefaultGuard,
+    _second: tracing::Dispatch,
+}
+
+impl Log {
+    fn capture() -> Self {
+        // With a single subscriber, tracing asks only the thread that first reaches a log line
+        // whether it is wanted, and remembers a no from another test. With two, it asks the
+        // subscribers.
+        let _second = tracing::Dispatch::new(tracing_subscriber::registry());
+        let buffer = LogBuffer::default();
+        let writer = buffer.clone();
+        let _guard = tracing::subscriber::set_default(
+            tracing_subscriber::fmt()
+                .with_max_level(tracing::Level::TRACE)
+                .with_ansi(false)
+                .with_writer(move || writer.clone())
+                .finish(),
+        );
+        Log {
+            buffer,
+            _guard,
+            _second,
+        }
+    }
+
+    fn text(&self) -> String {
+        String::from_utf8(self.buffer.0.lock().unwrap().clone()).unwrap()
+    }
+}
+
+#[tokio::test]
+async fn secrets_and_personal_data_stay_out_of_the_logs() {
+    let state = state(Config::default()).await;
+    let app = router(state.clone());
+    let mut alice = setup(&app).await;
+    let list = alice.create_list(json!({"name": "Papers"})).await;
+
+    let log = Log::capture();
+    let address = alice.feed_address(&list).await;
+    get(app.clone(), &address).await;
+    get(app.clone(), &format!("{address}/typo")).await;
+    get(app.clone(), "/about").await;
+
+    let secret = alice.new_token(json!({"name": "Laptop"})).await;
+    let item = alice
+        .add_url(&list, "https://example.com/private", "Private title")
+        .await;
+    alice.note(&item, "Private note").await;
+    alice
+        .get(&format!("/api/v1/lists/{list}/items?q=private-search"))
+        .await;
+    let user = json!({"email": "bob@mail.test", "password": "bob's password"});
+    alice.create_user(user).await;
+    alice.add_member(&list, "bob", "viewer").await;
+    let mut bob = Browser::new(&app);
+    // The password in the wrong field.
+    bob.login("bob's password", "x").await;
+    bob.login("bob", "a wrong password").await;
+    bob.login("bob", "bob's password").await;
+    let session = bob.cookie("delire_session").unwrap().to_owned();
+    get(app.clone(), "/login/oidc/callback?code=private-code").await;
+    // A failure is logged too.
+    state.db.close().await;
+    let res = get(app, &address).await;
+    assert_eq!(res.status, StatusCode::INTERNAL_SERVER_ERROR);
+
+    let log = log.text();
+    assert!(
+        log.contains("path=/feeds/…") && log.contains("path=/about"),
+        "{log}"
+    );
+    assert!(log.contains("request failed"));
+    for event in [
+        "feed address created",
+        "token created",
+        "item added",
+        "note set",
+        "account created",
+        "member added",
+        "login failed",
+        "logged in",
+    ] {
+        assert!(log.contains(event), "{event}: {log}");
+    }
+    let private = [
+        &address["/feeds/".len()..],
+        &secret,
+        &session,
+        "Papers",
+        "Laptop",
+        "rivate", // titles, notes, searches, addresses and codes above
+        "mail.test",
+        "password\"",
+        "bob's",
+        "a wrong",
+    ];
+    for private in private {
+        assert!(!log.contains(private), "{private}: {log}");
+    }
+}
+
+impl Browser {
+    async fn export(&mut self) -> Value {
+        let res = self.get("/api/v1/export").await;
+        assert_eq!(res.status, StatusCode::OK);
+        res.json()
+    }
+}
+
+/// The exported list `id`.
+fn exported<'a>(export: &'a Value, id: &str) -> &'a Value {
+    let lists = export["lists"].as_array().unwrap();
+    lists.iter().find(|l| l["id"] == id).unwrap()
+}
+
+/// The item called `title` in an exported list.
+fn titled<'a>(list: &'a Value, title: &str) -> &'a Value {
+    let items = list["items"].as_array().unwrap();
+    items.iter().find(|i| i["title"] == title).unwrap()
+}
+
+#[tokio::test]
+async fn an_export_holds_my_side_of_shared_lists_only() {
+    let state = state(Config::default()).await;
+    let app = router(state.clone());
+    let mut alice = setup(&app).await;
+    let shared = alice
+        .create_list(json!({"name": "Papers", "icon": "brain", "ttl_low_days": 3}))
+        .await;
+    let private = alice.create_list(json!({"name": "ALICE-LIST"})).await;
+    let mut bob = bob(&app, &state, &shared, "editor").await;
+    let kept = alice
+        .add_url(&shared, "https://example.org/kept", "Kept")
+        .await;
+    let moved = alice
+        .add_url(&shared, "https://example.org/moved", "Moved")
+        .await;
+    alice
+        .add_url(&private, "https://example.org/hidden", "ALICE-ITEM")
+        .await;
+    alice.note(&kept, "ALICE-NOTE").await;
+    alice.favourite(&kept, true).await;
+    alice.set_status(&kept, "not_interesting").await;
+    bob.note(&kept, "BOB-NOTE").await;
+    bob.note(&moved, "BOB-MOVED").await;
+    let mut secrets = Vec::new();
+    for who in [&mut alice, &mut bob] {
+        secrets.push(who.new_token(json!({"name": "TOKEN-NAME"})).await);
+        let address = who.feed_address(&shared).await;
+        secrets.push(address["/feeds/".len()..].to_owned());
+    }
+    let hashes: Vec<String> = sqlx::query_scalar(
+        "SELECT hash FROM api_tokens UNION ALL SELECT hash FROM feed_addresses \
+         UNION ALL SELECT id FROM users UNION ALL SELECT id FROM sessions",
+    )
+    .fetch_all(&state.db)
+    .await
+    .unwrap();
+    let hashes: Vec<&String> = hashes.iter().filter(|h| *h != "bob").collect();
+    assert!(hashes.len() >= 7);
+
+    let res = bob.get("/api/v1/export").await;
+    let export = res.json();
+    let common = ["TOKEN-NAME", "tsk_", "$argon2", "/feeds/", "@mail.test"];
+    let absent = |body: &str, others: &[&str]| {
+        let secret = secrets.iter().chain(hashes.iter().copied());
+        for s in secret.map(String::as_str).chain(common) {
+            assert!(!body.contains(s), "{s} in {body}");
+        }
+        for s in others {
+            assert!(!body.contains(s), "{s} in {body}");
+        }
+    };
+    absent(&res.body, &["ALICE", "alice"]);
+    let list = exported(&export, &shared);
+    assert_eq!(list["permission"], "editor");
+    assert_eq!(list["icon"], "brain");
+    assert_eq!(list["ttl_low_days"], 3);
+    let item = titled(list, "Kept");
+    assert_eq!(item["status"], "unread");
+    assert_eq!(item["reason"], Value::Null);
+    assert_eq!(item["favourite"], false);
+    assert_eq!(item["note"], "BOB-NOTE");
+    // A field added here has to be one a member may take away: nothing about the others.
+    let fields: Vec<&str> = item.as_object().unwrap().keys().map(|k| &**k).collect();
+    assert_eq!(
+        fields.join(" "),
+        "archived_at created_at deadline expires_at favourite id image_url importance note \
+         read_minutes reason source status summary tags title type updated_at url why"
+    );
+
+    let res = alice.get("/api/v1/export").await;
+    absent(&res.body, &["BOB", "bob"]);
+    let export = res.json();
+    let item = titled(exported(&export, &shared), "Kept");
+    assert_eq!(item["status"], "archived");
+    assert_eq!(item["reason"], "not_interesting");
+    assert_eq!(item["favourite"], true);
+    assert_eq!(item["note"], "ALICE-NOTE");
+
+    // What I can no longer see is no longer in it, my own note included.
+    let patch = json!({"list_id": private});
+    let uri = format!("/api/v1/items/{moved}");
+    let res = alice.json(Method::PATCH, &uri, patch, true).await;
+    assert_eq!(res.status, StatusCode::OK);
+    let export = bob.export().await;
+    assert_eq!(
+        exported(&export, &shared)["items"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+    assert!(!export.to_string().contains("BOB-MOVED"));
+    alice.remove_member(&shared, "bob").await;
+    let export = bob.export().await.to_string();
+    assert!(!export.contains(&shared) && !export.contains("BOB-NOTE"));
+}
+
+#[tokio::test]
+async fn an_export_is_a_file_with_every_item() {
+    let state = state(Config::default()).await;
+    let app = router(state.clone());
+    let mut alice = setup(&app).await;
+    let list = alice.create_list(json!({"name": "Big"})).await;
+    let read = alice.add_url(&list, "https://example.org/r", "Read").await;
+    alice.set_status(&read, "read").await;
+    let archived_at = alice.item(&read).await["archived_at"].clone();
+    alice
+        .add_url(&list, "https://example.org/e", "Expired")
+        .await;
+    state.clock.advance(days(20));
+    sqlx::query(
+        "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 3000) \
+         INSERT INTO items (id, list_id, url, canonical_url, title, type, importance, \
+         created_at, updated_at) SELECT 'bulk' || i, ?1, 'https://example.org/' || i, \
+         'https://example.org/' || i, 'Bulk', 'other', 'must', ?2, ?2 FROM n",
+    )
+    .bind(&list)
+    .bind(state.clock.now().to_string())
+    .execute(&state.db)
+    .await
+    .unwrap();
+    let empty = alice.create_list(json!({"name": "Empty"})).await;
+
+    // Near midnight UTC or not, the name has my own date.
+    let me = json!({"timezone": "Pacific/Kiritimati"});
+    alice.json(Method::PATCH, "/api/v1/me", me, true).await;
+    let there = jiff::tz::TimeZone::get("Pacific/Kiritimati").unwrap();
+    let date = state.clock.now().to_zoned_datetime(there).date();
+
+    assert!(
+        alice
+            .get("/settings")
+            .await
+            .body
+            .contains(r#"href="/api/v1/export" download"#)
+    );
+    let res = alice.get("/api/v1/export").await;
+    assert_eq!(
+        res.headers[header::CONTENT_DISPOSITION],
+        format!("attachment; filename=\"delire-{date}.json\"")
+    );
+    assert_eq!(res.headers[header::CONTENT_TYPE], "application/json");
+    assert_eq!(res.headers[header::CACHE_CONTROL], "no-store");
+    let export = res.json();
+    assert_eq!(export["version"], 1);
+    assert_eq!(time(&export["exported_at"]), state.clock.now());
+    assert_eq!(exported(&export, &empty)["items"], json!([]));
+    let list = exported(&export, &list);
+    assert_eq!(list["items"].as_array().unwrap().len(), 3002);
+    let find = |title: &str| titled(list, title);
+    assert_eq!(find("Read")["reason"], "read");
+    assert_eq!(find("Read")["archived_at"], archived_at);
+    assert_eq!(find("Expired")["status"], "archived");
+    assert_eq!(find("Expired")["reason"], "expired");
+    assert_eq!(find("Bulk")["deadline"], Value::Null);
+
+    // A token reads the same; nobody else does.
+    let secret = alice.new_token(json!({"name": "backup"})).await;
+    let res = bearer(&app, Method::GET, "/api/v1/export", &secret, None).await;
+    assert_eq!(res.json(), export);
+    let res = get(app.clone(), "/api/v1/export").await;
+    assert_eq!(res.status, StatusCode::UNAUTHORIZED);
+}
+
+/// An RSS feed of entries `/<name>`, newest first as given, named `Blog`.
+fn feed(names: &[String]) -> String {
+    let items: String = names
+        .iter()
+        .map(|n| format!("<item><title>T {n}</title><link>/{n}</link><guid>{n}</guid></item>"))
+        .collect();
+    format!("<rss version=\"2.0\"><channel><title>Blog</title>{items}</channel></rss>")
+}
+
+/// Names `n` down to 1.
+fn down_from(n: usize) -> Vec<String> {
+    (1..=n).rev().map(|i| i.to_string()).collect()
+}
+
+const FEED: &str = "https://blog.example/feed.xml";
+
+impl Browser {
+    async fn add_source(&mut self, list: &str, source: Value) -> Res {
+        let uri = format!("/api/v1/lists/{list}/sources");
+        self.json(Method::POST, &uri, source, true).await
+    }
+
+    async fn sources(&mut self, list: &str) -> Value {
+        let res = self.get(&format!("/api/v1/lists/{list}/sources")).await;
+        assert_eq!(res.status, StatusCode::OK, "{}", res.body);
+        res.json()
+    }
+
+    /// Items added in the same millisecond of a frozen clock have no order.
+    async fn sorted_titles(&mut self, list: &str) -> Vec<String> {
+        let mut titles = self.titles(list, "date").await;
+        titles.sort();
+        titles
+    }
+}
+
+async fn check(state: &AppState) {
+    delire::sources::check_due(state).await.unwrap();
+}
+
+/// An hour later, the feeds are read again.
+async fn next_check(state: &AppState) {
+    state.clock.advance(jiff::SignedDuration::from_hours(1));
+    check(state).await;
+}
+
+#[tokio::test]
+async fn a_source_adds_its_new_entries_once() {
+    let state = state(Config::default()).await;
+    let app = router(state.clone());
+    let mut alice = setup(&app).await;
+    let list = alice.create_list(json!({"name": "Blogs"})).await;
+    let other = alice.create_list(json!({"name": "Other"})).await;
+    // Mine already, from the feed's newest entry.
+    let mine = alice
+        .add_url(&list, "https://blog.example/8?utm_source=x", "Mine")
+        .await;
+    let before = alice.item(&mine).await;
+    let site = r#"<link rel="alternate" type="application/rss+xml" href="/feed.xml">"#;
+    state.fetcher.serve("https://blog.example/", page(site, 1));
+    state.fetcher.serve(FEED, feed(&down_from(8)));
+    state.fetcher.serve(
+        "https://blog.example/7",
+        page(
+            r#"<title>Page</title><meta name="description" content="About 7">"#,
+            300,
+        ),
+    );
+
+    let new = json!({"url": "https://blog.example/", "tags": ["Blog"]});
+    let res = alice.add_source(&list, new).await;
+    assert_eq!(res.status, StatusCode::CREATED, "{}", res.body);
+    let source = res.json();
+    assert_eq!(source["url"], FEED);
+    assert_eq!(source["name"], "Blog");
+    assert_eq!(source["importance"], "low");
+    assert_eq!(source["waiting"], 5);
+    assert_eq!(source["error"], Value::Null);
+    assert_eq!(alice.titles(&list, "date").await, ["Mine"]);
+    let res = alice.add_source(&list, json!({ "url": FEED })).await;
+    assert_eq!(res.status, StatusCode::CONFLICT);
+
+    // The 5 newest, one of which I have: it did not change.
+    check(&state).await;
+    let titles = alice.sorted_titles(&list).await;
+    assert_eq!(titles, ["Mine", "T 4", "T 5", "T 6", "T 7"]);
+    assert_eq!(alice.item(&mine).await, before);
+    assert_eq!(alice.sources(&list).await[0]["waiting"], 0);
+    let items = alice.get(&format!("/api/v1/lists/{list}/items?q=7")).await;
+    let item = items.json()[0].clone();
+    assert_eq!(item["type"], "rss");
+    assert_eq!(item["source"], "Blog");
+    assert_eq!(item["summary"], "About 7");
+    assert_eq!(item["read_minutes"], 2);
+    assert_eq!(item["importance"], "low");
+    assert_eq!(item["tags"], json!(["blog"]));
+    assert_eq!(item["added_by"], before["added_by"]);
+
+    // Deleted or moved, they do not come back, not even with another id or address. A change to
+    // the source is for the next entries.
+    let seven = format!("/api/v1/items/{}", id(&item));
+    alice.json(Method::DELETE, &seven, Value::Null, true).await;
+    let six = alice
+        .get(&format!("/api/v1/lists/{list}/items?q=title:6"))
+        .await;
+    let six = format!("/api/v1/items/{}", id(&six.json()[0]));
+    let res = alice
+        .json(Method::PATCH, &six, json!({ "list_id": other }), true)
+        .await;
+    assert_eq!(res.status, StatusCode::OK);
+    let uri = format!("/api/v1/lists/{list}/sources/{}", id(&source));
+    let patch = json!({"importance": "high", "tags": []});
+    let res = alice.json(Method::PATCH, &uri, patch, true).await;
+    assert_eq!(res.json()["importance"], "high");
+    let changed = feed(&down_from(9))
+        .replace("<guid>7</guid>", "<guid>new-7</guid>")
+        .replace("<link>/6</link>", "<link>/six</link>");
+    state.fetcher.serve(FEED, &changed);
+    check(&state).await;
+    assert_eq!(alice.titles(&list, "date").await.len(), 3, "not due yet");
+    next_check(&state).await;
+    assert!(alice.titles(&list, "date").await.contains(&"T 9".into()));
+    assert_eq!(alice.titles(&list, "date").await.len(), 4);
+    let nine = alice
+        .get(&format!("/api/v1/lists/{list}/items?q=title:9"))
+        .await;
+    assert_eq!(nine.json()[0]["importance"], "high");
+
+    // At most 20 at once, the newest; the others never.
+    state.fetcher.serve(FEED, feed(&down_from(40)));
+    next_check(&state).await;
+    next_check(&state).await;
+    let titles = alice.sorted_titles(&list).await;
+    assert_eq!(titles.len(), 24);
+    assert!((21..=40).all(|n| titles.contains(&format!("T {n}"))));
+
+    // Removed: nothing more comes, and what came stays.
+    let res = alice.json(Method::DELETE, &uri, Value::Null, true).await;
+    assert_eq!(res.status, StatusCode::NO_CONTENT);
+    state.fetcher.serve(FEED, feed(&down_from(41)));
+    next_check(&state).await;
+    assert_eq!(alice.titles(&list, "date").await.len(), 24);
+    let left: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM source_entries")
+        .fetch_one(&state.db)
+        .await
+        .unwrap();
+    assert_eq!(left, 0);
+}
+
+#[tokio::test]
+async fn a_failing_source_stops_no_other_and_recovers() {
+    let state = state(Config::default()).await;
+    let app = router(state.clone());
+    let mut alice = setup(&app).await;
+    let list = alice.create_list(json!({"name": "Blogs"})).await;
+    let bad = "https://bad.example/feed";
+    state.fetcher.serve(bad, feed(&down_from(1)));
+    state.fetcher.serve(FEED, feed(&down_from(1)));
+    for url in [bad, FEED] {
+        let res = alice.add_source(&list, json!({ "url": url })).await;
+        assert_eq!(res.status, StatusCode::CREATED);
+    }
+    let log = Log::capture();
+    check(&state).await;
+
+    state.fetcher.serve(bad, "<html>Down</html>");
+    state.fetcher.serve(FEED, feed(&down_from(2)));
+    next_check(&state).await;
+    let sources = alice.sources(&list).await;
+    assert_eq!(sources[0]["error"], "not_a_feed");
+    assert_eq!(time(&sources[0]["checked_at"]), state.clock.now());
+    assert_eq!(sources[1]["error"], Value::Null);
+    assert_eq!(alice.titles(&list, "date").await.len(), 3);
+    let page = alice.get(&format!("/lists/{list}/sources")).await;
+    assert!(page.body.contains("No feed found at this address."));
+    // The other tabs say so too.
+    let marked = r#"aria-label="A source has a problem""#;
+    let page = format!("/lists/{list}/members");
+    assert!(alice.get(&page).await.body.contains(marked));
+    let alerts: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM alerts")
+        .fetch_one(&state.db)
+        .await
+        .unwrap();
+    assert_eq!(alerts, 0);
+
+    let Fetcher::Stub(pages) = &state.fetcher else {
+        unreachable!()
+    };
+    pages.lock().await.remove(bad);
+    next_check(&state).await;
+    assert_eq!(alice.sources(&list).await[0]["error"], "http_404");
+    // Unchanged since it last worked, or not, it is fine again.
+    state.fetcher.serve(bad, feed(&down_from(1)));
+    next_check(&state).await;
+    assert_eq!(alice.sources(&list).await[0]["error"], Value::Null);
+    assert_eq!(alice.titles(&list, "date").await.len(), 3);
+    // Failed twice, warned about once.
+    let log = log.text();
+    let count = |message: &str| log.matches(message).count();
+    assert_eq!(count("feed cannot be read"), 1, "{log}");
+    assert_eq!(count("feed can be read again"), 1);
+    assert_eq!(count("items added from a feed"), 3);
+}
+
+#[tokio::test]
+async fn a_check_stopped_halfway_loses_and_repeats_nothing() {
+    let mut state = state(Config::default()).await;
+    // In a file: stopping a query may drop its connection, and with it a database in memory.
+    let dir = std::env::temp_dir().join(format!("delire-test-{}", std::process::id()));
+    state.db = db::open(&dir).await.unwrap();
+    let app = router(state.clone());
+    let mut alice = setup(&app).await;
+    let list = alice.create_list(json!({"name": "Blogs"})).await;
+    state.fetcher.serve(FEED, feed(&down_from(9)));
+    let res = alice.add_source(&list, json!({ "url": FEED })).await;
+    assert_eq!(res.status, StatusCode::CREATED);
+    // Stopped a little later each time, wherever it is.
+    for step in 0..20 {
+        let halfway = state.clone();
+        let running = tokio::spawn(async move { check(&halfway).await });
+        tokio::time::sleep(std::time::Duration::from_micros(100 * step)).await;
+        running.abort();
+        let _ = running.await;
+    }
+    // Two at once, and the feed no longer has them.
+    state.fetcher.serve(FEED, feed(&[]));
+    tokio::join!(next_check(&state), check(&state));
+    let titles = alice.sorted_titles(&list).await;
+    assert_eq!(titles, ["T 5", "T 6", "T 7", "T 8", "T 9"]);
+    state.db.close().await;
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[tokio::test]
+async fn sources_are_for_owners() {
+    let state = state(Config::default()).await;
+    let app = router(state.clone());
+    let mut alice = setup(&app).await;
+    let list = alice.create_list(json!({"name": "Blogs"})).await;
+    let other = alice.create_list(json!({"name": "Other"})).await;
+    let mut bob = bob(&app, &state, &list, "editor").await;
+    state.fetcher.serve(FEED, feed(&down_from(1)));
+    let secret = "https://blog.example/feed.xml?key=SECRET";
+    state.fetcher.serve(secret, feed(&down_from(1)));
+    let source = alice.add_source(&list, json!({ "url": secret })).await;
+    let source = id(&source.json());
+    let all = format!("/api/v1/lists/{list}/sources");
+    let one = format!("{all}/{source}");
+    let page = format!("/lists/{list}/sources");
+
+    for (permission, status) in [("editor", 403), ("viewer", 403), ("", 404)] {
+        if permission.is_empty() {
+            alice.remove_member(&list, "bob").await;
+        } else {
+            alice.set_permission(&list, "bob", permission).await;
+            let shown = bob.get(&format!("/lists/{list}")).await.body;
+            assert!(!shown.contains("SECRET") && !shown.contains(&page));
+            assert!(shown.contains(&format!("/lists/{list}/members")));
+            let export = bob.export().await;
+            assert_eq!(exported(&export, &list)["sources"], Value::Null);
+            assert!(!export.to_string().contains("SECRET"));
+        }
+        assert_eq!(bob.get(&all).await.status, status);
+        assert_eq!(bob.get(&page).await.status, status);
+        let new = json!({ "url": FEED });
+        assert_eq!(bob.add_source(&list, new).await.status, status);
+        for (method, body) in [
+            (Method::PATCH, json!({"importance": "must"})),
+            (Method::DELETE, Value::Null),
+        ] {
+            let res = bob.json(method, &one, body, true).await;
+            assert_eq!(res.status, status);
+        }
+        for uri in [
+            &page,
+            &format!("{page}/{source}"),
+            &format!("{page}/{source}/remove"),
+        ] {
+            let res = bob
+                .post(uri, &[("url", FEED), ("importance", "must")])
+                .await;
+            assert_eq!(res.status, status, "{uri}");
+        }
+    }
+    // Nor without the CSRF token, nor through another list of mine.
+    let res = alice
+        .json(Method::POST, &all, json!({ "url": FEED }), false)
+        .await;
+    assert_eq!(res.status, StatusCode::FORBIDDEN);
+    let res = alice.post_raw(&page, &[("url", FEED)]).await;
+    assert_eq!(res.status, StatusCode::FORBIDDEN);
+    let elsewhere = format!("/api/v1/lists/{other}/sources/{source}");
+    for method in [Method::PATCH, Method::DELETE] {
+        let res = alice.json(method, &elsewhere, json!({}), true).await;
+        assert_eq!(res.status, StatusCode::NOT_FOUND);
+    }
+    assert_eq!(alice.sources(&list).await[0]["importance"], "low");
+    let export = alice.export().await;
+    assert_eq!(exported(&export, &other)["sources"], json!([]));
+    let sources = &exported(&export, &list)["sources"];
+    assert_eq!(sources[0]["url"], secret);
+    let fields: Vec<&str> = sources[0]
+        .as_object()
+        .unwrap()
+        .keys()
+        .map(|k| &**k)
+        .collect();
+    assert_eq!(fields.join(" "), "created_at importance name tags url");
+}
+
+#[tokio::test]
+async fn the_list_page_adds_changes_and_removes_sources() {
+    let state = state(Config::default()).await;
+    let app = router(state.clone());
+    let mut alice = setup(&app).await;
+    let list = alice.create_list(json!({"name": "Blogs"})).await;
+    let page = format!("/lists/{list}/sources");
+    state.fetcher.serve(FEED, feed(&down_from(2)));
+    state
+        .fetcher
+        .serve("https://plain.example/", "<p>No feed</p>");
+    for (url, error) in [
+        ("ftp://blog.example/", "Enter an http or https URL."),
+        ("https://plain.example/", "No feed found at this address."),
+        (
+            "https://nowhere.example/",
+            "The site answered with an error.",
+        ),
+    ] {
+        let form = [("url", url), ("importance", "high"), ("tags", "a, b")];
+        let res = alice.post(&page, &form).await;
+        assert_eq!(res.status, StatusCode::UNPROCESSABLE_ENTITY);
+        assert!(res.body.contains(error), "{url}");
+        assert!(
+            res.body.contains(&format!("value=\"{url}\"")),
+            "what I typed is kept"
+        );
+        assert!(res.body.contains("value=\"a, b\""));
+    }
+    let form = [("url", FEED), ("importance", "low"), ("tags", "a, b")];
+    let res = alice.post(&page, &form).await;
+    assert_eq!(res.location(), page);
+    let shown = alice.get(&page).await.body;
+    assert!(shown.contains("2 entries about to be added"));
+    assert!(!shown.contains("A source has a problem"));
+    let source = alice.sources(&list).await[0].clone();
+    assert_eq!(source["tags"], json!(["a", "b"]));
+    let uri = format!("{page}/{}", id(&source));
+    let res = alice
+        .post(&uri, &[("importance", "must"), ("tags", "")])
+        .await;
+    assert_eq!(res.status, StatusCode::SEE_OTHER);
+    let source = alice.sources(&list).await[0].clone();
+    assert_eq!(source["importance"], "must");
+    assert_eq!(source["tags"], json!([]));
+    let res = alice.post(&format!("{uri}/remove"), &[]).await;
+    assert_eq!(res.status, StatusCode::SEE_OTHER);
+    assert_eq!(alice.sources(&list).await, json!([]));
+}
+
+#[tokio::test]
+async fn a_source_outlives_whoever_added_it() {
+    let state = state(Config::default()).await;
+    let app = router(state.clone());
+    let mut alice = setup(&app).await;
+    let list = alice.create_list(json!({"name": "Blogs"})).await;
+    let mut bob = bob(&app, &state, &list, "owner").await;
+    state.fetcher.serve(FEED, feed(&down_from(1)));
+    let res = bob.add_source(&list, json!({ "url": FEED })).await;
+    assert_eq!(res.status, StatusCode::CREATED);
+    check(&state).await;
+    let mut n = 1;
+    let mut newest_by = async |state: &AppState| {
+        n += 1;
+        state.fetcher.serve(FEED, feed(&down_from(n)));
+        next_check(state).await;
+        sqlx::query_scalar::<_, String>(
+            "SELECT u.display_name FROM items i JOIN users u ON u.id = i.added_by WHERE i.title = ?",
+        )
+        .bind(format!("T {n}"))
+        .fetch_optional(&state.db)
+        .await
+        .unwrap()
+    };
+    assert_eq!(newest_by(&state).await.as_deref(), Some("bob"));
+    alice.set_permission(&list, "bob", "viewer").await;
+    assert_eq!(newest_by(&state).await.as_deref(), Some("bob"));
+    let disable = async |who: &str, at: Option<&str>| {
+        sqlx::query("UPDATE users SET disabled_at = ? WHERE display_name = ?")
+            .bind(at)
+            .bind(who)
+            .execute(&state.db)
+            .await
+            .unwrap();
+    };
+    let now = Some("2026-01-01T00:00:00Z");
+    disable("bob", now).await;
+    assert_eq!(newest_by(&state).await.as_deref(), Some("alice"));
+    // Nobody left to read it: it waits.
+    disable("alice", now).await;
+    assert_eq!(newest_by(&state).await, None);
+    disable("alice", None).await;
+    assert_eq!(newest_by(&state).await.as_deref(), Some("alice"));
+    disable("bob", None).await;
+    alice.remove_member(&list, "bob").await;
+    assert_eq!(newest_by(&state).await.as_deref(), Some("alice"));
+    assert_eq!(
+        alice.delete_user("bob").await.status,
+        StatusCode::NO_CONTENT
+    );
+    assert_eq!(newest_by(&state).await.as_deref(), Some("alice"));
+    assert_eq!(alice.titles(&list, "date").await.len(), 8);
+}

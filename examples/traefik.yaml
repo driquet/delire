@@ -1,0 +1,48 @@
+# Dynamic configuration, for Traefik's file provider. It expects an entry point named "websecure"
+# and a certificate resolver named "letsencrypt".
+#
+# Traefik adds the client's address to X-Forwarded-For, for DELIRE_TRUST_PROXY=true. délire takes
+# the last address in it: with another proxy in front of Traefik, that is the other proxy's.
+
+http:
+  routers:
+    delire:
+      rule: Host(`read.example.com`)
+      entryPoints: [websecure]
+      tls:
+        certResolver: letsencrypt
+      service: delire
+      # Optional: forward auth in front of délire's own login. délire does not read the user it
+      # reports, so people log in to both. Without it, remove this line, delire-no-login and
+      # middlewares.
+      middlewares: [authelia]
+
+    # The paths requested without a browser login. This rule is longer, so it goes first.
+    # - /api/ and /mcp: scripts and agents send a délire token, which délire checks. The API also
+    #   takes délire's own session, so it is never open.
+    # - /feeds/: feed readers cannot log in; the secret in each address is what protects it.
+    # - /manifest.webmanifest: browsers fetch it without cookies, and need it to install the app.
+    #   It holds the instance's name and icons, nothing private.
+    # /healthz and /readyz stay behind it: a monitor can ask delire:8080 directly.
+    delire-no-login:
+      rule: >-
+        Host(`read.example.com`) && (PathPrefix(`/api/`) || Path(`/mcp`)
+        || PathPrefix(`/feeds/`) || Path(`/manifest.webmanifest`))
+      entryPoints: [websecure]
+      tls:
+        certResolver: letsencrypt
+      service: delire
+      # Addresses under /feeds/ are secrets: keeps this router out of Traefik's access log, if on.
+      observability:
+        accessLogs: false
+
+  services:
+    delire:
+      loadBalancer:
+        servers:
+          - url: http://delire:8080
+
+  middlewares:
+    authelia:
+      forwardAuth:
+        address: http://authelia:9091/api/authz/forward-auth

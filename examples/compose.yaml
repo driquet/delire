@@ -1,0 +1,34 @@
+# délire for a reverse proxy that runs in Docker too, on a network named "proxy"
+# (`docker network create proxy` if there is none). See Caddyfile or traefik.yaml next to this file.
+#
+# Commands run in the container, with the server's configuration:
+#   docker compose exec delire delire admin create-user alice@example.com --admin --password
+#   docker compose exec delire delire backup /data/backup.db
+#   docker compose exec -T -e DELIRE_TOKEN delire delire mcp
+
+services:
+  delire:
+    # 0.1 follows the fixes to that version. There is no "latest" before 1.0.0.
+    image: ghcr.io/driquet/delire:0.1
+    restart: unless-stopped
+    environment:
+      DELIRE_PUBLIC_URL: https://read.example.com
+      # Login attempts are limited per client address, read from the proxy's X-Forwarded-For.
+      # Only safe while clients cannot reach délire without the proxy: they could forge it.
+      DELIRE_TRUST_PROXY: "true"
+    volumes:
+      # A directory of the host instead has to be writable by user 65532.
+      - data:/data
+    networks:
+      - proxy
+    # No published port: the proxy reaches delire:8080 over the network. For a proxy that runs on
+    # the host, publish it to the host only:
+    # ports:
+    #   - "127.0.0.1:8080:8080"
+
+networks:
+  proxy:
+    external: true
+
+volumes:
+  data:

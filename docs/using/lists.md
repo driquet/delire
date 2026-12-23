@@ -1,0 +1,41 @@
+# Lists and sharing
+
+A list holds items on one topic. You get a first one, "Reading", when you first log in, and can make as many as you like from the gear next to **My lists**.
+
+## A list's settings
+
+Open a list from there. Its page has four tabs:
+
+- **General**: name, icon, description, and how long unread items stay
+- **Members**: who is on the list
+- **Sources**: [feeds délire reads into the list](feeds.md#read-feeds-into-a-list), for owners only
+- **Follow**: [the list as a feed](feeds.md#follow-a-list-in-a-feed-reader), for your feed reader
+
+The **description** says what the list is for. Agents read it too, so it is also the place for instructions to whoever curates the list, such as where to look and what to leave out.
+
+## Share a list
+
+Under Members, enter the whole email address of someone who has an account, and choose a permission:
+
+| Permission | Allows |
+|---|---|
+| Viewer | Read, and keep their own queue, favourites and notes |
+| Editor | Also add, edit, move and delete items |
+| Owner | Also manage members, sources and settings, and delete the list |
+
+They are told on their next visit. The list then shows under **Shared lists** in their sidebar, or under **My lists** if they own it.
+
+A list can have several owners and always keeps at least one.
+
+## What members share, and what they don't
+
+- **Shared**: the items, with their title, importance, tags and the rest.
+- **Each member's own**: status, favourite and note. Archiving an item leaves it in everyone else's queue.
+- **Visible to all members**: everyone's status, favourite and note, on the item's page. This is how whoever adds items learns what was worth it.
+
+Only owners see the members' email addresses. Administrators do not see lists they are not on.
+
+## Leave or delete a list
+
+- Leaving a list, or being removed from it, deletes your statuses, favourites and notes on it.
+- Deleting a list, which only an owner can do, deletes its items and everything members did with them. It cannot be undone.

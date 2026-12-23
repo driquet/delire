@@ -1,0 +1,10 @@
+{#- Importance is said unless it is the default; the time left only near the end, and on the
+    item page next to Snooze instead. -#}
+{% let normal = card.item.importance == Importance::Normal %}
+<p class="meta{% if detail %} imp-{{ card.item.importance.code() }}{% endif %}">
+  {% if card.new %}<span class="new-label">{{ ctx.t("item-new") }}</span>{% endif %}
+  {% if !normal %}<span class="imp"><span class="visually-hidden">{{ ctx.t("field-importance") }}: </span>{{ ctx.t(card.item.importance.key()) }}</span>{% endif %}
+  {% if let Some(reason) = card.reason %}<span>{{ ctx.t(reason.key()) }}</span>{% endif %}
+  {% if !card.meta.is_empty() %}<span class="source">{{ card.meta }}</span>{% endif %}
+  {% if card.soon && !detail %}{% if let Some((_, long)) = card.countdown %}<span class="left">{{ long }}</span>{% endif %}{% endif %}
+</p>

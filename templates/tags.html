@@ -1,0 +1,43 @@
+{% extends "base.html" %}
+{% block title %}{{ ctx.t("tags-title") }}{% endblock %}
+{% macro link(t) %}<a href="{{ t.href }}"><span>{{ t.tag }}</span> <span class="count" aria-hidden="true">{{ t.count }}</span><span class="visually-hidden">, {{ t.items }}</span></a>{% endmacro %}
+{% block content %}
+<h1 class="page-title">{{ ctx.t("tags-title") }}</h1>
+{% if letters.is_empty() %}
+<p class="empty">{{ ctx.t("tags-empty") }}</p>
+{% else %}
+<p class="queue-summary">{{ ctx.t("tags-hint") }}</p>
+{% if many %}
+{#- Shown by the script that makes it work. -#}
+<div class="filters" id="tag-filter" hidden>
+  <div class="search"><input type="search" placeholder="{{ ctx.t("tags-filter") }}" aria-label="{{ ctx.t("tags-filter") }}" autocomplete="off" autocapitalize="none" spellcheck="false"></div>
+</div>
+{% endif %}
+<div class="panel">
+  {% if !top.is_empty() %}
+  <section class="top-tags">
+    <h2>{{ ctx.t("tags-top") }}</h2>
+    <ul class="tags">
+      {% for t in top %}
+      <li>{% call link(t) %}{% endcall %}</li>
+      {% endfor %}
+    </ul>
+  </section>
+  {% endif %}
+  <h2{% if top.is_empty() %} class="visually-hidden"{% endif %}>{{ ctx.t("tags-all") }}</h2>
+  <div class="tag-index">
+    {% for (letter, tags) in letters %}
+    <section>
+      <h3>{{ letter }}</h3>
+      <ul>
+        {% for t in tags %}
+        <li>{% call link(t) %}{% endcall %}</li>
+        {% endfor %}
+      </ul>
+    </section>
+    {% endfor %}
+  </div>
+  <p class="no-match" role="status" data-none="{{ ctx.t("tags-no-match") }}"></p>
+</div>
+{% endif %}
+{% endblock %}

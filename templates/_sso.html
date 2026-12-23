@@ -1,0 +1,5 @@
+{#- Single sign-on, above the password form when both are on. -#}
+{% if oidc %}
+<a class="button primary" href="/login/oidc">{{ ctx.t("login-oidc") }}</a>
+{% if local %}<p class="or">{{ ctx.t("login-or") }}</p>{% endif %}
+{% endif %}

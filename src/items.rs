@@ -1,0 +1,3476 @@
+//! Items: adding, ranking, editing and deleting, over REST and HTML.
+
+use std::collections::HashMap;
+
+use anyhow::Context;
+use askama::Template;
+use axum::{
+    Form, Json,
+    extract::{Path, Query, State},
+    http::{HeaderMap, StatusCode, Uri, header},
+    response::{IntoResponse, Redirect, Response},
+};
+use jiff::{SignedDuration, Timestamp};
+use rmcp::schemars::{self, JsonSchema};
+use serde::{Deserialize, Serialize};
+use sqlx::{SqliteConnection, SqlitePool, types::Json as SqlJson};
+use ulid::Ulid;
+use utoipa::{IntoParams, ToSchema};
+
+use crate::{
+    account::ApiError,
+    admin::Instance,
+    alerts,
+    app::AppState,
+    auth::{self, User, back},
+    fetch::Meta,
+    i18n::Lang,
+    lists::{ListView, my_lists, present},
+    search::{self, Is, Term, Word},
+    web::{Ctx, Nav, Result, render},
+};
+
+/// How much an item matters: sets its time to live and its weight in the ranking.
+#[derive(
+    Debug,
+    Default,
+    Clone,
+    Copy,
+    PartialEq,
+    Eq,
+    Serialize,
+    Deserialize,
+    sqlx::Type,
+    ToSchema,
+    JsonSchema,
+)]
+#[serde(rename_all = "lowercase")]
+#[sqlx(rename_all = "lowercase")]
+pub enum Importance {
+    Must,
+    High,
+    #[default]
+    Normal,
+    Low,
+}
+
+impl Importance {
+    pub const ALL: [Importance; 4] = [
+        Importance::Must,
+        Importance::High,
+        Importance::Normal,
+        Importance::Low,
+    ];
+
+    pub fn code(self) -> &'static str {
+        match self {
+            Importance::Must => "must",
+            Importance::High => "high",
+            Importance::Normal => "normal",
+            Importance::Low => "low",
+        }
+    }
+
+    pub fn key(self) -> &'static str {
+        match self {
+            Importance::Must => "importance-must",
+            Importance::High => "importance-high",
+            Importance::Normal => "importance-normal",
+            Importance::Low => "importance-low",
+        }
+    }
+
+    pub fn weight(self) -> f64 {
+        match self {
+            Importance::Must => 8.0,
+            Importance::High => 4.0,
+            Importance::Normal => 2.0,
+            Importance::Low => 1.0,
+        }
+    }
+}
+
+#[derive(
+    Debug,
+    Default,
+    Clone,
+    Copy,
+    PartialEq,
+    Eq,
+    Serialize,
+    Deserialize,
+    sqlx::Type,
+    ToSchema,
+    JsonSchema,
+)]
+#[serde(rename_all = "lowercase")]
+#[sqlx(rename_all = "lowercase")]
+pub enum ItemType {
+    Article,
+    Paper,
+    Post,
+    Video,
+    Rss,
+    #[default]
+    Other,
+}
+
+impl ItemType {
+    pub const ALL: [ItemType; 6] = [
+        ItemType::Article,
+        ItemType::Paper,
+        ItemType::Post,
+        ItemType::Video,
+        ItemType::Rss,
+        ItemType::Other,
+    ];
+
+    pub fn code(self) -> &'static str {
+        match self {
+            ItemType::Article => "article",
+            ItemType::Paper => "paper",
+            ItemType::Post => "post",
+            ItemType::Video => "video",
+            ItemType::Rss => "rss",
+            ItemType::Other => "other",
+        }
+    }
+
+    pub fn key(self) -> &'static str {
+        match self {
+            ItemType::Article => "type-article",
+            ItemType::Paper => "type-paper",
+            ItemType::Post => "type-post",
+            ItemType::Video => "type-video",
+            ItemType::Rss => "type-rss",
+            ItemType::Other => "type-other",
+        }
+    }
+}
+
+/// Where one member stands with one item: in their queue (unread) or out of it (archived).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, sqlx::Type, ToSchema)]
+#[serde(rename_all = "lowercase")]
+#[sqlx(rename_all = "lowercase")]
+pub enum Status {
+    Unread,
+    Archived,
+}
+
+impl Status {
+    pub const ALL: [Status; 2] = [Status::Unread, Status::Archived];
+
+    pub fn code(self) -> &'static str {
+        match self {
+            Status::Unread => "unread",
+            Status::Archived => "archived",
+        }
+    }
+
+    pub fn key(self) -> &'static str {
+        match self {
+            Status::Unread => "status-unread",
+            Status::Archived => "status-archived",
+        }
+    }
+}
+
+/// Why an item is archived. `expired` is derived from the deadline, never stored.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, sqlx::Type, ToSchema)]
+#[serde(rename_all = "snake_case")]
+#[sqlx(rename_all = "snake_case")]
+pub enum Reason {
+    Read,
+    NotInteresting,
+    Expired,
+}
+
+impl Reason {
+    pub fn key(self) -> &'static str {
+        match self {
+            Reason::Read => "reason-read",
+            Reason::NotInteresting => "reason-not-interesting",
+            Reason::Expired => "reason-expired",
+        }
+    }
+}
+
+/// A status a member may set: archived as read or not interesting, or unread. The error is
+/// the translation key of what was refused.
+fn wanted(
+    status: Status,
+    reason: Option<Reason>,
+) -> std::result::Result<Option<Reason>, &'static str> {
+    match (status, reason) {
+        (Status::Archived, Some(r @ (Reason::Read | Reason::NotInteresting))) => Ok(Some(r)),
+        (Status::Unread, None) => Ok(None),
+        _ => Err("error-status"),
+    }
+}
+
+/// A member's permission on a list, from least to most.
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize, sqlx::Type, ToSchema,
+)]
+#[serde(rename_all = "lowercase")]
+#[sqlx(rename_all = "lowercase")]
+pub enum Permission {
+    /// Sees items and every member's state; sets their own.
+    Viewer,
+    /// Also adds, edits, moves and deletes items.
+    Editor,
+    /// Also manages members and list settings, and deletes the list.
+    Owner,
+}
+
+impl Permission {
+    pub const ALL: [Permission; 3] = [Permission::Viewer, Permission::Editor, Permission::Owner];
+
+    pub fn code(self) -> &'static str {
+        match self {
+            Permission::Viewer => "viewer",
+            Permission::Editor => "editor",
+            Permission::Owner => "owner",
+        }
+    }
+
+    pub fn key(self) -> &'static str {
+        match self {
+            Permission::Viewer => "permission-viewer",
+            Permission::Editor => "permission-editor",
+            Permission::Owner => "permission-owner",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, ToSchema, sqlx::FromRow)]
+pub struct Item {
+    pub id: String,
+    pub list_id: String,
+    /// As submitted.
+    pub url: String,
+    pub canonical_url: String,
+    pub title: String,
+    #[serde(rename = "type")]
+    #[sqlx(rename = "type")]
+    pub kind: ItemType,
+    pub source: Option<String>,
+    pub importance: Importance,
+    pub why: Option<String>,
+    pub summary: Option<String>,
+    #[sqlx(json)]
+    pub tags: Vec<String>,
+    pub read_minutes: Option<i64>,
+    /// Given, or the page's `og:image`.
+    pub image_url: Option<String>,
+    /// Whether `GET /api/v1/items/{id}/thumbnail` serves a thumbnail made from `image_url`.
+    pub thumbnail: bool,
+    /// The user who added it; null once that user is deleted.
+    pub added_by: Option<String>,
+    /// Null for must.
+    pub expires_at: Option<String>,
+    pub created_at: String,
+    pub updated_at: String,
+}
+
+fn parse_time(t: &str) -> Timestamp {
+    t.parse().expect("stored timestamps are RFC 3339")
+}
+
+impl Item {
+    fn expires(&self) -> Option<Timestamp> {
+        self.expires_at.as_deref().map(parse_time)
+    }
+
+    /// The item's own time to live; None for must.
+    fn ttl(&self) -> Option<SignedDuration> {
+        self.expires()
+            .map(|e| e.duration_since(parse_time(&self.created_at)))
+    }
+}
+
+/// An item with the caller's status on it.
+#[derive(Debug, Clone, Serialize, ToSchema)]
+pub struct ItemView {
+    #[serde(flatten)]
+    pub item: Item,
+    /// My status.
+    pub status: Status,
+    /// Why I archived it (`read`, `not_interesting`), or `expired`; null unless archived.
+    pub reason: Option<Reason>,
+    /// When the item expires for me; null for must.
+    pub deadline: Option<String>,
+    /// When I archived it, or its deadline if it expired; null unless archived.
+    pub archived_at: Option<String>,
+    /// Whether I starred it.
+    pub favourite: bool,
+    /// My note on it.
+    pub note: Option<String>,
+}
+
+impl ItemView {
+    fn score(&self, now: Timestamp) -> f64 {
+        let deadline = self.deadline.as_deref().map(parse_time);
+        score(self.item.importance, self.item.ttl(), deadline, now)
+    }
+}
+
+/// An item row joined with one user's membership of its list and status row.
+#[derive(sqlx::FromRow)]
+struct ItemRow {
+    #[sqlx(flatten)]
+    item: Item,
+    my_status: Option<Status>,
+    my_reason: Option<Reason>,
+    my_deadline: Option<String>,
+    my_archived_at: Option<String>,
+    my_favourite: bool,
+    my_note: Option<String>,
+    list_name: String,
+    /// The adder's display name.
+    adder: Option<String>,
+}
+
+impl ItemRow {
+    fn view(self, now: Timestamp) -> ItemView {
+        let deadline = self.my_deadline.as_deref().map(parse_time);
+        let row = self.my_status.map(|s| (s, self.my_reason, deadline));
+        let (status, reason, deadline) =
+            effective(self.item.importance, self.item.expires(), row, now);
+        let deadline = deadline.map(|d| d.to_string());
+        let archived_at = match reason {
+            Some(Reason::Expired) => deadline.clone(),
+            Some(_) => self.my_archived_at,
+            None => None,
+        };
+        ItemView {
+            item: self.item,
+            status,
+            reason,
+            deadline,
+            archived_at,
+            favourite: self.my_favourite,
+            note: self.my_note,
+        }
+    }
+}
+
+macro_rules! item_columns {
+    () => {
+        "items.id, items.list_id, items.url, items.canonical_url, items.title, items.type, \
+         items.source, items.importance, items.why, items.summary, items.tags, \
+         items.read_minutes, items.image_url, items.added_by, items.expires_at, \
+         items.created_at, items.updated_at, \
+         EXISTS (SELECT 1 FROM thumbnails t WHERE t.item_id = items.id) AS thumbnail"
+    };
+}
+
+/// `SELECT` of every item column, followed by the rest of the query.
+macro_rules! select_items {
+    ($rest:literal) => {
+        concat!("SELECT ", item_columns!(), " FROM items ", $rest)
+    };
+}
+
+/// [`select_items`] plus user `?1`'s membership of the item's list and status row, as
+/// [`ItemRow`]. Only items of lists `?1` is a member of.
+macro_rules! select_rows {
+    ($rest:literal) => {
+        concat!(
+            "SELECT ",
+            item_columns!(),
+            ", s.status AS my_status, s.reason AS my_reason, s.deadline AS my_deadline, \
+             s.archived_at AS my_archived_at, COALESCE(s.favourite, 0) AS my_favourite, \
+             s.note AS my_note, l.name AS list_name, a.display_name AS adder FROM items \
+             JOIN memberships m ON m.list_id = items.list_id AND m.user_id = ?1 \
+             JOIN lists l ON l.id = items.list_id \
+             LEFT JOIN users a ON a.id = items.added_by \
+             LEFT JOIN statuses s ON s.item_id = items.id AND s.user_id = ?1 ",
+            $rest
+        )
+    };
+}
+
+/// Response header on a list's items: the time to pass as the next `updated_since`.
+pub const AS_OF_HEADER: &str = "x-as-of";
+
+/// An item to add. Only `url` is required. Missing title, source, summary, reading time and
+/// image are read from the page; fields given are kept as they are.
+#[derive(Debug, Default, Serialize, Deserialize, ToSchema, JsonSchema)]
+pub struct NewItem {
+    /// http or https.
+    pub url: String,
+    /// Defaults to the page's `og:title` or `<title>`, else the URL.
+    pub title: Option<String>,
+    /// Defaults to `other`.
+    #[serde(rename = "type")]
+    pub kind: Option<ItemType>,
+    /// Defaults to the page's `og:site_name`, else its domain.
+    pub source: Option<String>,
+    /// Defaults to `normal`.
+    pub importance: Option<Importance>,
+    /// The adder's one-line reason.
+    pub why: Option<String>,
+    /// Defaults to the page's `og:description`.
+    pub summary: Option<String>,
+    pub tags: Option<Vec<String>>,
+    /// Defaults to the page's words at 230 per minute.
+    pub read_minutes: Option<i64>,
+    /// http or https; defaults to the page's `og:image`.
+    pub image_url: Option<String>,
+}
+
+/// Fields to change; absent fields are kept, an empty string clears source, why or summary.
+/// Changing the importance recomputes the expiry.
+#[derive(Debug, Default, Serialize, Deserialize, ToSchema, JsonSchema)]
+pub struct ItemPatch {
+    /// Moves the item to this list; needs write on both. Keeps its dates and every member's
+    /// status, favourite and note. An importance change in the same request uses the new list's TTLs.
+    pub list_id: Option<String>,
+    pub title: Option<String>,
+    pub importance: Option<Importance>,
+    pub tags: Option<Vec<String>>,
+    pub summary: Option<String>,
+    pub why: Option<String>,
+    #[serde(rename = "type")]
+    pub kind: Option<ItemType>,
+    pub source: Option<String>,
+    /// 0 to 10000; null clears it. Skipped when absent, so that MCP does not pass on a null.
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub read_minutes: Option<Option<i64>>,
+}
+
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Deserialize, ToSchema, JsonSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum Sort {
+    /// Importance weight times freshness, newest first on ties.
+    #[default]
+    Score,
+    /// Most important first, then by score.
+    Importance,
+    /// Newest first.
+    Date,
+    /// Last archived by me first; items I have not archived last.
+    Archived,
+}
+
+impl Sort {
+    pub const ALL: [Sort; 4] = [Sort::Score, Sort::Importance, Sort::Date, Sort::Archived];
+
+    pub fn code(self) -> &'static str {
+        match self {
+            Sort::Score => "score",
+            Sort::Importance => "importance",
+            Sort::Date => "date",
+            Sort::Archived => "archived",
+        }
+    }
+
+    pub fn key(self) -> &'static str {
+        match self {
+            Sort::Score => "sort-score",
+            Sort::Importance => "sort-importance",
+            Sort::Date => "sort-date",
+            Sort::Archived => "sort-archived",
+        }
+    }
+}
+
+/// Filters on a list's items. Empty values are ignored.
+#[derive(Debug, Default, Deserialize, IntoParams)]
+#[into_params(parameter_in = Query)]
+pub struct ItemsQuery {
+    /// The search box's syntax: words AND-ed, matching the title, URL, source or tags; `-`
+    /// excludes; quotes keep a phrase. Filters: `is:unread`, `is:archived`, `is:fav`, `is:new`,
+    /// `reason:read|not_interesting|expired`, `importance:must|high|normal|low`, `tag:`,
+    /// `is:tagged`, `has:note` (my own), `type:article|paper|post|video|rss|other`, `title:`,
+    /// `url:`, `source:` and `by:` (display name) (contain), `age:<7d` and `age:>2w` (time since
+    /// added: a whole number of `h`, `d` or `w`; percent-encode `<` and `>`). My queue is
+    /// `is:unread`.
+    #[serde(default)]
+    q: String,
+    /// RFC 3339. Only items whose fields or any member's status, favourite or note changed
+    /// after it; an expiry counts as a change at the deadline.
+    #[serde(default)]
+    updated_since: String,
+    sort: Option<Sort>,
+    /// `states` adds every member's status, favourite and note to each item.
+    #[serde(default)]
+    include: String,
+}
+
+/// A checked [`ItemsQuery`].
+#[derive(Debug, Default)]
+struct Filter {
+    terms: Vec<Term>,
+    updated_since: Option<Timestamp>,
+    sort: Sort,
+    /// `include=states`.
+    states: bool,
+}
+
+/// Whether `item` was added by someone else since my previous visit, `seen`.
+fn is_new(item: &Item, seen: Option<&str>, me: &str) -> bool {
+    seen.is_some_and(|seen| item.created_at.as_str() > seen) && item.added_by.as_deref() != Some(me)
+}
+
+impl Filter {
+    /// Whether every term holds for `view`, added by someone named `adder`, as `me` sees it with my
+    /// previous visit `seen`, at `now`.
+    fn keeps(
+        &self,
+        view: &ItemView,
+        adder: Option<&str>,
+        seen: Option<&str>,
+        me: &str,
+        now: Timestamp,
+    ) -> bool {
+        let item = &view.item;
+        let age = || now.duration_since(parse_time(&item.created_at));
+        let contains = |field: &str, s: &str| field.to_lowercase().contains(s);
+        self.terms.iter().all(|term| {
+            let holds = match &term.word {
+                Word::Is(Is::Unread) => view.status == Status::Unread,
+                Word::Is(Is::Archived) => view.status == Status::Archived,
+                Word::Is(Is::Fav) => view.favourite,
+                Word::Is(Is::New) => is_new(item, seen, me),
+                Word::Is(Is::Tagged) => !item.tags.is_empty(),
+                Word::HasNote => view.note.is_some(),
+                Word::Reason(r) => view.reason == Some(*r),
+                Word::Importance(i) => item.importance == *i,
+                Word::Type(t) => item.kind == *t,
+                Word::Tag(t) => item.tags.contains(t),
+                Word::Title(s) => contains(&item.title, s),
+                Word::Url(s) => contains(&item.url, s),
+                Word::Source(s) => item.source.as_deref().is_some_and(|f| contains(f, s)),
+                Word::By(s) => adder.is_some_and(|a| contains(a, s)),
+                Word::Newer(d) => age() < *d,
+                Word::Older(d) => age() > *d,
+                Word::Text(s) => [&item.title, &item.url]
+                    .into_iter()
+                    .chain(&item.source)
+                    .chain(&item.tags)
+                    .any(|f| contains(f, s)),
+            };
+            holds != term.not
+        })
+    }
+}
+
+impl ItemsQuery {
+    /// The filter, and the unknown filters in `q`, which it ignores. The error is the
+    /// translation key of what was refused.
+    fn filter(&self) -> std::result::Result<(Filter, Vec<String>), &'static str> {
+        let updated_since = Some(self.updated_since.trim())
+            .filter(|s| !s.is_empty())
+            .map(|t| t.parse::<Timestamp>().map_err(|_| "error-filter"))
+            .transpose()?;
+        let states = match self.include.trim().to_lowercase().as_str() {
+            "" => false,
+            "states" => true,
+            _ => return Err("error-filter"),
+        };
+        let search = search::parse(&self.q);
+        let filter = Filter {
+            terms: search.terms,
+            updated_since,
+            sort: self.sort.unwrap_or_default(),
+            states,
+        };
+        Ok((filter, search.unknown))
+    }
+}
+
+/// The canonical form of an http or https URL, which identifies an item within its list:
+/// lowercase scheme and host, no fragment, no tracking parameters, other parameters sorted. The
+/// addresses a few sites give to one page become one ([`one_address`]).
+pub fn canonical_url(raw: &str) -> Option<String> {
+    let mut url = url::Url::parse(raw.trim()).ok()?;
+    if !matches!(url.scheme(), "http" | "https") {
+        return None;
+    }
+    if let Some(url) = one_address(&url) {
+        return Some(url);
+    }
+    url.set_fragment(None);
+    let mut params: Vec<(String, String)> = url
+        .query_pairs()
+        .filter(|(k, _)| {
+            !k.starts_with("utm_") && !matches!(&**k, "fbclid" | "gclid" | "mc_cid" | "mc_eid")
+        })
+        .map(|(k, v)| (k.into_owned(), v.into_owned()))
+        .collect();
+    // Stable, so repeated keys keep their order.
+    params.sort_by(|a, b| a.0.cmp(&b.0));
+    if params.is_empty() {
+        url.set_query(None);
+    } else {
+        url.query_pairs_mut().clear().extend_pairs(params);
+    }
+    Some(url.into())
+}
+
+/// The one address of an arXiv paper (whatever its format or version), a YouTube video, a DOI or a
+/// mobile Wikipedia page; none for any other URL. Changing a rule leaves the items already stored
+/// under their old address.
+fn one_address(url: &url::Url) -> Option<String> {
+    let path = url.path().trim_matches('/');
+    let param = |name| url.query_pairs().find(|(k, _)| k == name).map(|(_, v)| v);
+    match url.host_str()? {
+        "arxiv.org" | "www.arxiv.org" | "export.arxiv.org" => {
+            let (format, id) = path.split_once('/')?;
+            let id = id.strip_suffix(".pdf").unwrap_or(id);
+            (matches!(format, "abs" | "pdf" | "html") && !id.is_empty()).then(|| arxiv(id))
+        }
+        "youtu.be" => youtube(path),
+        "youtube.com"
+        | "www.youtube.com"
+        | "m.youtube.com"
+        | "music.youtube.com"
+        | "www.youtube-nocookie.com" => match path.split_once('/') {
+            None if path == "watch" => youtube(&param("v")?),
+            Some(("shorts" | "live" | "embed", id)) => youtube(id),
+            _ => None,
+        },
+        "doi.org" | "www.doi.org" | "dx.doi.org" => {
+            // A DOI has no case.
+            let doi = path.to_ascii_lowercase();
+            match doi.strip_prefix("10.48550/arxiv.") {
+                Some(id) => Some(arxiv(id)),
+                None => doi
+                    .starts_with("10.")
+                    .then(|| format!("https://doi.org/{doi}")),
+            }
+        }
+        host => {
+            let language = host.strip_suffix(".m.wikipedia.org")?;
+            let mut desktop = url.clone();
+            desktop
+                .set_host(Some(&format!("{language}.wikipedia.org")))
+                .ok()?;
+            canonical_url(desktop.as_str())
+        }
+    }
+}
+
+/// An arXiv paper's page, without the version: `1810.04805v2` is `1810.04805`.
+fn arxiv(id: &str) -> String {
+    let paper = match id.rsplit_once('v') {
+        Some((paper, version))
+            if paper.ends_with(|c: char| c.is_ascii_digit())
+                && !version.is_empty()
+                && version.bytes().all(|b| b.is_ascii_digit()) =>
+        {
+            paper
+        }
+        _ => id,
+    };
+    format!("https://arxiv.org/abs/{paper}")
+}
+
+/// A YouTube video's page, if `id` looks like a video's: `embed/videoseries` is a playlist.
+fn youtube(id: &str) -> Option<String> {
+    let valid = id.len() == 11
+        && id != "videoseries"
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'));
+    valid.then(|| format!("https://www.youtube.com/watch?v={id}"))
+}
+
+/// Ranking score (spec §2.3): `weight × clamp((deadline − now) / TTL, 0, 1)`, with the member's
+/// deadline and the item's own TTL. Without a deadline or a TTL (must) the freshness is 1.
+pub fn score(
+    importance: Importance,
+    ttl: Option<SignedDuration>,
+    deadline: Option<Timestamp>,
+    now: Timestamp,
+) -> f64 {
+    let freshness = match (deadline, ttl) {
+        (Some(deadline), Some(ttl)) => {
+            let ttl = ttl.as_secs_f64();
+            if ttl <= 0.0 {
+                0.0
+            } else {
+                (deadline.duration_since(now).as_secs_f64() / ttl).clamp(0.0, 1.0)
+            }
+        }
+        _ => 1.0,
+    };
+    importance.weight() * freshness
+}
+
+/// A stored status row: status, reason and deadline.
+type StatusRow = (Status, Option<Reason>, Option<Timestamp>);
+
+/// A member's status, reason and deadline on an item, from their status row if they have one
+/// (spec §2.4). The deadline is the row's once set, else the item's expiry, and none for must.
+/// Unread past the deadline is archived as expired.
+pub fn effective(
+    importance: Importance,
+    expires: Option<Timestamp>,
+    row: Option<StatusRow>,
+    now: Timestamp,
+) -> (Status, Option<Reason>, Option<Timestamp>) {
+    let (status, reason, deadline) = match row {
+        None => (Status::Unread, None, expires),
+        Some((status, reason, deadline)) => (status, reason, deadline.or(expires)),
+    };
+    let deadline = deadline.filter(|_| importance != Importance::Must);
+    match status {
+        Status::Unread if deadline.is_some_and(|d| d <= now) => {
+            (Status::Archived, Some(Reason::Expired), deadline)
+        }
+        _ => (status, reason, deadline),
+    }
+}
+
+/// Time to live in days for `importance`, given a list's overrides for high, normal and low
+/// and the instance's defaults.
+/// None for must, which never expires.
+pub fn ttl_days(
+    importance: Importance,
+    overrides: (Option<i64>, Option<i64>, Option<i64>),
+    defaults: &Instance,
+) -> Option<i64> {
+    match importance {
+        Importance::Must => None,
+        Importance::High => Some(overrides.0.unwrap_or(defaults.ttl_high_days)),
+        Importance::Normal => Some(overrides.1.unwrap_or(defaults.ttl_normal_days)),
+        Importance::Low => Some(overrides.2.unwrap_or(defaults.ttl_low_days)),
+    }
+}
+
+/// When an item of `list_id` created at `created` expires, with the list's and instance's current TTLs.
+pub(crate) async fn expiry(
+    db: &SqlitePool,
+    list_id: &str,
+    importance: Importance,
+    created: Timestamp,
+) -> anyhow::Result<Option<String>> {
+    let overrides = sqlx::query_as(
+        "SELECT ttl_high_days, ttl_normal_days, ttl_low_days FROM lists WHERE id = ?",
+    )
+    .bind(list_id)
+    .fetch_one(db)
+    .await?;
+    let defaults = Instance::load(db).await?;
+    Ok(ttl_days(importance, overrides, &defaults)
+        .map(|days| (created + SignedDuration::from_hours(24 * days)).to_string()))
+}
+
+/// The user's permission on a list.
+#[derive(Debug, Clone, Copy, sqlx::FromRow)]
+pub struct Member {
+    pub permission: Permission,
+}
+
+pub async fn member(db: &SqlitePool, list_id: &str, user_id: &str) -> sqlx::Result<Option<Member>> {
+    sqlx::query_as("SELECT permission FROM memberships WHERE list_id = ? AND user_id = ?")
+        .bind(list_id)
+        .bind(user_id)
+        .fetch_optional(db)
+        .await
+}
+
+/// Whether `user_id` has at least `need` on `list_id`: 404 for non-members, so a list's
+/// existence does not leak, 403 below `need`.
+pub async fn access(
+    db: &SqlitePool,
+    list_id: &str,
+    user_id: &str,
+    need: Permission,
+) -> sqlx::Result<std::result::Result<Member, StatusCode>> {
+    Ok(match member(db, list_id, user_id).await? {
+        None => Err(StatusCode::NOT_FOUND),
+        Some(m) if m.permission < need => Err(StatusCode::FORBIDDEN),
+        Some(m) => Ok(m),
+    })
+}
+
+/// The item `id` and the user's membership of its list; None if either is missing.
+async fn item_for(
+    db: &SqlitePool,
+    id: &str,
+    user_id: &str,
+) -> sqlx::Result<Option<(Item, Member)>> {
+    let Some(item) = sqlx::query_as::<_, Item>(select_items!("WHERE id = ?"))
+        .bind(id)
+        .fetch_optional(db)
+        .await?
+    else {
+        return Ok(None);
+    };
+    Ok(member(db, &item.list_id, user_id).await?.map(|m| (item, m)))
+}
+
+/// The item `id` as `user_id`, a member of its list, sees it.
+async fn view(db: &SqlitePool, id: &str, user_id: &str, now: Timestamp) -> sqlx::Result<ItemView> {
+    let row: ItemRow = sqlx::query_as(select_rows!("WHERE items.id = ?2"))
+        .bind(user_id)
+        .bind(id)
+        .fetch_one(db)
+        .await?;
+    Ok(row.view(now))
+}
+
+/// Trims `value`; empty becomes None. Err if longer than `max` characters.
+pub fn text(
+    value: Option<String>,
+    max: usize,
+) -> std::result::Result<Option<String>, &'static str> {
+    let value = value.map(|v| v.trim().to_owned()).filter(|v| !v.is_empty());
+    match value {
+        Some(v) if v.chars().count() > max => Err("error-too-long"),
+        v => Ok(v),
+    }
+}
+
+/// Trimmed, lowercased, deduplicated tags, without empty ones.
+pub(crate) fn tags(tags: Vec<String>) -> std::result::Result<Vec<String>, &'static str> {
+    let mut out: Vec<String> = Vec::new();
+    for tag in tags {
+        let tag = tag.trim().to_lowercase();
+        if tag.chars().count() > 50 {
+            return Err("error-tags");
+        }
+        if !tag.is_empty() && !out.contains(&tag) {
+            out.push(tag);
+        }
+    }
+    if out.len() > 20 {
+        return Err("error-tags");
+    }
+    Ok(out)
+}
+
+fn title(title: Option<String>) -> std::result::Result<Option<String>, &'static str> {
+    text(title, 500).map_err(|_| "error-title")
+}
+
+fn read_minutes(minutes: Option<i64>) -> std::result::Result<Option<i64>, &'static str> {
+    match minutes {
+        Some(m) if !(0..=10_000).contains(&m) => Err("error-read-minutes"),
+        m => Ok(m),
+    }
+}
+
+/// A checked [`NewItem`], ready to store.
+pub(crate) struct Valid {
+    url: String,
+    pub(crate) canonical_url: String,
+    /// None until read from the page, or the URL.
+    title: Option<String>,
+    kind: ItemType,
+    source: Option<String>,
+    importance: Importance,
+    why: Option<String>,
+    summary: Option<String>,
+    tags: Vec<String>,
+    read_minutes: Option<i64>,
+    image_url: Option<String>,
+}
+
+/// Checks a new item. The error is the translation key of what was refused.
+pub(crate) fn validate(new: NewItem) -> std::result::Result<Valid, &'static str> {
+    let url = new.url.trim().to_owned();
+    let canonical_url = canonical_url(&url).ok_or("error-url")?;
+    if url.len() > 2000 {
+        return Err("error-url");
+    }
+    let image_url = text(new.image_url, 2000).map_err(|_| "error-image-url")?;
+    let web = |u: &str| url::Url::parse(u).is_ok_and(|u| matches!(u.scheme(), "http" | "https"));
+    if image_url.as_deref().is_some_and(|i| !web(i)) {
+        return Err("error-image-url");
+    }
+    Ok(Valid {
+        title: title(new.title)?,
+        url,
+        canonical_url,
+        kind: new.kind.unwrap_or_default(),
+        source: text(new.source, 200)?,
+        importance: new.importance.unwrap_or_default(),
+        why: text(new.why, 500)?,
+        summary: text(new.summary, 5000)?,
+        tags: tags(new.tags.unwrap_or_default())?,
+        read_minutes: read_minutes(new.read_minutes)?,
+        image_url,
+    })
+}
+
+/// The item of `list_id` with this canonical URL.
+pub(crate) async fn known(
+    db: &SqlitePool,
+    list_id: &str,
+    canonical_url: &str,
+) -> sqlx::Result<Option<Item>> {
+    sqlx::query_as(select_items!("WHERE list_id = ? AND canonical_url = ?"))
+        .bind(list_id)
+        .bind(canonical_url)
+        .fetch_optional(db)
+        .await
+}
+
+/// Reads what a new item lacks from its page, and gives its thumbnail.
+pub(crate) async fn fill(state: &AppState, item: &mut Valid) -> Option<Vec<u8>> {
+    let missing = item.title.is_none()
+        || item.source.is_none()
+        || item.summary.is_none()
+        || item.read_minutes.is_none()
+        || item.image_url.is_none();
+    if missing && let Some(page) = state.fetcher.metadata(&item.url).await {
+        item.title = item.title.take().or(page.title);
+        item.source = item.source.take().or(page.source);
+        item.summary = item.summary.take().or(page.summary);
+        item.read_minutes = item.read_minutes.or(page.read_minutes);
+        item.image_url = item.image_url.take().or(page.image_url);
+    }
+    state.fetcher.thumbnail(item.image_url.as_deref()?).await
+}
+
+/// Stores a new item with its thumbnail, unless `list_id` has its canonical URL. Says whether
+/// it did. `expires_at` comes from [`expiry`].
+pub(crate) async fn insert(
+    conn: &mut SqliteConnection,
+    list_id: &str,
+    added_by: Option<&str>,
+    item: &Valid,
+    thumbnail: Option<Vec<u8>>,
+    expires_at: Option<&str>,
+    now: Timestamp,
+) -> sqlx::Result<bool> {
+    let id = Ulid::generate().to_string();
+    let created = sqlx::query(
+        "INSERT INTO items (id, list_id, url, canonical_url, title, type, source, importance, why, \
+         summary, tags, read_minutes, image_url, added_by, expires_at, created_at, updated_at) \
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) \
+         ON CONFLICT (list_id, canonical_url) DO NOTHING",
+    )
+    .bind(&id)
+    .bind(list_id)
+    .bind(&item.url)
+    .bind(&item.canonical_url)
+    .bind(item.title.as_ref().unwrap_or(&item.url))
+    .bind(item.kind)
+    .bind(&item.source)
+    .bind(item.importance)
+    .bind(&item.why)
+    .bind(&item.summary)
+    .bind(SqlJson(&item.tags))
+    .bind(item.read_minutes)
+    .bind(&item.image_url)
+    .bind(added_by)
+    .bind(expires_at)
+    .bind(now.to_string())
+    .bind(now.to_string())
+    .execute(&mut *conn)
+    .await?
+    .rows_affected()
+        == 1;
+    if created && let Some(bytes) = thumbnail {
+        add_thumbnail(conn, &id, bytes, now).await?;
+    }
+    Ok(created)
+}
+
+/// Adds an item to `list_id`, or returns the one already there with the same canonical URL.
+/// The flag says whether it was created. A new item's missing fields are read from its page. The
+/// error is the status to answer: reading takes seconds, in which `user_id` may lose the list.
+async fn create_item(
+    state: &AppState,
+    list_id: &str,
+    user_id: &str,
+    mut item: Valid,
+) -> anyhow::Result<std::result::Result<(Item, bool), StatusCode>> {
+    if let Some(existing) = known(&state.db, list_id, &item.canonical_url).await? {
+        return Ok(Ok((existing, false)));
+    }
+    let thumbnail = fill(state, &mut item).await;
+    if let Err(status) = access(&state.db, list_id, user_id, Permission::Editor).await? {
+        return Ok(Err(status));
+    }
+    let now = state.clock.now();
+    let expires_at = expiry(&state.db, list_id, item.importance, now).await?;
+    let expires_at = expires_at.as_deref();
+    let mut tx = state.db.begin().await?;
+    let by = Some(user_id);
+    let created = insert(&mut tx, list_id, by, &item, thumbnail, expires_at, now).await?;
+    tx.commit().await?;
+    let item = known(&state.db, list_id, &item.canonical_url).await?;
+    let item = item.context("the item was just added")?;
+    if created {
+        tracing::info!(item = item.id, list = list_id, "item added");
+    }
+    Ok(Ok((item, created)))
+}
+
+/// When `user_id` visited before their current visit; None before their second.
+async fn previous_visit(db: &SqlitePool, user_id: &str) -> sqlx::Result<Option<String>> {
+    sqlx::query_scalar("SELECT previous_visit_at FROM users WHERE id = ?")
+        .bind(user_id)
+        .fetch_one(db)
+        .await
+}
+
+/// The items of `list_id`, or of all `user_id`'s lists, as they see them, filtered and sorted,
+/// each with its list's name.
+// Loads the whole lists and filters and sorts them in memory; move the filters to
+// SQL and page if lists reach thousands of items.
+async fn items_for(
+    db: &SqlitePool,
+    user_id: &str,
+    list_id: Option<&str>,
+    filter: &Filter,
+    now: Timestamp,
+) -> sqlx::Result<Vec<(ItemView, String)>> {
+    // Whole seconds, like stored timestamps, so the text comparison holds.
+    let since = filter.updated_since.map(|t| {
+        Timestamp::from_second(t.as_second())
+            .expect("in range")
+            .to_string()
+    });
+    let seen = previous_visit(db, user_id).await?;
+    let rows: Vec<ItemRow> = sqlx::query_as(select_rows!(
+        "WHERE (?2 IS NULL OR items.list_id = ?2) AND (?3 IS NULL OR items.updated_at > ?3 \
+         OR (items.importance != 'must' AND items.expires_at > ?3 AND items.expires_at <= ?4) \
+         OR EXISTS (SELECT 1 FROM statuses x WHERE x.item_id = items.id AND (x.changed_at > ?3 \
+         OR (x.status = 'unread' AND x.deadline > ?3 AND x.deadline <= ?4)))) \
+         ORDER BY items.created_at DESC, items.id DESC"
+    ))
+    .bind(user_id)
+    .bind(list_id)
+    .bind(since)
+    .bind(now.to_string())
+    .fetch_all(db)
+    .await?;
+    let mut views: Vec<(ItemView, String)> = rows
+        .into_iter()
+        .filter_map(|row| {
+            let (name, adder) = (row.list_name.clone(), row.adder.clone());
+            let view = row.view(now);
+            let keep = filter.keeps(&view, adder.as_deref(), seen.as_deref(), user_id, now);
+            keep.then_some((view, name))
+        })
+        .collect();
+    // Stable, so ties stay newest first.
+    match filter.sort {
+        Sort::Score => views.sort_by(|(a, _), (b, _)| b.score(now).total_cmp(&a.score(now))),
+        Sort::Importance => views.sort_by(|(a, _), (b, _)| {
+            let key = |v: &ItemView| (v.item.importance.weight(), v.score(now));
+            key(b).partial_cmp(&key(a)).expect("finite")
+        }),
+        Sort::Date => {}
+        // RFC 3339 in UTC to the second, so the text sorts by time; None sorts last.
+        Sort::Archived => views.sort_by(|(a, _), (b, _)| b.archived_at.cmp(&a.archived_at)),
+    }
+    Ok(views)
+}
+
+/// The filter of a search with known words, `is:unread` (my queue) for one, in no order.
+fn search(q: &str) -> Filter {
+    let query = ItemsQuery {
+        q: q.into(),
+        sort: Some(Sort::Date),
+        ..ItemsQuery::default()
+    };
+    query.filter().expect("a known filter").0
+}
+
+/// Every item of `user_id`'s lists as they see it, archived and expired ones included, newest
+/// first.
+pub(crate) async fn all(
+    db: &SqlitePool,
+    user_id: &str,
+    now: Timestamp,
+) -> sqlx::Result<Vec<ItemView>> {
+    let items = items_for(db, user_id, None, &search(""), now).await?;
+    Ok(items.into_iter().map(|(view, _)| view).collect())
+}
+
+/// The sidebar of `user_id`: their lists, each with its unread count.
+pub async fn nav(state: &AppState, user_id: &str, here: String) -> sqlx::Result<Nav> {
+    let mut counts: HashMap<String, usize> = HashMap::new();
+    for (view, _) in items_for(
+        &state.db,
+        user_id,
+        None,
+        &search("is:unread"),
+        state.clock.now(),
+    )
+    .await?
+    {
+        *counts.entry(view.item.list_id).or_default() += 1;
+    }
+    let lists = my_lists(&state.db, user_id)
+        .await?
+        .into_iter()
+        .map(|l| {
+            let n = counts.get(&l.id).copied().unwrap_or(0);
+            (l, n)
+        })
+        .collect();
+    Ok(Nav { lists, here })
+}
+
+/// A tag on items in my lists, and on how many.
+#[derive(Debug, Serialize, ToSchema, sqlx::FromRow)]
+pub struct TagCount {
+    pub tag: String,
+    pub count: i64,
+}
+
+/// Every tag on items in `user_id`'s lists, most used first.
+async fn my_tags(db: &SqlitePool, user_id: &str) -> sqlx::Result<Vec<TagCount>> {
+    sqlx::query_as(
+        "SELECT j.value AS tag, COUNT(*) AS count FROM items \
+         JOIN memberships m ON m.list_id = items.list_id AND m.user_id = ? \
+         JOIN json_each(items.tags) j GROUP BY j.value ORDER BY count DESC, tag",
+    )
+    .bind(user_id)
+    .fetch_all(db)
+    .await
+}
+
+/// `s` encoded for a query string, or a path segment if it has no whitespace.
+pub fn encode(s: &str) -> String {
+    url::form_urlencoded::byte_serialize(s.as_bytes()).collect()
+}
+
+/// Browse on one filter: `/?q=key:value`, the value quoted if it has whitespace.
+fn search_href(key: &str, value: &str) -> String {
+    let q = if value.contains(char::is_whitespace) {
+        format!("{key}:\"{value}\"")
+    } else {
+        format!("{key}:{value}")
+    };
+    format!("/?q={}", encode(&q))
+}
+
+/// Sets `user_id`'s status on `item` (spec §2.4), `reason` being Some for archived, as
+/// [`wanted`] checks. Archiving keeps the deadline; unarchiving an archived item, or snoozing
+/// an unread one, resets it to now + TTL. A snooze uses the instance's snooze duration if set,
+/// and never brings the deadline closer. Archiving with the reason it already has changes
+/// nothing. The error is the translation key of a refusal: snoozing a must item.
+async fn set_status(
+    state: &AppState,
+    item: &Item,
+    user_id: &str,
+    reason: Option<Reason>,
+) -> anyhow::Result<std::result::Result<(), &'static str>> {
+    let now = state.clock.now();
+    let row: Option<(Status, Option<Reason>, Option<String>)> = sqlx::query_as(
+        "SELECT status, reason, deadline FROM statuses WHERE item_id = ? AND user_id = ?",
+    )
+    .bind(&item.id)
+    .bind(user_id)
+    .fetch_optional(&state.db)
+    .await?;
+    let stored_deadline = row.as_ref().and_then(|r| r.2.clone());
+    let (current, current_reason, current_deadline) = effective(
+        item.importance,
+        item.expires(),
+        row.map(|(s, r, d)| (s, r, d.as_deref().map(parse_time))),
+        now,
+    );
+    let (status, deadline, archived_at) = match (reason, current) {
+        (Some(_), _) if reason != current_reason => {
+            (Status::Archived, stored_deadline, Some(now.to_string()))
+        }
+        (None, Status::Unread) if item.importance == Importance::Must => {
+            return Ok(Err("error-snooze-must"));
+        }
+        (None, Status::Unread) => {
+            let fresh = match Instance::load(&state.db).await?.snooze_days {
+                Some(days) => Some(now + SignedDuration::from_hours(24 * days)),
+                None => expiry(&state.db, &item.list_id, item.importance, now)
+                    .await?
+                    .as_deref()
+                    .map(parse_time),
+            };
+            let deadline = fresh.max(current_deadline).map(|d| d.to_string());
+            (Status::Unread, deadline, None)
+        }
+        (None, _) => (
+            Status::Unread,
+            expiry(&state.db, &item.list_id, item.importance, now).await?,
+            None,
+        ),
+        _ => return Ok(Ok(())),
+    };
+    sqlx::query(
+        "INSERT INTO statuses (item_id, user_id, status, reason, archived_at, deadline, \
+         changed_at) VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT (item_id, user_id) DO UPDATE SET \
+         status = excluded.status, reason = excluded.reason, \
+         archived_at = excluded.archived_at, deadline = excluded.deadline, \
+         changed_at = excluded.changed_at",
+    )
+    .bind(&item.id)
+    .bind(user_id)
+    .bind(status)
+    .bind(reason)
+    .bind(archived_at)
+    .bind(deadline)
+    .bind(now.to_string())
+    .execute(&state.db)
+    .await?;
+    tracing::debug!(item = item.id, ?status, ?reason, "status set");
+    Ok(Ok(()))
+}
+
+/// Applies `user_id`'s `patch` to `item` and stores it. The error is the status to answer and
+/// the translation key of what was refused.
+async fn update_item(
+    state: &AppState,
+    user_id: &str,
+    mut item: Item,
+    patch: ItemPatch,
+) -> anyhow::Result<std::result::Result<Item, (StatusCode, &'static str)>> {
+    let now = state.clock.now();
+    let from = item.list_id.clone();
+    let checked = (|| {
+        if let Some(t) = patch.title {
+            item.title = title(Some(t))?.ok_or("error-title")?;
+        }
+        if let Some(tags_) = patch.tags {
+            item.tags = tags(tags_)?;
+        }
+        if let Some(s) = patch.summary {
+            item.summary = text(Some(s), 5000)?;
+        }
+        if let Some(w) = patch.why {
+            item.why = text(Some(w), 500)?;
+        }
+        if let Some(s) = patch.source {
+            item.source = text(Some(s), 200)?;
+        }
+        if let Some(k) = patch.kind {
+            item.kind = k;
+        }
+        if let Some(m) = patch.read_minutes {
+            item.read_minutes = read_minutes(m)?;
+        }
+        Ok(())
+    })();
+    if let Err(key) = checked {
+        return Ok(Err((StatusCode::UNPROCESSABLE_ENTITY, key)));
+    }
+    if let Some(target) = patch.list_id.filter(|t| *t != item.list_id) {
+        match access(&state.db, &target, user_id, Permission::Editor).await? {
+            Ok(_) => item.list_id = target,
+            Err(StatusCode::FORBIDDEN) => {
+                return Ok(Err((StatusCode::FORBIDDEN, "error-move-forbidden")));
+            }
+            // Not a member: the list does not exist for them.
+            Err(_) => return Ok(Err((StatusCode::UNPROCESSABLE_ENTITY, "error-list"))),
+        }
+    }
+    if let Some(importance) = patch.importance.filter(|i| *i != item.importance) {
+        let created = item.created_at.parse()?;
+        item.expires_at = expiry(&state.db, &item.list_id, importance, created).await?;
+        item.importance = importance;
+    }
+    item.updated_at = now.to_string();
+    let updated = sqlx::query(
+        "UPDATE items SET list_id = ?, title = ?, type = ?, source = ?, importance = ?, why = ?, \
+         summary = ?, tags = ?, read_minutes = ?, expires_at = ?, updated_at = ? WHERE id = ?",
+    )
+    .bind(&item.list_id)
+    .bind(&item.title)
+    .bind(item.kind)
+    .bind(&item.source)
+    .bind(item.importance)
+    .bind(&item.why)
+    .bind(&item.summary)
+    .bind(SqlJson(&item.tags))
+    .bind(item.read_minutes)
+    .bind(&item.expires_at)
+    .bind(&item.updated_at)
+    .bind(&item.id)
+    .execute(&state.db)
+    .await;
+    match updated {
+        // The target list already holds the canonical URL.
+        Err(sqlx::Error::Database(e)) if e.is_unique_violation() => {
+            return Ok(Err((StatusCode::CONFLICT, "error-move-conflict")));
+        }
+        r => r?,
+    };
+    if item.list_id == from {
+        tracing::info!(item = item.id, list = from, "item edited");
+    } else {
+        tracing::info!(item = item.id, from, to = item.list_id, "item moved");
+    }
+    Ok(Ok(item))
+}
+
+/// Stores the item's thumbnail, unless it has one.
+async fn add_thumbnail(
+    conn: &mut SqliteConnection,
+    item_id: &str,
+    bytes: Vec<u8>,
+    now: Timestamp,
+) -> sqlx::Result<()> {
+    sqlx::query(
+        "INSERT INTO thumbnails (item_id, mime, bytes, created_at) VALUES (?, ?, ?, ?) \
+         ON CONFLICT (item_id) DO NOTHING",
+    )
+    .bind(item_id)
+    .bind("image/jpeg")
+    .bind(bytes)
+    .bind(now.to_string())
+    .execute(conn)
+    .await?;
+    Ok(())
+}
+
+/// How a refresh went.
+#[derive(Debug, Default, Serialize, ToSchema)]
+pub struct Refreshed {
+    /// The fields filled in: `title`, `source`, `summary`, `read_minutes`, `image_url`,
+    /// `thumbnail`.
+    pub filled: Vec<&'static str>,
+    /// What could not be read: `page`, `image`.
+    pub failed: Vec<&'static str>,
+}
+
+/// Reads the page of `item` again for the fields it lacks: those empty, the title if it is still
+/// the URL, and the thumbnail. Nothing is fetched when none is missing. The error is the status
+/// to answer: reading takes seconds, in which `user_id` may lose the item.
+async fn refresh_item(
+    state: &AppState,
+    user_id: &str,
+    item: Item,
+) -> anyhow::Result<std::result::Result<Refreshed, StatusCode>> {
+    let mut done = Refreshed::default();
+    let mut page = Meta::default();
+    let missing = item.title == item.url
+        || item.source.is_none()
+        || item.summary.is_none()
+        || item.read_minutes.is_none()
+        || item.image_url.is_none();
+    if missing {
+        match state.fetcher.metadata(&item.url).await {
+            Some(read) => page = read,
+            None => done.failed.push("page"),
+        }
+    }
+    let mut thumbnail = None;
+    if !item.thumbnail
+        && let Some(url) = item.image_url.as_ref().or(page.image_url.as_ref())
+    {
+        thumbnail = state.fetcher.thumbnail(url).await;
+        if thumbnail.is_none() {
+            done.failed.push("image");
+        }
+    }
+    // As it is now: what someone else filled in meanwhile stays.
+    let Some((item, member)) = item_for(&state.db, &item.id, user_id).await? else {
+        return Ok(Err(StatusCode::NOT_FOUND));
+    };
+    if member.permission < Permission::Editor {
+        return Ok(Err(StatusCode::FORBIDDEN));
+    }
+    let title = page.title.filter(|t| *t != item.url);
+    for (field, fills) in [
+        ("title", item.title == item.url && title.is_some()),
+        ("source", item.source.is_none() && page.source.is_some()),
+        ("summary", item.summary.is_none() && page.summary.is_some()),
+        (
+            "read_minutes",
+            item.read_minutes.is_none() && page.read_minutes.is_some(),
+        ),
+        (
+            "image_url",
+            item.image_url.is_none() && page.image_url.is_some(),
+        ),
+        ("thumbnail", !item.thumbnail && thumbnail.is_some()),
+    ] {
+        if fills {
+            done.filled.push(field);
+        }
+    }
+    if done.filled.is_empty() {
+        return Ok(Ok(done));
+    }
+    let now = state.clock.now();
+    if let Some(bytes) = thumbnail {
+        add_thumbnail(&mut *state.db.acquire().await?, &item.id, bytes, now).await?;
+    }
+    // Each column checks again that it is still empty.
+    sqlx::query(
+        "UPDATE items SET title = CASE WHEN title = url THEN COALESCE(?, title) ELSE title END, \
+         source = COALESCE(source, ?), summary = COALESCE(summary, ?), \
+         read_minutes = COALESCE(read_minutes, ?), image_url = COALESCE(image_url, ?), \
+         updated_at = ? WHERE id = ?",
+    )
+    .bind(title)
+    .bind(page.source)
+    .bind(page.summary)
+    .bind(page.read_minutes)
+    .bind(page.image_url)
+    .bind(now.to_string())
+    .bind(&item.id)
+    .execute(&state.db)
+    .await?;
+    tracing::info!(item = item.id, filled = ?done.filled, "item refreshed");
+    Ok(Ok(done))
+}
+
+async fn delete_item(db: &SqlitePool, id: &str) -> sqlx::Result<()> {
+    sqlx::query("DELETE FROM items WHERE id = ?")
+        .bind(id)
+        .execute(db)
+        .await?;
+    tracing::info!(item = id, "item deleted");
+    Ok(())
+}
+
+/// One member's status, favourite and note on an item.
+#[derive(Debug, Clone, Serialize, ToSchema)]
+pub struct MemberState {
+    pub user_id: String,
+    /// Their display name.
+    pub name: String,
+    pub status: Status,
+    /// Why they archived it (`read`, `not_interesting`), or `expired`; null unless archived.
+    pub reason: Option<Reason>,
+    pub favourite: bool,
+    pub note: Option<String>,
+}
+
+/// A member's status row on an item, or its absence, with what [`effective`] needs.
+#[derive(sqlx::FromRow)]
+struct StateRow {
+    item_id: String,
+    importance: Importance,
+    expires_at: Option<String>,
+    user_id: String,
+    name: String,
+    status: Option<Status>,
+    reason: Option<Reason>,
+    deadline: Option<String>,
+    favourite: bool,
+    note: Option<String>,
+}
+
+/// Every member's state on the items of `list_id`, or only on item `only`, by item id.
+/// Members are ordered by name.
+// Reads every member's state on the whole list; narrow to the items asked for if
+// lists reach thousands of items.
+async fn states(
+    db: &SqlitePool,
+    list_id: &str,
+    only: Option<&str>,
+    now: Timestamp,
+) -> sqlx::Result<HashMap<String, Vec<MemberState>>> {
+    let rows: Vec<StateRow> = sqlx::query_as(
+        "SELECT items.id AS item_id, items.importance, items.expires_at, m.user_id, \
+         u.display_name AS name, s.status, s.reason, s.deadline, \
+         COALESCE(s.favourite, 0) AS favourite, s.note FROM items \
+         JOIN memberships m ON m.list_id = items.list_id JOIN users u ON u.id = m.user_id \
+         LEFT JOIN statuses s ON s.item_id = items.id AND s.user_id = m.user_id \
+         WHERE items.list_id = ?1 AND (?2 IS NULL OR items.id = ?2) \
+         ORDER BY u.display_name, m.user_id",
+    )
+    .bind(list_id)
+    .bind(only)
+    .fetch_all(db)
+    .await?;
+    let mut states: HashMap<String, Vec<MemberState>> = HashMap::new();
+    for r in rows {
+        let row = r
+            .status
+            .map(|s| (s, r.reason, r.deadline.as_deref().map(parse_time)));
+        let expires = r.expires_at.as_deref().map(parse_time);
+        let (status, reason, _) = effective(r.importance, expires, row, now);
+        states.entry(r.item_id).or_default().push(MemberState {
+            user_id: r.user_id,
+            name: r.name,
+            status,
+            reason,
+            favourite: r.favourite,
+            note: r.note,
+        });
+    }
+    Ok(states)
+}
+
+/// Stars or unstars `item_id` for `user_id`. An unchanged value changes nothing.
+async fn set_favourite(
+    db: &SqlitePool,
+    item_id: &str,
+    user_id: &str,
+    favourite: bool,
+    now: Timestamp,
+) -> sqlx::Result<()> {
+    sqlx::query(
+        "INSERT INTO statuses (item_id, user_id, status, favourite, changed_at) \
+         VALUES (?, ?, 'unread', ?, ?) ON CONFLICT (item_id, user_id) DO UPDATE SET \
+         favourite = excluded.favourite, changed_at = excluded.changed_at \
+         WHERE statuses.favourite IS NOT excluded.favourite",
+    )
+    .bind(item_id)
+    .bind(user_id)
+    .bind(favourite)
+    .bind(now.to_string())
+    .execute(db)
+    .await?;
+    tracing::debug!(item = item_id, favourite, "favourite set");
+    Ok(())
+}
+
+/// Sets or clears (None) `user_id`'s note on `item_id`. An unchanged note changes nothing.
+async fn set_note(
+    db: &SqlitePool,
+    item_id: &str,
+    user_id: &str,
+    note: Option<String>,
+    now: Timestamp,
+) -> sqlx::Result<()> {
+    sqlx::query(
+        "INSERT INTO statuses (item_id, user_id, status, note, changed_at) \
+         VALUES (?, ?, 'unread', ?, ?) ON CONFLICT (item_id, user_id) DO UPDATE SET \
+         note = excluded.note, changed_at = excluded.changed_at \
+         WHERE statuses.note IS NOT excluded.note",
+    )
+    .bind(item_id)
+    .bind(user_id)
+    .bind(note)
+    .bind(now.to_string())
+    .execute(db)
+    .await?;
+    tracing::debug!(item = item_id, "note set");
+    Ok(())
+}
+
+/// A note as members write it: trimmed, empty clears it. The error is the translation key.
+fn note(note: String) -> std::result::Result<Option<String>, &'static str> {
+    // A form sends its line breaks as CRLF, htmx and the API as LF: one text, one length.
+    text(Some(note.replace("\r\n", "\n")), 2000)
+}
+
+pub fn api_error(status: StatusCode, key: &str) -> Response {
+    let body = ApiError {
+        error: Lang::En.t(key),
+    };
+    (status, Json(body)).into_response()
+}
+
+/// A list's items with my status, searched with `q`, ranked by score, importance, date added
+/// or date archived.
+/// With `include=states`, each also has every member's status, favourite and note.
+#[utoipa::path(get, path = "/api/v1/lists/{id}/items", tag = "items",
+    params(("id" = String, Path, description = "List id"), ItemsQuery),
+    responses(
+        (status = OK, body = Vec<ItemDetail>, description = "`states` only with `include=states`",
+            headers(("x-as-of" = String, description = "Pass it as the next `updated_since` to get what changed after this response"))),
+        (status = UNAUTHORIZED, description = "Not logged in"),
+        (status = NOT_FOUND, description = "No such list, or not a member"),
+        (status = UNPROCESSABLE_ENTITY, description = "Unknown filter in `q`, or invalid `updated_since` or `include`", body = ApiError),
+    ))]
+pub async fn list_items(
+    State(state): State<AppState>,
+    user: User,
+    Path(list_id): Path<String>,
+    Query(query): Query<ItemsQuery>,
+) -> Result {
+    if let Err(status) = access(&state.db, &list_id, &user.id, Permission::Viewer).await? {
+        return Ok(status.into_response());
+    }
+    let filter = match query.filter() {
+        Ok((f, unknown)) if unknown.is_empty() => f,
+        Ok((_, unknown)) => {
+            let error = format!("{} {}", Lang::En.t("error-search"), unknown.join(" "));
+            let body = Json(ApiError { error });
+            return Ok((StatusCode::UNPROCESSABLE_ENTITY, body).into_response());
+        }
+        Err(key) => return Ok(api_error(StatusCode::UNPROCESSABLE_ENTITY, key)),
+    };
+    let now = state.clock.now();
+    // Times are whole seconds: one second back, so a change later in this same second is
+    // repeated next time rather than missed.
+    let as_of = [(
+        AS_OF_HEADER,
+        (now - SignedDuration::from_secs(1)).to_string(),
+    )];
+    let items = items_for(&state.db, &user.id, Some(&list_id), &filter, now)
+        .await?
+        .into_iter()
+        .map(|(view, _)| view);
+    if !filter.states {
+        return Ok((as_of, Json(items.collect::<Vec<_>>())).into_response());
+    }
+    let mut states = states(&state.db, &list_id, None, now).await?;
+    let items: Vec<ItemDetail> = items
+        .map(|view| ItemDetail {
+            states: states.remove(&view.item.id).unwrap_or_default(),
+            view,
+        })
+        .collect();
+    Ok((as_of, Json(items)).into_response())
+}
+
+/// Add an item. A URL already in the list (same canonical URL) gives back the existing item,
+/// unchanged, with every member's status, favourite and note.
+#[utoipa::path(post, path = "/api/v1/lists/{id}/items", tag = "items",
+    params(("id" = String, Path, description = "List id")),
+    request_body = NewItem,
+    responses(
+        (status = CREATED, body = Item, description = "Added"),
+        (status = OK, body = ItemDetail, description = "Already in the list, unchanged, with every member's status, favourite and note"),
+        (status = UNAUTHORIZED, description = "Not logged in"),
+        (status = FORBIDDEN, description = "No write permission, or missing CSRF token"),
+        (status = NOT_FOUND, description = "No such list, or not a member"),
+        (status = UNPROCESSABLE_ENTITY, description = "Invalid value", body = ApiError),
+    ))]
+pub async fn add_item(
+    State(state): State<AppState>,
+    user: User,
+    Path(list_id): Path<String>,
+    headers: HeaderMap,
+    Json(new): Json<NewItem>,
+) -> Result {
+    if !auth::api_csrf_ok(&user, &headers) {
+        return Ok(StatusCode::FORBIDDEN.into_response());
+    }
+    if let Err(status) = access(&state.db, &list_id, &user.id, Permission::Editor).await? {
+        return Ok(status.into_response());
+    }
+    let valid = match validate(new) {
+        Ok(v) => v,
+        Err(key) => return Ok(api_error(StatusCode::UNPROCESSABLE_ENTITY, key)),
+    };
+    let (item, created) = match create_item(&state, &list_id, &user.id, valid).await? {
+        Ok(done) => done,
+        Err(status) => return Ok(status.into_response()),
+    };
+    if created {
+        return Ok((StatusCode::CREATED, Json(item)).into_response());
+    }
+    let detail = detail(&state.db, &item, &user.id, state.clock.now()).await?;
+    Ok(Json(detail).into_response())
+}
+
+/// An item with my status, and every member's status, favourite and note.
+#[derive(Debug, Serialize, ToSchema)]
+pub struct ItemDetail {
+    #[serde(flatten)]
+    pub view: ItemView,
+    /// Every member's, by name.
+    pub states: Vec<MemberState>,
+}
+
+/// One item, with my status, and every member's status, favourite and note.
+#[utoipa::path(get, path = "/api/v1/items/{id}", tag = "items",
+    params(("id" = String, Path, description = "Item id")),
+    responses(
+        (status = OK, body = ItemDetail),
+        (status = UNAUTHORIZED, description = "Not logged in"),
+        (status = NOT_FOUND, description = "No such item, or not a member of its list"),
+    ))]
+pub async fn get_item(State(state): State<AppState>, user: User, Path(id): Path<String>) -> Result {
+    let Some((item, _)) = item_for(&state.db, &id, &user.id).await? else {
+        return Ok(StatusCode::NOT_FOUND.into_response());
+    };
+    let detail = detail(&state.db, &item, &user.id, state.clock.now()).await?;
+    Ok(Json(detail).into_response())
+}
+
+/// The item's thumbnail, a small JPEG made by the server from its `image_url`. It never
+/// changes, so it is cached for a year.
+#[utoipa::path(get, path = "/api/v1/items/{id}/thumbnail", tag = "items",
+    params(("id" = String, Path, description = "Item id")),
+    responses(
+        (status = OK, description = "The image", content_type = "image/jpeg", body = Vec<u8>),
+        (status = UNAUTHORIZED, description = "Not logged in"),
+        (status = NOT_FOUND, description = "No such item or no thumbnail, or not a member of its list"),
+    ))]
+pub async fn get_thumbnail(
+    State(state): State<AppState>,
+    user: User,
+    Path(id): Path<String>,
+) -> Result {
+    if item_for(&state.db, &id, &user.id).await?.is_none() {
+        return Ok(StatusCode::NOT_FOUND.into_response());
+    }
+    let thumbnail: Option<(String, Vec<u8>)> =
+        sqlx::query_as("SELECT mime, bytes FROM thumbnails WHERE item_id = ?")
+            .bind(&id)
+            .fetch_optional(&state.db)
+            .await?;
+    Ok(match thumbnail {
+        Some((mime, bytes)) => (
+            [
+                (header::CONTENT_TYPE, mime),
+                (
+                    header::CACHE_CONTROL,
+                    "private, max-age=31536000, immutable".to_owned(),
+                ),
+            ],
+            bytes,
+        )
+            .into_response(),
+        None => StatusCode::NOT_FOUND.into_response(),
+    })
+}
+
+/// `item` as `user_id` sees it, with every member's status, favourite and note.
+async fn detail(
+    db: &SqlitePool,
+    item: &Item,
+    user_id: &str,
+    now: Timestamp,
+) -> sqlx::Result<ItemDetail> {
+    let states = states(db, &item.list_id, Some(&item.id), now)
+        .await?
+        .remove(&item.id)
+        .unwrap_or_default();
+    let view = view(db, &item.id, user_id, now).await?;
+    Ok(ItemDetail { view, states })
+}
+
+/// `{"favourite": true}` to star an item for me, `false` to unstar it.
+#[derive(Debug, Deserialize, ToSchema)]
+pub struct FavouriteChange {
+    pub favourite: bool,
+}
+
+/// Star or unstar an item for me, whatever its status. Every member sees it.
+#[utoipa::path(put, path = "/api/v1/items/{id}/favourite", tag = "items",
+    params(("id" = String, Path, description = "Item id")),
+    request_body = FavouriteChange,
+    responses(
+        (status = OK, body = ItemView),
+        (status = UNAUTHORIZED, description = "Not logged in"),
+        (status = FORBIDDEN, description = "Missing CSRF token"),
+        (status = NOT_FOUND, description = "No such item, or not a member of its list"),
+    ))]
+pub async fn put_favourite(
+    State(state): State<AppState>,
+    user: User,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+    Json(change): Json<FavouriteChange>,
+) -> Result {
+    if !auth::api_csrf_ok(&user, &headers) {
+        return Ok(StatusCode::FORBIDDEN.into_response());
+    }
+    let Some((item, _)) = item_for(&state.db, &id, &user.id).await? else {
+        return Ok(StatusCode::NOT_FOUND.into_response());
+    };
+    let now = state.clock.now();
+    set_favourite(&state.db, &item.id, &user.id, change.favourite, now).await?;
+    Ok(Json(view(&state.db, &item.id, &user.id, now).await?).into_response())
+}
+
+/// My note on an item.
+#[derive(Debug, Deserialize, ToSchema)]
+pub struct NoteChange {
+    /// Plain text, up to 2000 characters; empty clears it.
+    pub note: String,
+}
+
+/// Set or clear my note on an item. Every member sees it, the list's curators included.
+#[utoipa::path(put, path = "/api/v1/items/{id}/note", tag = "items",
+    params(("id" = String, Path, description = "Item id")),
+    request_body = NoteChange,
+    responses(
+        (status = OK, body = ItemView),
+        (status = UNAUTHORIZED, description = "Not logged in"),
+        (status = FORBIDDEN, description = "Missing CSRF token"),
+        (status = NOT_FOUND, description = "No such item, or not a member of its list"),
+        (status = UNPROCESSABLE_ENTITY, description = "Note too long", body = ApiError),
+    ))]
+pub async fn put_note(
+    State(state): State<AppState>,
+    user: User,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+    Json(change): Json<NoteChange>,
+) -> Result {
+    if !auth::api_csrf_ok(&user, &headers) {
+        return Ok(StatusCode::FORBIDDEN.into_response());
+    }
+    let Some((item, _)) = item_for(&state.db, &id, &user.id).await? else {
+        return Ok(StatusCode::NOT_FOUND.into_response());
+    };
+    let note = match note(change.note) {
+        Ok(n) => n,
+        Err(key) => return Ok(api_error(StatusCode::UNPROCESSABLE_ENTITY, key)),
+    };
+    let now = state.clock.now();
+    set_note(&state.db, &item.id, &user.id, note, now).await?;
+    Ok(Json(view(&state.db, &item.id, &user.id, now).await?).into_response())
+}
+
+/// A new status for me on an item: `{"status": "archived", "reason": "read"}` (or
+/// `"not_interesting"`), or `{"status": "unread"}` to unarchive or snooze.
+#[derive(Debug, Deserialize, ToSchema)]
+pub struct StatusChange {
+    pub status: Status,
+    /// `read` or `not_interesting`, only with `archived`.
+    pub reason: Option<Reason>,
+}
+
+/// Set my status on an item. Archiving takes it out of my queue; `unread` puts an archived item
+/// back (unarchive), or keeps an unread one (snooze), with a fresh deadline. Must items have no
+/// deadline: snoozing one is refused.
+#[utoipa::path(put, path = "/api/v1/items/{id}/status", tag = "items",
+    params(("id" = String, Path, description = "Item id")),
+    request_body = StatusChange,
+    responses(
+        (status = OK, body = ItemView),
+        (status = UNAUTHORIZED, description = "Not logged in"),
+        (status = FORBIDDEN, description = "Missing CSRF token"),
+        (status = NOT_FOUND, description = "No such item, or not a member of its list"),
+        (status = UNPROCESSABLE_ENTITY, description = "Invalid status, or snooze on a must item",
+            body = ApiError),
+    ))]
+pub async fn put_status(
+    State(state): State<AppState>,
+    user: User,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+    Json(change): Json<StatusChange>,
+) -> Result {
+    if !auth::api_csrf_ok(&user, &headers) {
+        return Ok(StatusCode::FORBIDDEN.into_response());
+    }
+    let Some((item, _)) = item_for(&state.db, &id, &user.id).await? else {
+        return Ok(StatusCode::NOT_FOUND.into_response());
+    };
+    let reason = match wanted(change.status, change.reason) {
+        Ok(r) => r,
+        Err(key) => return Ok(api_error(StatusCode::UNPROCESSABLE_ENTITY, key)),
+    };
+    if let Err(key) = set_status(&state, &item, &user.id, reason).await? {
+        return Ok(api_error(StatusCode::UNPROCESSABLE_ENTITY, key));
+    }
+    let view = view(&state.db, &item.id, &user.id, state.clock.now()).await?;
+    Ok(Json(view).into_response())
+}
+
+/// Edit an item's title, importance, tags, summary, why, type or source, or move it to
+/// another list.
+#[utoipa::path(patch, path = "/api/v1/items/{id}", tag = "items",
+    params(("id" = String, Path, description = "Item id")),
+    request_body = ItemPatch,
+    responses(
+        (status = OK, body = ItemView),
+        (status = UNAUTHORIZED, description = "Not logged in"),
+        (status = FORBIDDEN, description = "No write permission on either list, or missing CSRF token"),
+        (status = NOT_FOUND, description = "No such item, or not a member of its list"),
+        (status = CONFLICT, description = "The target list already holds this URL", body = ApiError),
+        (status = UNPROCESSABLE_ENTITY, description = "Invalid value, or no such target list", body = ApiError),
+    ))]
+pub async fn patch_item(
+    State(state): State<AppState>,
+    user: User,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+    Json(patch): Json<ItemPatch>,
+) -> Result {
+    if !auth::api_csrf_ok(&user, &headers) {
+        return Ok(StatusCode::FORBIDDEN.into_response());
+    }
+    let Some((item, member)) = item_for(&state.db, &id, &user.id).await? else {
+        return Ok(StatusCode::NOT_FOUND.into_response());
+    };
+    if member.permission < Permission::Editor {
+        return Ok(StatusCode::FORBIDDEN.into_response());
+    }
+    Ok(match update_item(&state, &user.id, item, patch).await? {
+        Ok(item) => {
+            let now = state.clock.now();
+            Json(view(&state.db, &item.id, &user.id, now).await?).into_response()
+        }
+        Err((status, key)) => api_error(status, key),
+    })
+}
+
+/// An item after a refresh, with my status, and how it went.
+#[derive(Debug, Serialize, ToSchema)]
+pub struct RefreshedItem {
+    #[serde(flatten)]
+    pub item: ItemView,
+    #[serde(flatten)]
+    pub refreshed: Refreshed,
+}
+
+/// Read an item's web page again to fill in what is missing: empty source, summary, reading time
+/// and image, the thumbnail, and the title if it is still the URL. Nothing is overwritten. The
+/// page is not read when nothing is missing. A page or image that cannot be read is named in
+/// `failed`, with a 200.
+#[utoipa::path(post, path = "/api/v1/items/{id}/refresh", tag = "items",
+    params(("id" = String, Path, description = "Item id")),
+    responses(
+        (status = OK, body = RefreshedItem),
+        (status = UNAUTHORIZED, description = "Not logged in"),
+        (status = FORBIDDEN, description = "No write permission, or missing CSRF token"),
+        (status = NOT_FOUND, description = "No such item, or not a member of its list"),
+    ))]
+pub async fn post_refresh(
+    State(state): State<AppState>,
+    user: User,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+) -> Result {
+    if !auth::api_csrf_ok(&user, &headers) {
+        return Ok(StatusCode::FORBIDDEN.into_response());
+    }
+    let Some((item, member)) = item_for(&state.db, &id, &user.id).await? else {
+        return Ok(StatusCode::NOT_FOUND.into_response());
+    };
+    if member.permission < Permission::Editor {
+        return Ok(StatusCode::FORBIDDEN.into_response());
+    }
+    let refreshed = match refresh_item(&state, &user.id, item).await? {
+        Ok(refreshed) => refreshed,
+        Err(status) => return Ok(status.into_response()),
+    };
+    let item = view(&state.db, &id, &user.id, state.clock.now()).await?;
+    Ok(Json(RefreshedItem { item, refreshed }).into_response())
+}
+
+/// Delete an item for good.
+#[utoipa::path(delete, path = "/api/v1/items/{id}", tag = "items",
+    params(("id" = String, Path, description = "Item id")),
+    responses(
+        (status = NO_CONTENT, description = "Deleted"),
+        (status = UNAUTHORIZED, description = "Not logged in"),
+        (status = FORBIDDEN, description = "No delete permission, or missing CSRF token"),
+        (status = NOT_FOUND, description = "No such item, or not a member of its list"),
+    ))]
+pub async fn remove_item(
+    State(state): State<AppState>,
+    user: User,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+) -> Result {
+    if !auth::api_csrf_ok(&user, &headers) {
+        return Ok(StatusCode::FORBIDDEN.into_response());
+    }
+    let Some((item, member)) = item_for(&state.db, &id, &user.id).await? else {
+        return Ok(StatusCode::NOT_FOUND.into_response());
+    };
+    if member.permission < Permission::Editor {
+        return Ok(StatusCode::FORBIDDEN.into_response());
+    }
+    delete_item(&state.db, &item.id).await?;
+    Ok(StatusCode::NO_CONTENT.into_response())
+}
+
+/// The add and edit forms. Every field is text, as browsers send it.
+#[derive(Debug, Default, Deserialize)]
+#[serde(default)]
+pub struct ItemForm {
+    csrf: String,
+    /// The list to add to, or to move to.
+    list_id: String,
+    /// Where to go back to after adding.
+    back: String,
+    /// Sent from the quick-add page, which shows any error.
+    quick: bool,
+    url: String,
+    title: String,
+    #[serde(rename = "type")]
+    kind: ItemType,
+    source: String,
+    importance: Importance,
+    why: String,
+    summary: String,
+    tags: String,
+    read_minutes: String,
+}
+
+impl ItemForm {
+    fn from_item(item: &Item) -> Self {
+        ItemForm {
+            list_id: item.list_id.clone(),
+            url: item.url.clone(),
+            title: item.title.clone(),
+            kind: item.kind,
+            source: item.source.clone().unwrap_or_default(),
+            importance: item.importance,
+            why: item.why.clone().unwrap_or_default(),
+            summary: item.summary.clone().unwrap_or_default(),
+            tags: item.tags.join(", "),
+            read_minutes: item.read_minutes.map(|m| m.to_string()).unwrap_or_default(),
+            ..ItemForm::default()
+        }
+    }
+
+    fn split_tags(&self) -> Vec<String> {
+        self.tags.split([',', '\n']).map(str::to_owned).collect()
+    }
+
+    /// The title on one line: its field wraps, so a browser without the script sends newlines.
+    fn title(&self) -> String {
+        self.title.split_whitespace().collect::<Vec<_>>().join(" ")
+    }
+
+    fn minutes(&self) -> std::result::Result<Option<i64>, &'static str> {
+        match self.read_minutes.trim() {
+            "" => Ok(None),
+            m => m.parse().map(Some).map_err(|_| "error-read-minutes"),
+        }
+    }
+
+    fn new_item(&self) -> std::result::Result<NewItem, &'static str> {
+        Ok(NewItem {
+            url: self.url.clone(),
+            title: Some(self.title()),
+            kind: Some(self.kind),
+            source: Some(self.source.clone()),
+            importance: Some(self.importance),
+            why: Some(self.why.clone()),
+            summary: Some(self.summary.clone()),
+            tags: Some(self.split_tags()),
+            read_minutes: self.minutes()?,
+            image_url: None,
+        })
+    }
+
+    fn patch(&self) -> std::result::Result<ItemPatch, &'static str> {
+        Ok(ItemPatch {
+            list_id: Some(self.list_id.clone()).filter(|l| !l.is_empty()),
+            title: Some(self.title()),
+            importance: Some(self.importance),
+            tags: Some(self.split_tags()),
+            summary: Some(self.summary.clone()),
+            why: Some(self.why.clone()),
+            kind: Some(self.kind),
+            source: Some(self.source.clone()),
+            read_minutes: Some(self.minutes()?),
+        })
+    }
+}
+
+/// One item in the queue or in Browse, with its text ready to show.
+struct Card {
+    item: Item,
+    /// Mine.
+    status: Status,
+    reason: Option<Reason>,
+    /// Source and reading time.
+    meta: String,
+    /// The time left, short ("3 d") and long ("expires in 3 days"), while snoozing would push
+    /// my deadline: unread and less time left than a snooze gives. Snooze is offered with it.
+    countdown: Option<(String, String)>,
+    /// The deadline is within [`SOON`]: the card says so and offers Snooze.
+    soon: bool,
+    /// Added by someone else since my last visit.
+    new: bool,
+    /// Mine.
+    favourite: bool,
+    note: Option<String>,
+    /// Each tag with its Browse link.
+    tags: Vec<(String, String)>,
+    /// The summary's start, to help pick.
+    excerpt: Option<String>,
+}
+
+/// The time left as a countdown: rounded hours under a day (at least 1), else rounded days.
+/// The short ("3 d") and long ("expires in 3 days") translation keys, and the number.
+fn countdown(left: SignedDuration) -> (&'static str, &'static str, i64) {
+    let hours = left.as_secs_f64() / 3600.0;
+    if hours < 23.5 {
+        (
+            "countdown-hours",
+            "expires-in-hours",
+            (hours.round() as i64).max(1),
+        )
+    } else {
+        (
+            "countdown-days",
+            "expires-in",
+            (hours / 24.0).round() as i64,
+        )
+    }
+}
+
+/// How close a deadline is for a card to show it.
+const SOON: SignedDuration = SignedDuration::from_hours(3 * 24);
+
+/// What a card shows of a summary.
+const EXCERPT: usize = 140;
+
+impl Card {
+    /// `list` is the list's name, shown when cards from several lists are mixed.
+    fn new(
+        view: ItemView,
+        list: Option<String>,
+        ctx: &Ctx,
+        now: Timestamp,
+        seen: Option<&str>,
+        me: &str,
+    ) -> Self {
+        let lang = ctx.lang;
+        let ItemView {
+            item,
+            status,
+            reason,
+            deadline,
+            favourite,
+            note,
+            ..
+        } = view;
+        let mut meta: Vec<String> = list.into_iter().chain(item.source.clone()).collect();
+        if let Some(m) = item.read_minutes {
+            meta.push(lang.t_n("read-minutes", m));
+        }
+        let snooze = match ctx.instance.snooze_days {
+            Some(days) => Some(SignedDuration::from_hours(24 * days)),
+            None => item.ttl(),
+        };
+        // Without a snooze duration, the item's own TTL, not its list's current one; they differ only after a
+        // list TTL change, then Snooze may give a little more or less than shown.
+        let left = deadline
+            .as_deref()
+            .filter(|_| status == Status::Unread)
+            .map(|d| parse_time(d).duration_since(now))
+            .filter(|left| snooze.is_some_and(|snooze| *left < snooze));
+        let soon = left.is_some_and(|left| left <= SOON);
+        let countdown = left.map(|left| {
+            let (short, long, n) = countdown(left);
+            (lang.t_n(short, n), lang.t_n(long, n))
+        });
+        let new = is_new(&item, seen, me);
+        let tags = item
+            .tags
+            .iter()
+            .map(|t| (t.clone(), search_href("tag", t)))
+            .collect();
+        let excerpt = item.summary.clone().map(|s| {
+            let short = crate::fetch::cut(s.clone(), EXCERPT);
+            if short.len() < s.len() {
+                // On a word boundary, unless the cut already is one.
+                let whole = s[short.len()..].starts_with(char::is_whitespace);
+                let words = short.rsplit_once(' ').filter(|_| !whole);
+                format!("{}…", words.map_or(short.as_str(), |(words, _)| words))
+            } else {
+                s
+            }
+        });
+        Card {
+            // The dots stay at the end of a line when it wraps.
+            meta: meta.join("\u{a0}· "),
+            tags,
+            excerpt,
+            countdown,
+            soon,
+            new,
+            status,
+            reason,
+            favourite,
+            note,
+            item,
+        }
+    }
+}
+
+/// What a search on `/` is, by its words: Unread, Favourites and Archive are the search of
+/// their filter alone; anything else is Browse. It names the page and picks its default sort.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Page {
+    Unread,
+    Favourites,
+    Archive,
+    Browse,
+}
+
+impl Page {
+    pub(crate) fn of(q: &str) -> Page {
+        match q.trim() {
+            "is:unread" => Page::Unread,
+            "is:fav" => Page::Favourites,
+            "is:archived" => Page::Archive,
+            _ => Page::Browse,
+        }
+    }
+
+    fn sort(self) -> Sort {
+        match self {
+            Page::Unread | Page::Browse => Sort::Score,
+            Page::Favourites => Sort::Date,
+            Page::Archive => Sort::Archived,
+        }
+    }
+
+    pub fn title(self) -> &'static str {
+        match self {
+            Page::Unread => "home-title",
+            Page::Favourites => "favourites-title",
+            Page::Archive => "archive-title",
+            Page::Browse => "browse-title",
+        }
+    }
+}
+
+/// The query string of `/`.
+#[derive(Debug, Default, Deserialize)]
+pub struct PageQuery {
+    /// The search box; `is:unread`, my queue, when absent.
+    q: Option<String>,
+    sort: Option<Sort>,
+    /// One list's id; all my lists when empty.
+    #[serde(default)]
+    list: String,
+    /// Opens the add form, from the welcome's button.
+    #[serde(default)]
+    add: bool,
+}
+
+#[derive(Template)]
+#[template(path = "home.html")]
+struct HomePage {
+    ctx: Ctx,
+    page: Page,
+    /// The page's name: the list's for the queue of one list, else the search's.
+    heading: String,
+    query: PageQuery,
+    /// What the box searches.
+    q: String,
+    sort: Sort,
+    /// Unknown filters in the box, ignored.
+    unknown: Vec<String>,
+    /// All my lists, for the list select.
+    lists: Vec<ListView>,
+    cards: Vec<Card>,
+    /// Where the card buttons come back to.
+    back: String,
+    /// The lists I can add to, the one picked in the add form first.
+    writable: Vec<ListView>,
+    /// Whether Add an item works here, else it is shown greyed.
+    can_add: bool,
+    form: ItemForm,
+    error: Option<&'static str>,
+    /// My queue is empty and none of my lists has ever had an item.
+    welcome: bool,
+    /// On Unread: "N unread · N expire this week · N read this week".
+    summary: Option<String>,
+}
+
+/// The Unread summary of `queue`, my unread items (in `list_id` if picked): how many, how many
+/// expire in the next 7 days, and how many I archived as read in the last 7.
+async fn summary(
+    state: &AppState,
+    user_id: &str,
+    list_id: Option<&str>,
+    queue: &[(ItemView, String)],
+    lang: Lang,
+    now: Timestamp,
+) -> sqlx::Result<String> {
+    let week = SignedDuration::from_hours(7 * 24);
+    let expiring = queue
+        .iter()
+        .filter(|(v, _)| {
+            v.deadline
+                .as_deref()
+                .is_some_and(|d| parse_time(d) <= now + week)
+        })
+        .count();
+    // Loads every item I read to count a week of them; a SQL count if it gets slow.
+    let read = items_for(&state.db, user_id, list_id, &search("reason:read"), now)
+        .await?
+        .iter()
+        .filter(|(v, _)| {
+            v.archived_at
+                .as_deref()
+                .is_some_and(|a| parse_time(a) > now - week)
+        })
+        .count();
+    Ok([
+        lang.t_n("summary-unread", queue.len() as i64),
+        lang.t_n("summary-expiring", expiring as i64),
+        lang.t_n("summary-read", read as i64),
+    ]
+    .join(" · "))
+}
+
+#[derive(Template)]
+#[template(path = "item_edit.html")]
+struct EditPage {
+    ctx: Ctx,
+    id: String,
+    form: ItemForm,
+    /// The lists it can move to, its own included.
+    writable: Vec<ListView>,
+    error: Option<&'static str>,
+}
+
+/// The lists `user_id` can add items to, the default one first.
+async fn writable_lists(db: &SqlitePool, user_id: &str) -> sqlx::Result<Vec<ListView>> {
+    let mut lists = my_lists(db, user_id).await?;
+    lists.retain(ListView::writable);
+    Ok(lists)
+}
+
+/// The one viewing screen: the add form, the search box and the items it finds. `back` is
+/// where the card buttons come back to; `form.list_id` picks the list the add form adds to.
+async fn home_page(
+    state: &AppState,
+    user: &User,
+    ctx: Ctx,
+    query: PageQuery,
+    back: String,
+    form: ItemForm,
+    error: Option<&'static str>,
+) -> Result {
+    let lists = my_lists(&state.db, &user.id).await?;
+    let q = query.q.clone().unwrap_or_else(|| "is:unread".into());
+    let page = Page::of(&q);
+    let items_query = ItemsQuery {
+        q: q.clone(),
+        sort: Some(query.sort.unwrap_or(page.sort())),
+        ..ItemsQuery::default()
+    };
+    let (filter, unknown) = items_query.filter().expect("only q and sort are set");
+    let picked = Some(query.list.as_str()).filter(|l| !l.is_empty());
+    // An unknown list shows nothing, like one with no items: its existence does not leak.
+    let now = state.clock.now();
+    let seen = previous_visit(&state.db, &user.id).await?;
+    let named = lists.len() > 1 && picked.is_none();
+    let views = items_for(&state.db, &user.id, picked, &filter, now).await?;
+    let summary = match page {
+        Page::Unread => Some(summary(state, &user.id, picked, &views, ctx.lang, now).await?),
+        _ => None,
+    };
+    let cards = views
+        .into_iter()
+        .map(|(view, name)| {
+            let list = named.then_some(name);
+            Card::new(view, list, &ctx, now, seen.as_deref(), &user.id)
+        })
+        .collect::<Vec<_>>();
+    // Items are only removed by hand (ADR 0004): none in my lists means none added yet.
+    let welcome = page == Page::Unread
+        && cards.is_empty()
+        && !sqlx::query_scalar::<_, bool>(
+            "SELECT EXISTS (SELECT 1 FROM items \
+             JOIN memberships m ON m.list_id = items.list_id AND m.user_id = ?)",
+        )
+        .bind(&user.id)
+        .fetch_one(&state.db)
+        .await?;
+    let adding_to = Some(form.list_id.as_str())
+        .filter(|l| !l.is_empty())
+        .or(picked);
+    let mut writable: Vec<ListView> = lists.iter().filter(|l| l.writable()).cloned().collect();
+    // On one list, adding needs editor on it; elsewhere, on any list.
+    let can_add = match picked {
+        Some(id) => writable.iter().any(|l| l.id == id),
+        None => !writable.is_empty(),
+    };
+    if let Some(i) = writable
+        .iter()
+        .position(|l| Some(l.id.as_str()) == adding_to)
+    {
+        writable[..=i].rotate_right(1);
+    }
+    let status = match error {
+        Some(_) => StatusCode::UNPROCESSABLE_ENTITY,
+        None => StatusCode::OK,
+    };
+    let summary = summary.filter(|_| !welcome);
+    let heading = lists
+        .iter()
+        .find(|l| page == Page::Unread && Some(l.id.as_str()) == picked)
+        .map_or_else(|| ctx.t(page.title()), |l| l.name.clone());
+    let page = HomePage {
+        ctx,
+        page,
+        heading,
+        sort: filter.sort,
+        query,
+        q,
+        unknown,
+        lists,
+        cards,
+        back,
+        writable,
+        can_add,
+        form,
+        error,
+        welcome,
+        summary,
+    };
+    Ok((status, render(page)).into_response())
+}
+
+/// My queue by default; any search with `q`.
+pub async fn home(
+    State(state): State<AppState>,
+    user: User,
+    ctx: Ctx,
+    uri: Uri,
+    Query(query): Query<PageQuery>,
+) -> Result {
+    let back = uri.path_and_query().map_or("/", |p| p.as_str()).into();
+    home_page(&state, &user, ctx, query, back, ItemForm::default(), None).await
+}
+
+pub async fn favourites() -> Redirect {
+    Redirect::to("/?q=is:fav")
+}
+
+pub async fn archive() -> Redirect {
+    Redirect::to("/?q=is:archived")
+}
+
+/// `/` with the same query, searching everything unless it names a search.
+pub async fn browse(uri: Uri) -> Redirect {
+    let query = uri.query().unwrap_or_default();
+    let has_q = query.split('&').any(|p| p == "q" || p.starts_with("q="));
+    Redirect::to(&match (has_q, query) {
+        (true, query) => format!("/?{query}"),
+        (false, "") => "/?q=".into(),
+        (false, query) => format!("/?q=&{query}"),
+    })
+}
+
+#[derive(Deserialize)]
+pub struct RandomQuery {
+    /// One list's id; all my lists when empty.
+    #[serde(default)]
+    list: String,
+}
+
+/// A random item of my queue, of one list if picked; back to that queue if it is empty.
+pub async fn random(
+    State(state): State<AppState>,
+    user: User,
+    Query(query): Query<RandomQuery>,
+) -> Result<Redirect> {
+    let picked = Some(query.list.as_str()).filter(|l| !l.is_empty());
+    let queue = items_for(
+        &state.db,
+        &user.id,
+        picked,
+        &search("is:unread"),
+        state.clock.now(),
+    )
+    .await?;
+    if queue.is_empty() {
+        return Ok(Redirect::to(
+            &picked.map_or_else(|| "/".into(), |l| format!("/?list={}", encode(l))),
+        ));
+    }
+    let pick = getrandom::u64().expect("the OS random source is available") % queue.len() as u64;
+    let (view, _) = &queue[pick as usize];
+    Ok(Redirect::to(&format!("/items/{}", view.item.id)))
+}
+
+/// Every tag on items in my lists, with how many items have it, most used first.
+#[utoipa::path(get, path = "/api/v1/tags", tag = "items",
+    responses(
+        (status = OK, body = Vec<TagCount>),
+        (status = UNAUTHORIZED, description = "Not logged in"),
+    ))]
+pub async fn list_tags(State(state): State<AppState>, user: User) -> Result {
+    Ok(Json(my_tags(&state.db, &user.id).await?).into_response())
+}
+
+/// A tag on the Tags page, with where it leads: Browse on `tag:`.
+#[derive(Clone)]
+struct TagLink {
+    tag: String,
+    count: i64,
+    /// The count in words, for screen readers.
+    items: String,
+    href: String,
+}
+
+#[derive(Template)]
+#[template(path = "tags.html")]
+struct TagsPage {
+    ctx: Ctx,
+    /// Enough tags to need the filter and the most used ones on top.
+    many: bool,
+    /// The most used, among those on several items.
+    top: Vec<TagLink>,
+    /// Every tag, by first letter.
+    letters: Vec<(char, Vec<TagLink>)>,
+}
+
+pub async fn tags_page(State(state): State<AppState>, user: User, ctx: Ctx) -> Result {
+    let mut tags: Vec<_> = my_tags(&state.db, &user.id)
+        .await?
+        .into_iter()
+        .map(|TagCount { tag, count }| TagLink {
+            href: search_href("tag", &tag),
+            items: ctx.lang.t_n("tags-items", count),
+            tag,
+            count,
+        })
+        .collect();
+    let many = tags.len() >= 20;
+    let top = if many {
+        let used = tags.iter().filter(|t| t.count > 1);
+        used.take(8).cloned().collect()
+    } else {
+        vec![]
+    };
+    tags.sort_by_cached_key(|t| (index_letter(&t.tag), unaccented(&t.tag)));
+    let mut letters: Vec<(char, Vec<TagLink>)> = vec![];
+    for t in tags {
+        let letter = index_letter(&t.tag);
+        match letters.last_mut() {
+            Some((l, group)) if *l == letter => group.push(t),
+            _ => letters.push((letter, vec![t])),
+        }
+    }
+    Ok(render(TagsPage {
+        ctx,
+        many,
+        top,
+        letters,
+    }))
+}
+
+/// The heading a tag goes under: its first letter without accent, or `#`, which sorts first.
+fn index_letter(tag: &str) -> char {
+    match unaccented(tag).chars().next() {
+        Some(c) if c.is_alphabetic() => c.to_uppercase().next().unwrap_or(c),
+        _ => '#',
+    }
+}
+
+/// A lowercase tag as it sorts: "été" next to "ete".
+// Western European accents only; a Unicode collation crate if other languages need it.
+fn unaccented(tag: &str) -> String {
+    tag.chars()
+        .map(|c| match c {
+            'à' | 'á' | 'â' | 'ã' | 'ä' | 'å' | 'æ' => 'a',
+            'ç' => 'c',
+            'è' | 'é' | 'ê' | 'ë' => 'e',
+            'ì' | 'í' | 'î' | 'ï' => 'i',
+            'ñ' => 'n',
+            'ò' | 'ó' | 'ô' | 'õ' | 'ö' | 'ø' | 'œ' => 'o',
+            'ù' | 'ú' | 'û' | 'ü' => 'u',
+            'ý' | 'ÿ' => 'y',
+            c => c,
+        })
+        .collect()
+}
+
+#[derive(Deserialize)]
+pub struct CompleteQuery {
+    #[serde(default)]
+    tags: String,
+}
+
+#[derive(Template)]
+#[template(path = "_tag_choices.html")]
+struct TagChoices {
+    /// Each tag, with the field's text once it is picked.
+    choices: Vec<(String, String)>,
+}
+
+/// Completes the last tag of the field with tags of my lists: those starting with it first,
+/// then the most used.
+pub async fn complete_tags(
+    State(state): State<AppState>,
+    user: User,
+    Query(query): Query<CompleteQuery>,
+) -> Result {
+    let mut typed: Vec<String> = query
+        .tags
+        .split([',', '\n'])
+        .map(|t| t.trim().to_lowercase())
+        .collect();
+    let word = typed.pop().filter(|w| !w.is_empty());
+    typed.retain(|t| !t.is_empty());
+    let mut choices = Vec::new();
+    if let Some(word) = word {
+        let mut found = my_tags(&state.db, &user.id).await?;
+        found.retain(|t| t.tag.contains(&word) && t.tag != word && !typed.contains(&t.tag));
+        found.sort_by_key(|t| !t.tag.starts_with(&word));
+        choices.extend(found.into_iter().take(6).map(|TagCount { tag, .. }| {
+            let mut all = typed.clone();
+            all.push(tag.clone());
+            (tag, format!("{}, ", all.join(", ")))
+        }));
+    }
+    Ok(render(TagChoices { choices }))
+}
+
+#[derive(Deserialize)]
+pub struct StatusForm {
+    #[serde(default)]
+    csrf: String,
+    status: Status,
+    reason: Option<Reason>,
+    #[serde(default)]
+    back: String,
+    /// From the item page, whose buttons share a form with my note: saved along.
+    note: Option<String>,
+}
+
+/// A card's status buttons, alone: what htmx swaps in after one of them.
+#[derive(Template)]
+#[template(path = "_actions.html")]
+struct Actions {
+    ctx: Ctx,
+    id: String,
+    /// Done, or else Unarchive.
+    unread: bool,
+    back: String,
+    /// Just archived: "Archived" with Undo.
+    undo: bool,
+}
+
+/// The Done, Not for me, Unarchive, Undo and Snooze buttons, with the note next to them. From htmx, answers the buttons in their
+/// new state; otherwise goes back.
+pub async fn status_form(
+    State(state): State<AppState>,
+    user: User,
+    ctx: Ctx,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+    Form(form): Form<StatusForm>,
+) -> Result {
+    if !auth::csrf_ok(&headers, Some(&form.csrf)) {
+        return Ok(StatusCode::FORBIDDEN.into_response());
+    }
+    let Some((item, _)) = item_for(&state.db, &id, &user.id).await? else {
+        return Ok(StatusCode::NOT_FOUND.into_response());
+    };
+    let Ok(reason) = wanted(form.status, form.reason) else {
+        return Ok(StatusCode::UNPROCESSABLE_ENTITY.into_response());
+    };
+    let Ok(new_note) = form.note.map(note).transpose() else {
+        return Ok(StatusCode::UNPROCESSABLE_ENTITY.into_response());
+    };
+    if set_status(&state, &item, &user.id, reason).await?.is_err() {
+        return Ok(StatusCode::UNPROCESSABLE_ENTITY.into_response());
+    }
+    if let Some(note) = new_note {
+        set_note(&state.db, &item.id, &user.id, note, state.clock.now()).await?;
+    }
+    if !headers.contains_key("hx-request") {
+        return Ok(Redirect::to(back(&form.back)).into_response());
+    }
+    Ok(render(Actions {
+        ctx,
+        id: item.id,
+        unread: true,
+        back: back(&form.back).into(),
+        undo: reason.is_some(),
+    }))
+}
+
+#[derive(Deserialize)]
+pub struct FavouriteForm {
+    #[serde(default)]
+    csrf: String,
+    favourite: bool,
+    #[serde(default)]
+    back: String,
+}
+
+/// A card's star, alone: what htmx swaps in after it.
+#[derive(Template)]
+#[template(path = "_star.html")]
+struct Star {
+    ctx: Ctx,
+    id: String,
+    favourite: bool,
+    back: String,
+    detail: bool,
+}
+
+/// The star. From htmx, answers the star in its new state; otherwise goes back.
+pub async fn favourite_form(
+    State(state): State<AppState>,
+    user: User,
+    ctx: Ctx,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+    Form(form): Form<FavouriteForm>,
+) -> Result {
+    if !auth::csrf_ok(&headers, Some(&form.csrf)) {
+        return Ok(StatusCode::FORBIDDEN.into_response());
+    }
+    let Some((item, _)) = item_for(&state.db, &id, &user.id).await? else {
+        return Ok(StatusCode::NOT_FOUND.into_response());
+    };
+    let now = state.clock.now();
+    set_favourite(&state.db, &item.id, &user.id, form.favourite, now).await?;
+    if !headers.contains_key("hx-request") {
+        return Ok(Redirect::to(back(&form.back)).into_response());
+    }
+    Ok(render(Star {
+        ctx,
+        id: item.id,
+        favourite: form.favourite,
+        back: back(&form.back).into(),
+        detail: false,
+    }))
+}
+
+#[derive(Deserialize)]
+pub struct NoteForm {
+    #[serde(default)]
+    csrf: String,
+    #[serde(default)]
+    note: String,
+}
+
+/// The item page's note form; saving it empty clears the note. htmx, saving as I type, gets a 204:
+/// nothing to swap in, and not to be taken for the login page a redirect would lead to.
+pub async fn note_form(
+    State(state): State<AppState>,
+    user: User,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+    Form(form): Form<NoteForm>,
+) -> Result {
+    if !auth::csrf_ok(&headers, Some(&form.csrf)) {
+        return Ok(StatusCode::FORBIDDEN.into_response());
+    }
+    let Some((item, _)) = item_for(&state.db, &id, &user.id).await? else {
+        return Ok(StatusCode::NOT_FOUND.into_response());
+    };
+    let Ok(note) = note(form.note) else {
+        return Ok(StatusCode::UNPROCESSABLE_ENTITY.into_response());
+    };
+    set_note(&state.db, &item.id, &user.id, note, state.clock.now()).await?;
+    if headers.contains_key("hx-request") {
+        return Ok(StatusCode::NO_CONTENT.into_response());
+    }
+    Ok(Redirect::to(&format!("/items/{}", item.id)).into_response())
+}
+
+#[derive(Deserialize)]
+pub struct MoveForm {
+    #[serde(default)]
+    csrf: String,
+    list_id: String,
+    /// The button sends the note's form: what is typed there is saved along.
+    note: Option<String>,
+}
+
+/// Move on the item page. Goes back to the page, with an alert that says how it went; my note is
+/// saved either way.
+pub async fn move_form(
+    State(state): State<AppState>,
+    user: User,
+    ctx: Ctx,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+    Form(form): Form<MoveForm>,
+) -> Result {
+    if !auth::csrf_ok(&headers, Some(&form.csrf)) {
+        return Ok(StatusCode::FORBIDDEN.into_response());
+    }
+    let Some((item, member)) = item_for(&state.db, &id, &user.id).await? else {
+        return Ok(StatusCode::NOT_FOUND.into_response());
+    };
+    let Ok(new_note) = form.note.map(note).transpose() else {
+        return Ok(StatusCode::UNPROCESSABLE_ENTITY.into_response());
+    };
+    // Before anything is refused: any member can write their note.
+    if let Some(note) = new_note {
+        set_note(&state.db, &item.id, &user.id, note, state.clock.now()).await?;
+    }
+    if member.permission < Permission::Editor {
+        return Ok(StatusCode::FORBIDDEN.into_response());
+    }
+    let target = form.list_id;
+    // Its own list, or a second click: nothing to do.
+    if target != item.list_id {
+        let canonical_url = item.canonical_url.clone();
+        let patch = ItemPatch {
+            list_id: Some(target.clone()),
+            ..ItemPatch::default()
+        };
+        let (key, link) = match update_item(&state, &user.id, item, patch).await? {
+            Ok(_) => ("alert-moved", None),
+            Err((StatusCode::CONFLICT, _)) => {
+                let twin: Option<String> = sqlx::query_scalar(
+                    "SELECT id FROM items WHERE list_id = ? AND canonical_url = ?",
+                )
+                .bind(&target)
+                .bind(&canonical_url)
+                .fetch_optional(&state.db)
+                .await?;
+                ("alert-not-moved", twin.map(|id| format!("/items/{id}")))
+            }
+            Err((_, key)) => (key, None),
+        };
+        // Empty unless I am on that list: its name does not leak.
+        let lists = my_lists(&state.db, &user.id).await?;
+        let name = lists.iter().find(|l| l.id == target).map(|l| &l.name);
+        let args = [("list", name.map_or("", String::as_str))];
+        let message = ctx.lang.t_args(key, &args);
+        let mut conn = state.db.acquire().await?;
+        let now = state.clock.now();
+        alerts::add(&mut conn, &user.id, &message, link.as_deref(), now).await?;
+    }
+    Ok(Redirect::to(&format!("/items/{id}")).into_response())
+}
+
+#[derive(Deserialize)]
+pub struct RefreshForm {
+    #[serde(default)]
+    csrf: String,
+    /// Without JavaScript the button sends the note's form: what is typed there is saved along.
+    note: Option<String>,
+}
+
+/// Refresh on the item page. htmx gets the page as it now is, to swap in the item and how it
+/// went; otherwise goes back to the page, with that as an alert.
+pub async fn refresh_form(
+    State(state): State<AppState>,
+    user: User,
+    ctx: Ctx,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+    Form(form): Form<RefreshForm>,
+) -> Result {
+    if !auth::csrf_ok(&headers, Some(&form.csrf)) {
+        return Ok(StatusCode::FORBIDDEN.into_response());
+    }
+    let Some((item, member)) = item_for(&state.db, &id, &user.id).await? else {
+        return Ok(StatusCode::NOT_FOUND.into_response());
+    };
+    let Ok(new_note) = form.note.map(note).transpose() else {
+        return Ok(StatusCode::UNPROCESSABLE_ENTITY.into_response());
+    };
+    // Before the page is read, and before anything is refused.
+    if let Some(note) = new_note {
+        set_note(&state.db, &item.id, &user.id, note, state.clock.now()).await?;
+    }
+    if member.permission < Permission::Editor {
+        return Ok(StatusCode::FORBIDDEN.into_response());
+    }
+    let refreshed = match refresh_item(&state, &user.id, item).await? {
+        Ok(refreshed) => refreshed,
+        Err(status) => return Ok(status.into_response()),
+    };
+    let message = refresh_message(ctx.lang, &refreshed);
+    if headers.contains_key("hx-request") {
+        return show_item(&state, &user, ctx, &id, message).await;
+    }
+    let mut conn = state.db.acquire().await?;
+    alerts::add(&mut conn, &user.id, &message, None, state.clock.now()).await?;
+    Ok(Redirect::to(&format!("/items/{id}")).into_response())
+}
+
+/// "Filled in: title, summary. The image could not be read."
+fn refresh_message(lang: Lang, refreshed: &Refreshed) -> String {
+    let fields: Vec<String> = refreshed
+        .filled
+        .iter()
+        .filter_map(|field| match *field {
+            "title" => Some("field-title"),
+            "source" => Some("field-source"),
+            "summary" => Some("field-summary"),
+            "read_minutes" => Some("refresh-read-minutes"),
+            "thumbnail" => Some("refresh-thumbnail"),
+            // Seen as the thumbnail, or as the image that could not be read.
+            _ => None,
+        })
+        .map(|key| lang.t(key).to_lowercase())
+        .collect();
+    let mut said = Vec::new();
+    if !fields.is_empty() {
+        said.push(lang.t_args("refresh-filled", &[("fields", &fields.join(", "))]));
+    }
+    for what in &refreshed.failed {
+        said.push(lang.t(match *what {
+            "page" => "refresh-no-page",
+            _ => "refresh-no-image",
+        }));
+    }
+    if said.is_empty() {
+        said.push(lang.t("refresh-nothing"));
+    }
+    said.join(" ")
+}
+
+#[derive(Template)]
+#[template(path = "item.html")]
+struct ItemPage {
+    ctx: Ctx,
+    card: Card,
+    /// Whether I can edit it.
+    editor: bool,
+    /// How the refresh just asked for went, or empty.
+    refreshed: String,
+    /// The lists it can move to, its own included.
+    writable: Vec<ListView>,
+    states: Vec<MemberState>,
+    back: String,
+    /// Its list's name.
+    list: String,
+    /// The adder's display name, or "a deleted user".
+    added_by: String,
+    /// My deadline's date, while it is in my queue.
+    expires_on: Option<String>,
+    /// "Why, by *adder*".
+    why_by: String,
+    /// "More from *source*" and its Browse link.
+    more_from: Option<(String, String)>,
+}
+
+/// One item with my star and note, and every member's status, star and note.
+pub async fn item_page(
+    State(state): State<AppState>,
+    user: User,
+    ctx: Ctx,
+    Path(id): Path<String>,
+) -> Result {
+    show_item(&state, &user, ctx, &id, String::new()).await
+}
+
+async fn show_item(state: &AppState, user: &User, ctx: Ctx, id: &str, refreshed: String) -> Result {
+    let Some((item, member)) = item_for(&state.db, id, &user.id).await? else {
+        return Ok(StatusCode::NOT_FOUND.into_response());
+    };
+    let now = state.clock.now();
+    let states = states(&state.db, &item.list_id, Some(&item.id), now)
+        .await?
+        .remove(&item.id)
+        .unwrap_or_default();
+    let (list, added_by): (String, Option<String>) = sqlx::query_as(
+        "SELECT l.name, u.display_name FROM items JOIN lists l ON l.id = items.list_id \
+         LEFT JOIN users u ON u.id = items.added_by WHERE items.id = ?",
+    )
+    .bind(&item.id)
+    .fetch_one(&state.db)
+    .await?;
+    let view = view(&state.db, &item.id, &user.id, now).await?;
+    let expires_on = view
+        .deadline
+        .as_deref()
+        .filter(|_| view.status == Status::Unread)
+        .map(|d| ctx.time(d)[..10].to_owned());
+    let more_from = item.source.as_deref().map(|s| {
+        let text = ctx.lang.t_args("item-more-from", &[("source", s)]);
+        (text, search_href("source", s))
+    });
+    let added_by = added_by.unwrap_or_else(|| ctx.t("user-deleted"));
+    let why_by = ctx.lang.t_args("item-why-by", &[("name", &added_by)]);
+    let page = ItemPage {
+        why_by,
+        back: format!("/items/{}", view.item.id),
+        card: Card::new(view, None, &ctx, now, None, &user.id),
+        editor: member.permission >= Permission::Editor,
+        refreshed,
+        writable: writable_lists(&state.db, &user.id).await?,
+        states,
+        list,
+        added_by,
+        expires_on,
+        more_from,
+        ctx,
+    };
+    Ok(render(page))
+}
+
+/// The quick-add page: what the share target and the bookmarklet open.
+#[derive(Template)]
+#[template(path = "add.html")]
+struct QuickPage {
+    ctx: Ctx,
+    /// The lists I can add to.
+    writable: Vec<ListView>,
+    form: ItemForm,
+    error: Option<&'static str>,
+}
+
+/// What a share carries. Apps fill these as they like: on Android the link is often in `text`.
+#[derive(Default, Deserialize)]
+#[serde(default)]
+pub struct Shared {
+    url: String,
+    text: String,
+    title: String,
+}
+
+impl Shared {
+    /// The link shared, or nothing.
+    fn link(&self) -> &str {
+        let url = self.url.trim();
+        if url.starts_with("http://") || url.starts_with("https://") {
+            return url;
+        }
+        [url, &self.text, &self.title]
+            .into_iter()
+            .find_map(first_link)
+            .unwrap_or_default()
+    }
+}
+
+/// The first web address in `text`, without the punctuation of the sentence around it.
+fn first_link(text: &str) -> Option<&str> {
+    text.split_whitespace().find_map(|word| {
+        let start = [word.find("https://"), word.find("http://")]
+            .into_iter()
+            .flatten()
+            .min()?;
+        let mut link = &word[start..];
+        while let Some(c) = link.chars().next_back() {
+            let closes = c == ')' && link.matches(')').count() > link.matches('(').count();
+            if !closes && !".,;:!?\"'»”’>]".contains(c) {
+                break;
+            }
+            link = &link[..link.len() - c.len_utf8()];
+        }
+        Some(link)
+    })
+}
+
+async fn quick_page(
+    state: &AppState,
+    user: &User,
+    ctx: Ctx,
+    form: ItemForm,
+    error: Option<&'static str>,
+) -> Result {
+    let status = match error {
+        Some(_) => StatusCode::UNPROCESSABLE_ENTITY,
+        None => StatusCode::OK,
+    };
+    let page = QuickPage {
+        ctx,
+        writable: writable_lists(&state.db, &user.id).await?,
+        form,
+        error,
+    };
+    Ok((status, render(page)).into_response())
+}
+
+/// Shows the quick-add page with the shared link. Adds nothing itself: any site can link here.
+pub async fn quick_add(
+    State(state): State<AppState>,
+    ctx: Ctx,
+    uri: Uri,
+    Query(shared): Query<Shared>,
+) -> Result {
+    let Some(user) = ctx.user.clone() else {
+        let here = uri.path_and_query().map_or("/", |p| p.as_str());
+        return Ok(auth::login_first(&state, here));
+    };
+    let form = ItemForm {
+        url: shared.link().to_owned(),
+        ..ItemForm::default()
+    };
+    quick_page(&state, &user, ctx, form, None).await
+}
+
+/// The add form, into the list it picks.
+pub async fn add_form(
+    State(state): State<AppState>,
+    user: User,
+    ctx: Ctx,
+    headers: HeaderMap,
+    Form(form): Form<ItemForm>,
+) -> Result {
+    if !auth::csrf_ok(&headers, Some(&form.csrf)) {
+        return Ok(StatusCode::FORBIDDEN.into_response());
+    }
+    let list_id = form.list_id.clone();
+    if let Err(status) = access(&state.db, &list_id, &user.id, Permission::Editor).await? {
+        return Ok(status.into_response());
+    }
+    match form.new_item().and_then(validate) {
+        Ok(valid) => {
+            let (item, created) = match create_item(&state, &list_id, &user.id, valid).await? {
+                Ok(done) => done,
+                Err(status) => return Ok(status.into_response()),
+            };
+            let list: String = sqlx::query_scalar("SELECT name FROM lists WHERE id = ?")
+                .bind(&list_id)
+                .fetch_one(&state.db)
+                .await?;
+            let page = format!("/items/{}", item.id);
+            let (key, link, next) = match created {
+                true => ("alert-added", Some(page.as_str()), back(&form.back)),
+                false => ("alert-already-in-list", None, page.as_str()),
+            };
+            let args = [("list", list.as_str()), ("title", item.title.as_str())];
+            let message = ctx.lang.t_args(key, &args);
+            let mut conn = state.db.acquire().await?;
+            alerts::add(&mut conn, &user.id, &message, link, state.clock.now()).await?;
+            Ok(Redirect::to(next).into_response())
+        }
+        Err(key) if form.quick => quick_page(&state, &user, ctx, form, Some(key)).await,
+        Err(key) => {
+            let back = back(&form.back).to_owned();
+            home_page(
+                &state,
+                &user,
+                ctx,
+                PageQuery::default(),
+                back,
+                form,
+                Some(key),
+            )
+            .await
+        }
+    }
+}
+
+pub async fn edit_form(
+    State(state): State<AppState>,
+    user: User,
+    ctx: Ctx,
+    Path(id): Path<String>,
+) -> Result {
+    let Some((item, member)) = item_for(&state.db, &id, &user.id).await? else {
+        return Ok(StatusCode::NOT_FOUND.into_response());
+    };
+    if member.permission < Permission::Editor {
+        return Ok(StatusCode::FORBIDDEN.into_response());
+    }
+    Ok(render(EditPage {
+        ctx,
+        form: ItemForm::from_item(&item),
+        writable: writable_lists(&state.db, &user.id).await?,
+        id: item.id,
+        error: None,
+    }))
+}
+
+pub async fn edit(
+    State(state): State<AppState>,
+    user: User,
+    ctx: Ctx,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+    Form(form): Form<ItemForm>,
+) -> Result {
+    if !auth::csrf_ok(&headers, Some(&form.csrf)) {
+        return Ok(StatusCode::FORBIDDEN.into_response());
+    }
+    let Some((item, member)) = item_for(&state.db, &id, &user.id).await? else {
+        return Ok(StatusCode::NOT_FOUND.into_response());
+    };
+    if member.permission < Permission::Editor {
+        return Ok(StatusCode::FORBIDDEN.into_response());
+    }
+    let url = item.url.clone();
+    let updated = match form.patch() {
+        Ok(patch) => update_item(&state, &user.id, item, patch).await?,
+        Err(key) => Err((StatusCode::UNPROCESSABLE_ENTITY, key)),
+    };
+    match updated {
+        Ok(_) => Ok(Redirect::to(&format!("/items/{id}")).into_response()),
+        Err((status, key)) => {
+            let page = EditPage {
+                ctx,
+                id,
+                form: ItemForm { url, ..form },
+                writable: writable_lists(&state.db, &user.id).await?,
+                error: Some(key),
+            };
+            Ok((status, render(page)).into_response())
+        }
+    }
+}
+
+#[derive(Deserialize)]
+pub struct CsrfForm {
+    csrf: String,
+}
+
+pub async fn delete(
+    State(state): State<AppState>,
+    user: User,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+    Form(form): Form<CsrfForm>,
+) -> Result {
+    if !auth::csrf_ok(&headers, Some(&form.csrf)) {
+        return Ok(StatusCode::FORBIDDEN.into_response());
+    }
+    let Some((item, member)) = item_for(&state.db, &id, &user.id).await? else {
+        return Ok(StatusCode::NOT_FOUND.into_response());
+    };
+    if member.permission < Permission::Editor {
+        return Ok(StatusCode::FORBIDDEN.into_response());
+    }
+    delete_item(&state.db, &item.id).await?;
+    Ok(Redirect::to("/").into_response())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn canonical_urls() {
+        let c = |u| canonical_url(u);
+        assert_eq!(
+            c("HTTPS://Example.ORG/Path?b=2&a=1#frag").as_deref(),
+            Some("https://example.org/Path?a=1&b=2")
+        );
+        assert_eq!(
+            c("https://example.org/p?utm_source=x&fbclid=1&gclid=2&mc_cid=3&mc_eid=4&id=7")
+                .as_deref(),
+            Some("https://example.org/p?id=7")
+        );
+        assert_eq!(
+            c("https://example.org/p?utm_medium=rss").as_deref(),
+            Some("https://example.org/p")
+        );
+        assert_eq!(
+            c("https://example.org/p?").as_deref(),
+            Some("https://example.org/p")
+        );
+        // Repeated keys keep their order.
+        assert_eq!(
+            c("http://example.org/?z=1&a=2&a=1").as_deref(),
+            Some("http://example.org/?a=2&a=1&z=1")
+        );
+        assert_eq!(
+            c("  https://example.org  ").as_deref(),
+            Some("https://example.org/")
+        );
+        assert_eq!(c("javascript:alert(1)"), None);
+        assert_eq!(c("ftp://example.org/file"), None);
+        assert_eq!(c("example.org"), None);
+        assert_eq!(c(""), None);
+    }
+
+    #[test]
+    fn one_page_with_several_addresses() {
+        for (page, addresses) in [
+            (
+                "https://arxiv.org/abs/1810.04805",
+                &[
+                    "https://arxiv.org/abs/1810.04805",
+                    "http://www.arxiv.org/abs/1810.04805v2?context=cs#S1",
+                    "https://arxiv.org/pdf/1810.04805v2.pdf",
+                    "https://arxiv.org/pdf/1810.04805",
+                    "https://arxiv.org/html/1810.04805v1/",
+                    "https://export.arxiv.org/abs/1810.04805",
+                    "https://doi.org/10.48550/arXiv.1810.04805",
+                ][..],
+            ),
+            (
+                "https://arxiv.org/abs/cs/0112017",
+                &["https://arxiv.org/pdf/cs/0112017v1"],
+            ),
+            (
+                "https://www.youtube.com/watch?v=dQw4w9WgXcQ",
+                &[
+                    "https://www.youtube.com/watch?v=dQw4w9WgXcQ&list=PL1&t=42s",
+                    "https://youtube.com/watch?app=desktop&v=dQw4w9WgXcQ",
+                    "https://youtu.be/dQw4w9WgXcQ?si=abc",
+                    "https://m.youtube.com/watch?v=dQw4w9WgXcQ",
+                    "https://www.youtube.com/shorts/dQw4w9WgXcQ",
+                    "https://www.youtube.com/live/dQw4w9WgXcQ?feature=share",
+                    "https://www.youtube-nocookie.com/embed/dQw4w9WgXcQ",
+                ],
+            ),
+            (
+                "https://doi.org/10.1145/abc.123",
+                &[
+                    "http://dx.doi.org/10.1145/ABC.123",
+                    "https://www.doi.org/10.1145/abc.123?x=1",
+                ],
+            ),
+            (
+                "https://en.wikipedia.org/wiki/Cat?a=1",
+                &["https://en.m.wikipedia.org/wiki/Cat?utm_source=x&a=1#Sleep"],
+            ),
+        ] {
+            for address in addresses {
+                assert_eq!(canonical_url(address).as_deref(), Some(page), "{address}");
+            }
+        }
+        // Other pages of these sites, and lookalikes, stay as they are.
+        for url in [
+            "https://arxiv.org/list/cs.CL/recent",
+            "https://arxiv.org/abs/",
+            "https://www.youtube.com/@channel/videos",
+            "https://www.youtube.com/playlist?list=PL1",
+            "https://www.youtube.com/embed/videoseries?list=PL1",
+            "https://youtu.be/",
+            "https://doi.org/the-identifier",
+            "https://en.wikipedia.org/wiki/Cat",
+            "https://m.wikipedia.org/",
+            "https://arxiv.org.example.org/pdf/1810.04805v2",
+        ] {
+            assert_eq!(canonical_url(url).as_deref(), Some(url));
+        }
+    }
+
+    #[test]
+    fn scores() {
+        let t0: Timestamp = "2026-01-01T00:00:00Z".parse().unwrap();
+        let days = |n: i64| t0 + SignedDuration::from_hours(24 * n);
+        let ttl = |n: i64| Some(SignedDuration::from_hours(24 * n));
+        assert_eq!(score(Importance::Must, None, None, days(400)), 8.0);
+        assert_eq!(score(Importance::High, ttl(30), Some(days(30)), t0), 4.0);
+        assert_eq!(
+            score(Importance::High, ttl(30), Some(days(30)), days(15)),
+            2.0
+        );
+        assert_eq!(
+            score(Importance::Normal, ttl(14), Some(days(14)), days(7)),
+            1.0
+        );
+        assert_eq!(score(Importance::Low, ttl(5), Some(days(5)), t0), 1.0);
+        // A deadline reset by unarchiving counts from the member's deadline.
+        assert_eq!(
+            score(Importance::Normal, ttl(14), Some(days(21)), days(14)),
+            1.0
+        );
+        // Past the deadline, and further away than the TTL, freshness is clamped.
+        assert_eq!(
+            score(Importance::Normal, ttl(14), Some(days(14)), days(20)),
+            0.0
+        );
+        assert_eq!(
+            score(Importance::Normal, ttl(14), Some(days(14)), days(-1)),
+            2.0
+        );
+        // A zero TTL does not divide by zero.
+        assert_eq!(score(Importance::Low, ttl(0), Some(t0), t0), 0.0);
+    }
+
+    #[test]
+    fn effective_statuses() {
+        let t0: Timestamp = "2026-01-01T00:00:00Z".parse().unwrap();
+        let days = |n: i64| t0 + SignedDuration::from_hours(24 * n);
+        let n = Importance::Normal;
+        let e = |i, row, now| effective(i, Some(days(14)), row, now);
+        let expired = Some(Reason::Expired);
+        // No row: unread until the item's expiry, then archived as expired.
+        assert_eq!(e(n, None, days(13)), (Status::Unread, None, Some(days(14))));
+        assert_eq!(
+            e(n, None, days(14)),
+            (Status::Archived, expired, Some(days(14)))
+        );
+        // A row's deadline overrides the expiry; without one the expiry holds.
+        let unread = Some((Status::Unread, None, Some(days(20))));
+        assert_eq!(
+            e(n, unread, days(19)),
+            (Status::Unread, None, Some(days(20)))
+        );
+        assert_eq!(
+            e(n, unread, days(20)),
+            (Status::Archived, expired, Some(days(20)))
+        );
+        // Archived stays as archived, whatever the deadline.
+        let read = Some((Status::Archived, Some(Reason::Read), None));
+        assert_eq!(
+            e(n, read, days(30)),
+            (Status::Archived, Some(Reason::Read), Some(days(14)))
+        );
+        let not = Some((Status::Archived, Some(Reason::NotInteresting), None));
+        assert_eq!(e(n, not, days(30)).1, Some(Reason::NotInteresting));
+        // Must items have no deadline, even a stale one from before an importance change.
+        let must = Importance::Must;
+        assert_eq!(
+            effective(must, None, None, days(999)),
+            (Status::Unread, None, None)
+        );
+        assert_eq!(e(must, unread, days(999)), (Status::Unread, None, None));
+    }
+
+    #[test]
+    fn shared_links() {
+        let link = |url: &str, text: &str, title: &str| {
+            let shared = Shared {
+                url: url.into(),
+                text: text.into(),
+                title: title.into(),
+            };
+            shared.link().to_owned()
+        };
+        let url = "https://example.org/a?b=c";
+        assert_eq!(link(url, "https://other.example", ""), url);
+        assert_eq!(link("", url, ""), url);
+        assert_eq!(link("", &format!("Worth it:\n{url}."), ""), url);
+        assert_eq!(link("", &format!("Look (see {url})!"), ""), url);
+        assert_eq!(link("", "no link", &format!("Page {url}")), url);
+        let wiki = "https://en.wikipedia.org/wiki/Rust_(fungus)";
+        assert_eq!(link("", wiki, ""), wiki);
+        assert_eq!(link("", &format!("«{wiki}»"), ""), wiki);
+        assert_eq!(link("about:blank", "", ""), "");
+        assert_eq!(link("javascript:alert(1)", "plain text", ""), "");
+    }
+
+    #[test]
+    fn countdowns() {
+        let h = SignedDuration::from_hours;
+        let m = SignedDuration::from_mins;
+        assert_eq!(countdown(m(5)), ("countdown-hours", "expires-in-hours", 1));
+        assert_eq!(countdown(m(90)), ("countdown-hours", "expires-in-hours", 2));
+        assert_eq!(
+            countdown(h(23)),
+            ("countdown-hours", "expires-in-hours", 23)
+        );
+        assert_eq!(
+            countdown(m(23 * 60 + 40)),
+            ("countdown-days", "expires-in", 1)
+        );
+        assert_eq!(countdown(h(35)), ("countdown-days", "expires-in", 1));
+        assert_eq!(countdown(h(37)), ("countdown-days", "expires-in", 2));
+        assert_eq!(
+            countdown(h(13 * 24 + 23)),
+            ("countdown-days", "expires-in", 14)
+        );
+    }
+
+    #[test]
+    fn wanted_statuses() {
+        use Reason::*;
+        assert_eq!(wanted(Status::Archived, Some(Read)), Ok(Some(Read)));
+        assert_eq!(
+            wanted(Status::Archived, Some(NotInteresting)),
+            Ok(Some(NotInteresting))
+        );
+        assert_eq!(wanted(Status::Unread, None), Ok(None));
+        assert!(wanted(Status::Archived, None).is_err());
+        assert!(wanted(Status::Archived, Some(Expired)).is_err());
+        assert!(wanted(Status::Unread, Some(Read)).is_err());
+    }
+
+    #[test]
+    fn ttls() {
+        let none = (None, None, None);
+        let defaults = Instance::default();
+        assert_eq!(
+            ttl_days(Importance::Must, (Some(1), Some(1), Some(1)), &defaults),
+            None
+        );
+        assert_eq!(ttl_days(Importance::High, none, &defaults), Some(30));
+        assert_eq!(ttl_days(Importance::Normal, none, &defaults), Some(14));
+        assert_eq!(ttl_days(Importance::Low, none, &defaults), Some(5));
+        assert_eq!(
+            ttl_days(Importance::Normal, (None, Some(3), None), &defaults),
+            Some(3)
+        );
+    }
+
+    #[test]
+    fn tags_go_under_their_letter() {
+        assert_eq!(index_letter("écologie"), 'E');
+        assert_eq!(index_letter("rust"), 'R');
+        assert_eq!(index_letter("3d"), '#');
+        assert!(unaccented("été") < unaccented("etude"));
+    }
+
+    #[test]
+    fn tags_are_cleaned() {
+        let t = |v: &[&str]| tags(v.iter().map(|s| s.to_string()).collect());
+        assert_eq!(
+            t(&[" NLP", "nlp", "", "Distillation "]),
+            Ok(vec!["nlp".into(), "distillation".into()])
+        );
+        assert_eq!(t(&[&"x".repeat(51)]), Err("error-tags"));
+        let many: Vec<String> = (0..21).map(|i| i.to_string()).collect();
+        assert_eq!(tags(many), Err("error-tags"));
+    }
+}
