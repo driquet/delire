@@ -119,6 +119,15 @@ impl User {
     pub fn on_session(&self, id: &str) -> bool {
         self.session_id.as_deref() == Some(id)
     }
+
+    pub fn zone(&self) -> TimeZone {
+        zone(&self.timezone)
+    }
+}
+
+/// A user's timezone by its stored name; UTC if the system no longer knows it.
+pub fn zone(name: &str) -> TimeZone {
+    TimeZone::get(name).unwrap_or(TimeZone::UTC)
 }
 
 impl<S: Send + Sync> FromRequestParts<S> for User {

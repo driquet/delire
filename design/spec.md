@@ -97,11 +97,20 @@ The name is a French pun: « dé-lire », un-reading. délire is the cure for a 
 | `archived` | `not_interesting` | I mark it "not for me" | no |
 | `archived` | `expired` | My deadline passes while it is `unread` | no |
 
-- **Deadline**, per member: the item's expiry by default; reset to `now + TTL(importance)` when I unarchive, and by a snooze as below. `must` items have no deadline. It is not a concept in the UI, which only says "expires in N days" or "expires on *date*".
+- **Deadline**, per member: the item's expiry by default; reset to `now + TTL(importance)` when I unarchive, and by a snooze as below; pushed back by my reading breaks. `must` items have no deadline. It is not a concept in the UI, which only says "expires in N days" or "expires on *date*".
 - **Unarchive**: from Archive or Browse, an archived item goes back to `unread` with a fresh deadline. It only affects me.
 - **Undo**: after Done or Not for me, the card offers Undo for a few seconds; the item goes back as it was, with the same deadline, or a fresh one if it has passed since. A second click does nothing.
 - **Snooze**: like Unarchive, on an item still `unread`: it stays, with a fresh deadline, of the instance's snooze duration if set, else the TTL. One that would push the deadline by less than an hour, or bring it closer, changes nothing and is not offered: it is a second click or a retry. It is how a member keeps an item they cannot read yet. Not offered on `must` items.
 - **Snooze count**, per member and item: up by one at each snooze that pushes the deadline. Unarchive and Undo do not count, and nothing resets it: archiving, unarchiving and moving the item keep it. It is the member's own: the others do not see it.
+- **Reading break**: a member says which day they are back, and their times to live wait from now until that day starts in their timezone. Nothing of theirs expires meanwhile, but for the exception below, and each deadline moves by the length of the break.
+  - From tomorrow to 365 days ahead. Starting a break while one is on changes its last day. Ending it early moves the deadlines only by the time it lasted. It ends on its own, with no job. Two breaks add up.
+  - What is added, snoozed or unarchived during the break has its whole time to live from the return. What expired before the break stays expired.
+  - It is one rule: a time to live does not run during its member's breaks. The breaks are stored, and the deadline is worked out from them when it is read (`effective` in `src/items.rs`, the only place that does); nothing is written on the items. So it also holds for a change of importance, a move, and the older items of a list joined during or after a break.
+  - The exception: an editor who lowers an item's importance can make it expire at once, during a break as at any time. The new time to live counts from the day the item was added, and may have been over before the break.
+  - The day of return stays the same when the member changes timezone: the break then ends as that day starts in the new one, or at once if it has started there.
+  - A break taken, changed or ended moves the member's deadlines but is not a change for `updated_since` (§2.6), which would show every item to the curators. A client that keeps its own deadlines reads the list again.
+  - The ranking counts the time left from the return, so the queue keeps its order. Countdowns, `expires:` and Last call tell the real time left, the rest of the break included.
+  - Other members' deadlines do not move. They see the items as `unread`, and nothing tells them that the member is away.
 - Statuses are independent: Alice archiving an item does not touch Bob's status.
 - A member joining a list sees existing items as `unread` if their expiry has not passed, `archived` (`expired`) otherwise.
 - `expired` is derived from the deadline at read time; no job writes it. For `updated_since` queries, an expiry counts as a change at the deadline moment.
@@ -201,11 +210,14 @@ SQLite, WAL mode. IDs are ULIDs (text) unless noted. Timestamps are UTC, RFC 333
 | status | TEXT | `unread`, `archived` (`expired` is derived, never stored) |
 | reason | TEXT NULL | `read` or `not_interesting` when archived |
 | archived_at | TEXT NULL | |
-| deadline | TEXT NULL | Overrides the item's expiry once set; NULL for must |
+| deadline | TEXT NULL | Overrides the item's expiry once set, reading breaks not counted; NULL for must |
+| reset_at | TEXT NULL | When `deadline` was set: earlier breaks do not move it. NULL for what 0.1.0 stored, then the item's `created_at` counts |
 | favourite | INTEGER | 0/1 |
 | note | TEXT NULL | Plain text |
 | snoozes | INTEGER | How many times I snoozed it (§2.4); 0 for what 0.1.0 stored, which did not count |
 | changed_at | TEXT | Any change to this row (the `updated_since` source) |
+
+**breaks**: a member's reading breaks (§2.4), kept once over, since they still count in the deadlines. `user_id` and `started_at` (PK together), `ends_at` (the return, or when it was ended early). Those of one member never overlap.
 
 **thumbnails**: `item_id` (PK), `mime`, `bytes` (BLOB, some tens of KiB), `created_at`. Deleted with the item.
 
@@ -243,6 +255,7 @@ Under `/api/v1`, JSON. Accepts a bearer token or a web session (with CSRF). A to
 | PUT | `/items/{id}/status` | viewer | My status: `{"status":"archived","reason":"read"\|"not_interesting"}`, or `{"status":"unread"}` to unarchive or snooze (which does nothing when it would add less than an hour) |
 | PUT | `/items/{id}/favourite` | viewer | `{"favourite": true\|false}` |
 | PUT | `/items/{id}/note` | viewer | `{"note": "…"}`; empty clears it |
+| GET / PUT / DELETE | `/break` | — | My reading break (§2.4), null when none is on; take one or change its last day by `{"back_on": "2027-01-11"}`, a day in my timezone (422 out of range); end it now, which does nothing without one |
 | GET | `/export` | — | My data as one JSON file (§8) |
 | GET / PATCH | `/me` | session | Account and preferences |
 | GET / POST / DELETE | `/tokens` | session | My tokens; the secret is shown once |
@@ -250,7 +263,7 @@ Under `/api/v1`, JSON. Accepts a bearer token or a web session (with CSRF). A to
 
 Outside the API, `GET /feeds/{secret}` serves a list as an Atom feed (§2.8). Feed addresses are made and removed on the list's page only, so a leaked token cannot make one.
 
-`session` means a logged-in browser only, never a token, so a leaked token cannot mint tokens or change the account.
+`session` means a logged-in browser only, never a token, so a leaked token cannot mint tokens or change the account. `/break` is open to tokens: like a status, it is about my queue, and does what snoozing every item would. As with statuses, no MCP tool sets it: those curate lists.
 
 Example add:
 
@@ -340,6 +353,8 @@ The options have a list select (all my lists, or one, by its id) and a sort sele
 
 **Unread** (home): a dice button next to the search box opens **Pick for me**, a popover with what helps me choose. "Surprise me" opens a random unread item, on Unread only. "I have 5, 10, 20 or 40 min": links that add `fits:` to the search, keeping its words, list and sort. The button shows on any search with `is:unread` that finds something, or with `fits:`, whatever its number, and is then marked. Items added since my last visit are marked New. By the search box, a summary line: "12 unread · 4 expire soon · 7 read this week"; with `fits:`, "17 of 20 min · 3 items without a length left out · No limit", whose link takes `fits:` out, and "Nothing fits in 20 minutes" when the rest of the search finds something. Before my first item ever, a short welcome line and an "Add a link" button that opens the add panel.
 
+**Reading break**: taken, changed and ended in Settings. While it is on, the summary line of Unread and Last call ends with "On a break until *date*", which leads there.
+
 **Last call**: what of my queue expires in the next 3 days, when cards start to offer Snooze, to snooze or archive. "4 expire soon", in the summary line of Unread, leads there with the same list; it counts by the page's own search, so the two agree. No sidebar entry. Each card says its time left, whatever it is, and offers Snooze, after which the card goes, and Not for me, in the place of Done, which archives it as `not_interesting` and offers Undo, after which the card is as before. Snooze is only there when it would push the deadline, and Snooze all when a card has Snooze. Where a snooze or a TTL is under 3 days, a snoozed item is back at the next load. Under two cards or more, Snooze all and Archive all; the second asks first, in a popover that needs no script. They act on the items the page showed, as long as they still expire soon for me: what was added since, or snoozed or archived elsewhere, is left alone. All of it in one transaction, then an alert says how many. With `fits:` typed in, the page and its buttons are about what fits. The API has no bulk call: an agent sets each status.
 
 **Archive**: Unarchive on each card.
@@ -368,7 +383,7 @@ The options have a list select (all my lists, or one, by its id) and a sort sele
 
 **Tags page**: every tag on items in my lists, in alphabetical order under its first letter, with how many items have it (archived included); a click opens Browse on `tag:`. From 20 tags, the 8 most used (on two items at least) come first, and a box narrows the tags while typing (with JavaScript).
 
-**Settings**: three tabs. Preferences: display name, layout (Cards, Dense list or Grid), theme, palette (each shown in its own colours), language, timezone (each with its current UTC offset), and a button to download my data (§8). Security: active sessions (named by browser and system, mine first), password (local accounts). Connections: API tokens (name, expiry; secret shown once, with a ready-to-paste MCP configuration and links to the documentation on agents; revoking asks first), bookmarklet. Here and in Administration, times are told from now ("2 hours ago"), exact on hover, and a save is confirmed.
+**Settings**: three tabs. Preferences: display name, layout (Cards, Dense list or Grid), theme, palette (each shown in its own colours), language, timezone (each with its current UTC offset); reading break (the day I am back; once on, until when, Change and End the break); and a button to download my data (§8). Security: active sessions (named by browser and system, mine first), password (local accounts). Connections: API tokens (name, expiry; secret shown once, with a ready-to-paste MCP configuration and links to the documentation on agents; revoking asks first), bookmarklet. Here and in Administration, times are told from now ("2 hours ago"), exact on hover, and a save is confirmed.
 
 **About page**: what délire is, its version, links to the source code and the licence, and the author attribution required by the licence (§11).
 

@@ -8,7 +8,6 @@ use axum::{
     http::header,
     response::{IntoResponse, Response},
 };
-use jiff::tz::TimeZone;
 use serde::Serialize;
 use utoipa::ToSchema;
 
@@ -162,7 +161,7 @@ pub async fn get_export(State(state): State<AppState>, user: User) -> Result<Res
             })
             .collect(),
     };
-    let today = now.to_zoned_datetime(TimeZone::get(&user.timezone).unwrap_or(TimeZone::UTC));
+    let today = now.to_zoned_datetime(user.zone());
     let file = today
         .strftime("attachment; filename=\"delire-%Y-%m-%d.json\"")
         .to_string();

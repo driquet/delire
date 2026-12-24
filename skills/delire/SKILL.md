@@ -35,7 +35,8 @@ For a run on a schedule. délire keeps no curation state: save the `as_of` value
 2. Call `list_items` with `include_states`, and with `updated_since` set to the `as_of` you saved last time (leave it out on the first run). Learn from what members did:
    - favourites, and archived as read: more like this;
    - archived as not interesting, or expired untouched: less like this;
-   - notes: follow them.
+   - notes: follow them;
+   - unread says nothing: they may be away, on a break during which their items wait.
 3. Go through the sources for what is new since your last run.
 4. Add at most 5 items, unless told otherwise. Fewer is better, and none is fine.
 5. Save the `as_of` from step 2 for next time.

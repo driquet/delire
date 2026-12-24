@@ -4,6 +4,7 @@ pub mod alerts;
 pub mod app;
 pub mod atom;
 pub mod auth;
+pub mod breaks;
 pub mod config;
 pub mod db;
 pub mod export;

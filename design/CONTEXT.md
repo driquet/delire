@@ -68,7 +68,7 @@ A member's unread items in a list, ranked for them; they can still expire. Shown
 _Avoid_: Pile, backlog, reading list
 
 **Deadline**:
-The moment an item expires for one member. It starts as the item's expiry and is reset when they unarchive or snooze it. Internal: the UI only says when the item expires.
+The moment an item expires for one member. It starts as the item's expiry and is reset when they unarchive or snooze it, and moves by the length of their reading breaks. Internal: the UI only says when the item expires.
 _Avoid_: Due date, TTL (the TTL is the duration, the deadline is the moment)
 
 **Unarchive**:
@@ -78,6 +78,10 @@ _Avoid_: Rescue, restore
 **Snooze**:
 A member keeping an unread item in their queue with a fresh deadline: the instance's snooze duration from now if one is set, else a full time to live. It never brings the deadline closer, and does nothing when it would add less than an hour. Each member's snoozes of an item are counted.
 _Avoid_: Postpone, remind
+
+**Reading break**:
+A time away that a member announces by the day they are back. Their times to live wait meanwhile, instead of running out, and new items start their time at the return; nobody else's deadlines move.
+_Avoid_: Pause, vacation mode, snooze all
 
 **Last call**:
 The items of a member's queue that expire in less than 3 days, on one page where they snooze each or archive it as not interesting, or all at once.

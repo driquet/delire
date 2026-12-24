@@ -271,6 +271,9 @@ async fn openapi_lists_endpoints() {
     assert!(doc["paths"]["/api/v1/items/{id}/note"]["put"].is_object());
     assert!(doc["paths"]["/api/v1/items/{id}/refresh"]["post"].is_object());
     assert!(doc["paths"]["/api/v1/tags"]["get"].is_object());
+    for method in ["get", "put", "delete"] {
+        assert!(doc["paths"]["/api/v1/break"][method].is_object());
+    }
     assert!(doc["paths"]["/api/v1/export"]["get"].is_object());
     assert!(doc["paths"]["/api/v1/items/{id}/feedback"].is_null());
     assert!(doc["paths"]["/api/v1/lists/{id}/feedback"].is_null());
@@ -3249,6 +3252,492 @@ async fn snoozes_at_the_same_time_count_once() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+/// The day `n` days from now, in UTC as users are at first.
+fn day(state: &AppState, n: i64) -> String {
+    (state.clock.now() + days(n)).to_string()[..10].to_owned()
+}
+
+impl Browser {
+    /// Takes a break, or changes it, through the API; returns when it ends.
+    async fn away_until(&mut self, day: &str) -> jiff::Timestamp {
+        let body = json!({"back_on": day});
+        let res = self.json(Method::PUT, "/api/v1/break", body, true).await;
+        assert_eq!(res.status, StatusCode::OK, "{}", res.body);
+        let taken = res.json();
+        assert_eq!(taken["back_on"], day);
+        assert_eq!(self.get("/api/v1/break").await.json(), taken);
+        time(&taken["ends_at"])
+    }
+
+    async fn end_break(&mut self) {
+        let res = self
+            .json(Method::DELETE, "/api/v1/break", json!({}), true)
+            .await;
+        assert_eq!(res.status, StatusCode::NO_CONTENT);
+        assert_eq!(self.get("/api/v1/break").await.json(), Value::Null);
+    }
+
+    async fn deadline(&mut self, id: &str) -> jiff::Timestamp {
+        time(&self.item(id).await["deadline"])
+    }
+
+    /// My status on an item, with the reason once archived.
+    async fn stand(&mut self, id: &str) -> String {
+        let item = self.item(id).await;
+        let reason = item["reason"].as_str();
+        reason.unwrap_or(item["status"].as_str().unwrap()).into()
+    }
+}
+
+#[tokio::test]
+async fn a_reading_break_moves_my_deadlines_and_no_one_elses() {
+    let state = state(Config::default()).await;
+    let app = router(state.clone());
+    let mut alice = setup(&app).await;
+    let list = default_list(&state, "alice").await;
+    let mut bob = bob(&app, &state, &list, "viewer").await;
+    let gone = add(&mut alice, &list, "Gone", "low").await;
+    let snoozed = add(&mut alice, &list, "Snoozed", "normal").await;
+    state.clock.advance(days(5));
+    let last = add(&mut alice, &list, "Last", "low").await;
+    // Its last hour.
+    state
+        .clock
+        .advance(days(5) - jiff::SignedDuration::from_hours(1));
+    let low = add(&mut alice, &list, "Low", "low").await;
+    let must = add(&mut alice, &list, "Must", "must").await;
+    // A row of mine without a deadline of its own, and a snooze of before breaks existed.
+    alice.favourite(&last, true).await;
+    alice.set_status(&snoozed, "unread").await;
+    sqlx::query("UPDATE statuses SET reset_at = NULL")
+        .execute(&state.db)
+        .await
+        .unwrap();
+    let start = state.clock.now();
+    let before = [
+        alice.deadline(&last).await,
+        alice.deadline(&low).await,
+        alice.deadline(&snoozed).await,
+    ];
+
+    let ends = alice.away_until(&day(&state, 20)).await;
+    assert_eq!(ends.to_string(), format!("{}T00:00:00Z", day(&state, 20)));
+    let length = ends.duration_since(start);
+    for (id, before) in [&last, &low, &snoozed].into_iter().zip(before) {
+        assert_eq!(alice.deadline(id).await, before + length);
+    }
+    assert_eq!(bob.deadline(&last).await, before[0]);
+    assert_eq!(bob.deadline(&low).await, before[1]);
+    assert_eq!(alice.item(&must).await["deadline"], Value::Null);
+    // What had expired does not come back.
+    assert_eq!(alice.stand(&gone).await, "expired");
+    assert_eq!(
+        alice.deadline(&gone).await + days(5),
+        start + jiff::SignedDuration::from_hours(1)
+    );
+
+    // Nothing expires meanwhile, for me. Curators see it unread, not expired untouched, nor in
+    // what changed; Bob's own expiry is there.
+    state.clock.advance(days(16));
+    let late = add(&mut alice, &list, "Late", "low").await;
+    assert_eq!(alice.stand(&last).await, "unread");
+    assert_eq!(alice.stand(&snoozed).await, "unread");
+    assert_eq!(bob.stand(&last).await, "expired");
+    let uri = format!("/api/v1/lists/{list}/items?q=title:Last&include=states");
+    let states = &bob.get(&uri).await.json()[0]["states"];
+    assert_eq!(states[0]["name"], "alice");
+    assert_eq!(
+        (&states[0]["status"], &states[0]["reason"]),
+        (&json!("unread"), &Value::Null)
+    );
+    assert_eq!(states[1]["reason"], "expired");
+    // Nothing says that I am away.
+    assert!(!states.to_string().contains("deadline") && !states.to_string().contains("break"));
+    // The sidebar counts them.
+    assert_eq!(alice.titles(&list, "").await.len(), 5);
+    assert!(alice.get("/").await.body.contains("5 unread"));
+    // Added during the break: its time starts at my return.
+    assert_eq!(alice.deadline(&late).await, ends + days(5));
+
+    // It ends on its own.
+    state.clock.advance(ends.duration_since(state.clock.now()));
+    assert_eq!(alice.get("/api/v1/break").await.json(), Value::Null);
+    assert_eq!(alice.stand(&last).await, "unread");
+    assert_eq!(
+        alice.deadline(&last).await,
+        ends + jiff::SignedDuration::from_hours(1)
+    );
+    let since = state.clock.now();
+    state.clock.advance(jiff::SignedDuration::from_hours(1));
+    assert_eq!(alice.stand(&last).await, "expired");
+    assert_eq!(alice.stand(&low).await, "unread");
+    // That expiry is a change at its own time, and Bob sees it.
+    let query = format!("updated_since={since}");
+    assert_eq!(bob.find(&list, &query).await, ["Last"]);
+    let archived = &alice.item(&last).await["archived_at"];
+    assert_eq!(time(archived), state.clock.now());
+}
+
+#[tokio::test]
+async fn a_break_can_be_ended_moved_and_taken_again() {
+    let state = state(Config::default()).await;
+    let app = router(state.clone());
+    let mut alice = setup(&app).await;
+    let list = default_list(&state, "alice").await;
+    // Without a break, ending one does nothing.
+    alice.end_break().await;
+    let low = add(&mut alice, &list, "Low", "low").await;
+    state.clock.advance(days(4));
+    let deadline = alice.deadline(&low).await;
+    let left = days(1);
+
+    // Longer, then shorter: one break, from its start to the last day given.
+    alice.away_until(&day(&state, 10)).await;
+    state.clock.advance(days(3));
+    let ends = alice.away_until(&day(&state, 30)).await;
+    assert_eq!(alice.deadline(&low).await, ends + left);
+    let ends = alice.away_until(&day(&state, 2)).await;
+    assert_eq!(alice.deadline(&low).await, ends + left);
+
+    // Ended early, it counts for the time it lasted. Again, nothing changes.
+    let new = add(&mut alice, &list, "New", "low").await;
+    alice.end_break().await;
+    assert_eq!(alice.deadline(&low).await, deadline + days(3));
+    assert_eq!(alice.deadline(&new).await, state.clock.now() + days(5));
+    state.clock.advance(jiff::SignedDuration::from_hours(12));
+    alice.end_break().await;
+    assert_eq!(alice.deadline(&low).await, deadline + days(3));
+
+    // Another break adds to the first, also one that starts and ends at once.
+    alice.away_until(&day(&state, 5)).await;
+    alice.end_break().await;
+    assert_eq!(alice.deadline(&low).await, deadline + days(3));
+    let ends = alice.away_until(&day(&state, 5)).await;
+    assert_eq!(alice.deadline(&low).await, ends + days(1) / 2);
+    state
+        .clock
+        .advance(ends.duration_since(state.clock.now()) + days(1) / 2);
+    assert_eq!(alice.stand(&low).await, "expired");
+    // A break does not revive it.
+    alice.away_until(&day(&state, 5)).await;
+    assert_eq!(alice.stand(&low).await, "expired");
+    assert_eq!(alice.stand(&new).await, "unread");
+}
+
+#[tokio::test]
+async fn what_i_do_during_a_break_counts_from_my_return() {
+    let state = state(Config::default()).await;
+    let app = router(state.clone());
+    let mut alice = setup(&app).await;
+    let list = default_list(&state, "alice").await;
+    let low = add(&mut alice, &list, "Low", "low").await;
+    let other = add(&mut alice, &list, "Other", "normal").await;
+    let done = add(&mut alice, &list, "Done", "low").await;
+    alice.set_status(&done, "read").await;
+    // An earlier break, over before what follows: it must not count again.
+    alice.away_until(&day(&state, 2)).await;
+    state.clock.advance(days(3));
+    let ends = alice.away_until(&day(&state, 10)).await;
+    state.clock.advance(days(6));
+
+    // A snooze gives a whole time to live from the return; a second one, days later, nothing.
+    alice.set_status(&low, "unread").await;
+    let item = alice.item(&low).await;
+    assert_eq!(
+        (time(&item["deadline"]), &item["snoozes"]),
+        (ends + days(5), &json!(1))
+    );
+    state.clock.advance(days(1));
+    alice.set_status(&low, "unread").await;
+    assert_eq!(alice.item(&low).await["snoozes"], 1);
+    // So does Unarchive.
+    alice.set_status(&done, "unread").await;
+    assert_eq!(alice.deadline(&done).await, ends + days(5));
+    // Archived and starred, it keeps that deadline.
+    alice.set_status(&done, "read").await;
+    alice.favourite(&done, true).await;
+    assert_eq!(alice.deadline(&done).await, ends + days(5));
+
+    // Raised by someone, an item gets the longer time, both breaks counted.
+    let before = alice.deadline(&other).await;
+    let patch = json!({"importance": "high"});
+    alice
+        .json(
+            Method::PATCH,
+            &format!("/api/v1/items/{other}"),
+            patch,
+            true,
+        )
+        .await;
+    assert_eq!(alice.deadline(&other).await, before + days(16));
+    assert!(before > ends);
+    // Moved, it keeps it, even to a list I joined during the break.
+    let papers = alice.create_list(json!({"name": "Papers"})).await;
+    let patch = json!({"list_id": papers});
+    alice
+        .json(
+            Method::PATCH,
+            &format!("/api/v1/items/{other}"),
+            patch,
+            true,
+        )
+        .await;
+    assert_eq!(alice.deadline(&other).await, before + days(16));
+
+    // Back early: whatever was reset moves with the return.
+    alice.end_break().await;
+    let now = state.clock.now();
+    assert_eq!(alice.deadline(&low).await, now + days(5));
+    // A break after a snooze moves it as well.
+    state.clock.advance(days(1));
+    let ends = alice.away_until(&day(&state, 4)).await;
+    let length = ends.duration_since(state.clock.now());
+    assert_eq!(alice.deadline(&low).await, now + days(5) + length);
+    // Undo gives that deadline back, the break included.
+    state.clock.advance(days(2));
+    alice.set_status(&low, "read").await;
+    let undo = [("status", "unread"), ("undo", "true")];
+    let res = alice.post(&format!("/items/{low}/status"), &undo).await;
+    assert_eq!(res.status, StatusCode::SEE_OTHER);
+    assert_eq!(alice.stand(&low).await, "unread");
+    assert_eq!(alice.deadline(&low).await, now + days(5) + length);
+}
+
+#[tokio::test]
+async fn the_queue_keeps_its_order_during_a_break_and_last_call_tells_the_time() {
+    let state = state(Config::default()).await;
+    let app = router(state.clone());
+    let mut alice = setup(&app).await;
+    let list = default_list(&state, "alice").await;
+    let old = add(&mut alice, &list, "Old", "normal").await;
+    state.clock.advance(days(9));
+    add(&mut alice, &list, "Low", "low").await;
+    add(&mut alice, &list, "High", "high").await;
+    let hour = jiff::SignedDuration::from_hours(1);
+    state.clock.advance(days(2) + hour);
+    // Under 3 days of 14 left weigh less than as much of 5 at half the weight.
+    let order = ["High", "Low", "Old"];
+    assert_eq!(alice.titles(&list, "score").await, order);
+    assert!(alice.get("/").await.body.contains("2 expire soon"));
+
+    let ends = alice.away_until(&day(&state, 15)).await;
+    assert_eq!(alice.titles(&list, "score").await, order);
+    assert_eq!(
+        alice.titles(&list, "importance").await,
+        ["High", "Old", "Low"]
+    );
+    assert_eq!(alice.find(&list, "q=is:unread+fits:5").await, ["High"]);
+    // The page picks by that order too: each item takes 5 minutes, and Old would come before Low
+    // if the break counted as time left.
+    let page = alice.get("/?q=is:unread+fits:10").await.body;
+    assert!(page.contains(">High</a>") && page.contains(">Low</a>") && !page.contains(">Old</a>"));
+    let home = alice.get("/").await.body;
+    assert!(home.contains("0 expire soon") && !home.contains(">Snooze<"));
+    assert!(alice.find(&list, "q=expires:%3C7d").await.is_empty());
+    let to_return = ends.duration_since(state.clock.now());
+    state.clock.advance(to_return - hour / 2);
+    assert_eq!(alice.titles(&list, "score").await, order);
+
+    // Close to the return, what expires soon after it shows, with the real time left.
+    let page = alice.get("/?q=expires:%3C3d").await.body;
+    assert!(page.contains("On a break until") && page.contains(&ends.to_string()[..10]));
+    assert_eq!(page.matches(">Snooze<").count(), 2);
+    let left = alice.deadline(&old).await.duration_since(state.clock.now());
+    let expected = format!("expires in {} days", (left.as_secs_f64() / 86400.0).round());
+    assert!(page.contains(&expected), "{expected}");
+    alice.end_break().await;
+    assert_eq!(alice.titles(&list, "score").await, order);
+}
+
+#[tokio::test]
+async fn a_break_is_taken_changed_and_ended_on_the_pages() {
+    let state = state(Config::default()).await;
+    let app = router(state.clone());
+    let mut alice = setup(&app).await;
+    let settings = alice.get("/settings").await.body;
+    assert!(settings.contains("Reading break") && settings.contains(">Start the break<"));
+    let (first, last) = (day(&state, 1), day(&state, 365));
+    let field = format!(r#"name="back_on" type="date" min="{first}" max="{last}""#);
+    assert!(settings.contains(&field), "{field}");
+    assert!(!settings.contains("End the break"));
+    assert!(!alice.get("/").await.body.contains("On a break"));
+
+    let back = day(&state, 8);
+    let res = alice
+        .post_raw("/settings/break", &[("back_on", &back)])
+        .await;
+    assert_eq!(res.status, StatusCode::FORBIDDEN);
+    let res = alice.post("/settings/break", &[("back_on", "soon")]).await;
+    assert_eq!(res.status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert!(res.body.contains("Give the day you are back"));
+    let res = alice.post("/settings/break", &[("back_on", &back)]).await;
+    assert_eq!(res.location(), "/settings?saved");
+
+    let says = format!("On a break until {back}<");
+    let settings = alice.get("/settings").await.body;
+    assert!(settings.contains(&says) && settings.contains(&format!(r#"value="{back}""#)));
+    assert!(settings.contains("End the break"));
+    let list = default_list(&state, "alice").await;
+    for page in [
+        "/",
+        &format!("/?list={list}"),
+        "/?q=is:unread+fits:5",
+        "/?q=expires:%3C3d",
+    ] {
+        let link = format!(r#"<a href="/settings#break">{says}"#);
+        assert!(alice.get(page).await.body.contains(&link), "{page}");
+    }
+    assert!(!alice.get("/?q=is:archived").await.body.contains(&says));
+
+    let res = alice.post_raw("/settings/break/end", &[]).await;
+    assert_eq!(res.status, StatusCode::FORBIDDEN);
+    let res = alice.post("/settings/break/end", &[]).await;
+    assert_eq!(res.location(), "/settings?saved");
+    assert!(!alice.get("/").await.body.contains(&says));
+}
+
+#[tokio::test]
+async fn a_break_ends_as_the_day_starts_where_i_am() {
+    let state = state(Config::default()).await;
+    let app = router(state.clone());
+    let mut alice = setup(&app).await;
+    let zone = json!({"timezone": "Pacific/Kiritimati"});
+    alice.json(Method::PATCH, "/api/v1/me", zone, true).await;
+    let here = |n: i64| {
+        let there = state.clock.now() + jiff::SignedDuration::from_hours(14) + days(n);
+        there.to_string()[..10].to_owned()
+    };
+    for bad in [
+        "",
+        "soon",
+        "2026-02-30",
+        &here(0),
+        &here(-1),
+        &here(366),
+        "9999-12-31",
+        &format!("{}T10:00", here(3)),
+    ] {
+        let body = json!({"back_on": bad});
+        let res = alice.json(Method::PUT, "/api/v1/break", body, true).await;
+        assert_eq!(res.status, StatusCode::UNPROCESSABLE_ENTITY, "{bad:?}");
+        assert!(res.json()["error"].as_str().unwrap().contains("YYYY-MM-DD"));
+    }
+    assert_eq!(alice.get("/api/v1/break").await.json(), Value::Null);
+    alice.away_until(&here(365)).await;
+    let ends = alice.away_until(&here(1)).await;
+    // Midnight there is 10:00 the day before in UTC.
+    let midnight: jiff::Timestamp = format!("{}T00:00:00+14:00", here(1)).parse().unwrap();
+    assert_eq!(ends, midnight);
+}
+
+#[tokio::test]
+async fn the_day_i_am_back_stays_when_i_change_timezone() {
+    let state = state(Config::default()).await;
+    let app = router(state.clone());
+    let mut alice = setup(&app).await;
+    let list = default_list(&state, "alice").await;
+    let low = add(&mut alice, &list, "Low", "low").await;
+    let deadline = alice.deadline(&low).await;
+    let start = state.clock.now();
+    let back = day(&state, 3);
+    alice.away_until(&back).await;
+    // West, east, and a change that is not one.
+    for (zone, offset) in [
+        ("Pacific/Honolulu", "-10:00"),
+        ("Pacific/Kiritimati", "+14:00"),
+        ("Pacific/Kiritimati", "+14:00"),
+    ] {
+        let patch = json!({"timezone": zone});
+        let res = alice.json(Method::PATCH, "/api/v1/me", patch, true).await;
+        assert_eq!(res.status, StatusCode::OK);
+        let taken = alice.get("/api/v1/break").await.json();
+        assert_eq!(taken["back_on"], back, "{zone}");
+        let midnight: jiff::Timestamp = format!("{back}T00:00:00{offset}").parse().unwrap();
+        assert_eq!(time(&taken["ends_at"]), midnight, "{zone}");
+        let settings = alice.get("/settings").await.body;
+        assert!(settings.contains(&format!(r#"value="{back}""#)), "{zone}");
+        let length = midnight.duration_since(start);
+        assert_eq!(alice.deadline(&low).await, deadline + length, "{zone}");
+    }
+    // Back tomorrow in Honolulu, a day that has started in Kiritimati: the break ends now.
+    let patch = json!({"timezone": "Pacific/Honolulu"});
+    alice.json(Method::PATCH, "/api/v1/me", patch, true).await;
+    let there = state.clock.now() - jiff::SignedDuration::from_hours(10) + days(1);
+    alice.away_until(&there.to_string()[..10]).await;
+    state.clock.advance(jiff::SignedDuration::from_secs(1));
+    let patch = json!({"timezone": "Pacific/Kiritimati"});
+    alice.json(Method::PATCH, "/api/v1/me", patch, true).await;
+    assert_eq!(alice.get("/api/v1/break").await.json(), Value::Null);
+    let lasted = jiff::SignedDuration::from_secs(1);
+    assert_eq!(alice.deadline(&low).await, deadline + lasted);
+}
+
+#[tokio::test]
+async fn a_token_takes_a_break_for_its_own_user() {
+    let state = state(Config::default()).await;
+    let app = router(state.clone());
+    let mut alice = setup(&app).await;
+    let list = default_list(&state, "alice").await;
+    let mut bob = bob(&app, &state, &list, "viewer").await;
+    let token = bob.new_token(json!({"name": "T"})).await;
+    let uri = "/api/v1/break";
+    let body = json!({"back_on": day(&state, 3)});
+    assert_eq!(get(app.clone(), uri).await.status, StatusCode::UNAUTHORIZED);
+    // From a browser it needs the CSRF token.
+    for method in [Method::PUT, Method::DELETE] {
+        let res = bob.json(method, uri, body.clone(), false).await;
+        assert_eq!(res.status, StatusCode::FORBIDDEN);
+    }
+    let res = bearer(&app, Method::PUT, uri, &token, Some(body.clone())).await;
+    assert_eq!(res.json()["back_on"], body["back_on"]);
+    let seen = bearer(&app, Method::GET, uri, &token, None).await;
+    assert_eq!(seen.json(), res.json());
+    assert_eq!(bob.get(uri).await.json(), res.json());
+    assert_eq!(alice.get(uri).await.json(), Value::Null);
+    alice.end_break().await;
+    assert_eq!(bob.get(uri).await.json(), res.json());
+    let res = bearer(&app, Method::DELETE, uri, &token, None).await;
+    assert_eq!(res.status, StatusCode::NO_CONTENT);
+    assert_eq!(bob.get(uri).await.json(), Value::Null);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn breaks_taken_at_the_same_time_are_one() {
+    // On a file, as in memory there is a single connection.
+    let dir = std::env::temp_dir().join(format!("delire-breaks-{}", ulid::Ulid::generate()));
+    let mut state = AppState::new(db::open(&dir).await.unwrap(), Config::default());
+    state.fetcher = Fetcher::stub();
+    state.clock = Clock::frozen();
+    let app = router(state.clone());
+    let mut alice = setup(&app).await;
+    let token = alice.new_token(json!({"name": "T"})).await;
+    let breaks = async || -> i64 {
+        let count = sqlx::query_scalar("SELECT COUNT(*) FROM breaks");
+        count.fetch_one(&state.db).await.unwrap()
+    };
+    for round in 1..=3 {
+        for (method, done) in [
+            (Method::PUT, StatusCode::OK),
+            (Method::DELETE, StatusCode::NO_CONTENT),
+        ] {
+            let calls = (1..=8).map(|n| {
+                let body = json!({"back_on": day(&state, n)});
+                let (app, token, method) = (app.clone(), token.clone(), method.clone());
+                tokio::spawn(async move {
+                    bearer(&app, method, "/api/v1/break", &token, Some(body)).await
+                })
+            });
+            for call in calls.collect::<Vec<_>>() {
+                assert_eq!(call.await.unwrap().status, done);
+            }
+            assert_eq!(breaks().await, round);
+        }
+        state.clock.advance(days(1));
+    }
+    state.db.close().await;
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 #[tokio::test]
 async fn an_item_snoozed_three_times_says_so() {
     let state = state(Config::default()).await;
@@ -3585,6 +4074,15 @@ async fn updated_since_reports_edits_statuses_and_expiries() {
     found.sort();
     assert_eq!(found, ["edited", "expiring", "read"]);
     assert_eq!(bob.find(&list, &since(state.clock.now())).await.len(), 0);
+
+    // Archived by every member, it does not come back as its deadline passes.
+    let done = id(&alice.add_item(&list, add("done")).await.json());
+    alice.set_status(&done, "read").await;
+    bob.set_status(&done, "not_interesting").await;
+    let t = state.clock.now();
+    state.clock.advance(days(14));
+    assert_eq!(alice.stand(&done).await, "read");
+    assert!(alice.find(&list, &since(t)).await.is_empty());
 
     // Fractional seconds and offsets are accepted.
     let res = alice

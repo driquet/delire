@@ -10,6 +10,8 @@ What changes for the people who use or run délire, newest version first. Versio
 - **Last call**: "4 expire soon", above your queue, leads to what expires in the next 3 days, to snooze or archive one by one or all at once. In a search, `expires:<7d` filters on the time left, and the new sort "Expires first" goes by it (`sort=expires` in the API).
 - **Snoozes are counted**, for you alone, from this version on: from the third, an item says "snoozed 3 times". The API and your exported data have the count, as `snoozes`. A snooze that would add less than an hour now does nothing.
 - **Undo**, after Done or Not for me, puts an item back with the time it had left. It used to start its time again.
+- **Reading break**: before a holiday, give the day you are back, under Settings, Preferences. Your items wait instead of expiring, and what is added meanwhile starts its time at your return. Other members are not affected, nor told. In the API: `/api/v1/break`.
+- `updated_since` no longer lists an item again at its expiry date when every member had archived it.
 
 ## 0.1.0
 

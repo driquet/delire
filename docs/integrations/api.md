@@ -56,6 +56,21 @@ curl -X PUT -H "Authorization: Bearer $DELIRE_TOKEN" -H "Content-Type: applicati
 
 The other reason is `not_interesting`. `{"status": "unread"}` unarchives, or snoozes an unread item. A snooze that would add less than an hour changes nothing, so a retried snooze is safe. A retried unarchive is too, unless the instance's snooze is longer than the item's time to live: it then counts as a snooze. An item's `snoozes` says how many times you snoozed it.
 
+## Take a break
+
+While you are away, your items wait instead of expiring:
+
+```sh
+curl -X PUT -H "Authorization: Bearer $DELIRE_TOKEN" -H "Content-Type: application/json" \
+  -d '{"back_on": "2027-01-11"}' "$DELIRE_URL/api/v1/break"
+```
+
+`back_on` is a day in your account's time zone, from tomorrow to 365 days from now. Send another to change it. `GET` returns the break, or `null` when none is on, and `DELETE` ends it now.
+
+Starting, changing or ending a break moves the `deadline` of your items, but puts nothing in `updated_since`: if you keep deadlines, read the lists again after it. An item whose importance is lowered can still expire during a break, since its new time counts from the day it was added.
+
+An item's `deadline` counts your breaks; its `expires_at`, the same for every member, does not.
+
 ## Every endpoint
 
 Your instance describes its whole API, with every field, in an OpenAPI document at `/api/v1/openapi.json`. Open it with any OpenAPI viewer.
