@@ -35,6 +35,10 @@ pub enum Word {
     Newer(SignedDuration),
     /// Added more than this long ago.
     Older(SignedDuration),
+    /// Takes less than this many minutes.
+    Shorter(i64),
+    /// Takes more than this many minutes.
+    Longer(i64),
     /// Title, URL, source or tags contain.
     Text(String),
 }
@@ -49,6 +53,9 @@ pub struct Term {
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct Search {
     pub terms: Vec<Term>,
+    /// `fits:20`: of the items the terms keep, those to read in this many minutes. Not a term: it
+    /// depends on the items together. The smallest if given twice.
+    pub fits: Option<i64>,
     /// Unknown filters, or filters with an unknown value, as typed.
     pub unknown: Vec<String>,
 }
@@ -60,34 +67,38 @@ struct Token {
     phrase: bool,
 }
 
-/// Splits on whitespace outside double quotes. An unterminated quote runs to the end.
-fn tokens(q: &str) -> Vec<Token> {
-    let mut out = Vec::new();
-    let mut token = String::new();
-    let (mut inside, mut phrase) = (false, false);
-    for c in q.chars() {
-        match c {
-            '"' => {
-                phrase |= !token.contains(':');
-                inside = !inside;
-            }
-            c if c.is_whitespace() && !inside => {
-                if !token.is_empty() {
-                    let text = std::mem::take(&mut token);
-                    out.push(Token { text, phrase });
-                }
-                phrase = false;
-            }
-            c => token.push(c),
-        }
-    }
-    if !token.is_empty() {
-        out.push(Token {
-            text: token,
-            phrase,
-        });
-    }
-    out
+/// Splits on whitespace outside double quotes, which stay. An unterminated quote runs to the end.
+fn words(q: &str) -> impl Iterator<Item = &str> {
+    let mut inside = false;
+    q.split(move |c: char| {
+        inside ^= c == '"';
+        c.is_whitespace() && !inside
+    })
+    .filter(|word| !word.is_empty())
+}
+
+fn tokens(q: &str) -> impl Iterator<Item = Token> {
+    words(q)
+        .map(|word| Token {
+            text: word.replace('"', ""),
+            phrase: word.split(':').next().is_some_and(|s| s.contains('"')),
+        })
+        .filter(|token| !token.text.is_empty())
+}
+
+/// A whole number: digits only, as `parse` alone would take `+7`.
+fn whole(n: &str) -> Option<u32> {
+    let digits = n.bytes().all(|b| b.is_ascii_digit());
+    digits.then(|| n.parse().ok())?
+}
+
+/// `<20` or `>20`, in minutes.
+fn length(value: &str) -> Option<Word> {
+    let (word, n): (fn(i64) -> Word, _) = match value.strip_prefix('<') {
+        Some(rest) => (Word::Shorter, rest),
+        None => (Word::Longer, value.strip_prefix('>')?),
+    };
+    Some(word(whole(n)?.into()))
 }
 
 /// `<7d` or `>2w`: `<` or `>`, a whole number, then h (hours), d (days) or w (weeks).
@@ -99,13 +110,9 @@ fn age(value: &str) -> Option<Word> {
     let (n, hours) = [('h', 1), ('d', 24), ('w', 7 * 24)]
         .into_iter()
         .find_map(|(unit, hours)| Some((value.strip_suffix(unit)?, hours)))?;
-    // `parse` alone would take `+7`.
-    if !n.bytes().all(|b| b.is_ascii_digit()) {
-        return None;
-    }
     // A u32 of weeks is far within a SignedDuration.
-    let n: u32 = n.parse().ok()?;
-    Some(word(SignedDuration::from_hours(i64::from(n) * hours)))
+    let n = i64::from(whole(n)?);
+    Some(word(SignedDuration::from_hours(n * hours)))
 }
 
 /// The filter `name:value`, or None for an unknown name or value.
@@ -130,6 +137,7 @@ fn filter(name: &str, value: &str) -> Option<Word> {
         "type" => Word::Type(ItemType::ALL.into_iter().find(|t| t.code() == value)?),
         "has" if value == "note" => Word::HasNote,
         "age" => age(&value)?,
+        "length" => length(&value)?,
         _ if value.is_empty() => return None,
         "tag" => Word::Tag(value),
         "title" => Word::Title(value),
@@ -154,6 +162,15 @@ pub fn parse(q: &str) -> Search {
                     && !name.is_empty()
                     && name.bytes().all(|b| b.is_ascii_lowercase()) =>
             {
+                // Excluding a pick has no clear meaning, so `-fits:20` is unknown.
+                if name == "fits"
+                    && !not
+                    && let Some(n) = whole(value).filter(|n| *n > 0)
+                {
+                    let n = i64::from(n);
+                    search.fits = Some(search.fits.map_or(n, |f| f.min(n)));
+                    continue;
+                }
                 match filter(name, value) {
                     Some(word) => word,
                     None => {
@@ -168,6 +185,14 @@ pub fn parse(q: &str) -> Search {
         search.terms.push(Term { not, word });
     }
     search
+}
+
+/// `q` without its `fits:` filters, the rest as typed.
+pub fn without_fits(q: &str) -> String {
+    words(q)
+        .filter(|word| !word.to_lowercase().starts_with("fits:"))
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
 #[cfg(test)]
@@ -187,7 +212,8 @@ mod tests {
         let s = parse(
             "is:unread is:archived is:fav is:new reason:read reason:not_interesting \
              reason:expired importance:must tag:NLP source:arXiv by:Alice \
-             is:tagged has:note type:Paper title:Rust url:https://x.org age:<36h age:>2w",
+             is:tagged has:note type:Paper title:Rust url:https://x.org age:<36h age:>2w \
+             length:<20 length:>5",
         );
         assert_eq!(
             s.terms.into_iter().map(|t| t.word).collect::<Vec<_>>(),
@@ -210,6 +236,8 @@ mod tests {
                 Word::Url("https://x.org".into()),
                 Word::Newer(SignedDuration::from_hours(36)),
                 Word::Older(SignedDuration::from_hours(14 * 24)),
+                Word::Shorter(20),
+                Word::Longer(5),
             ]
         );
         assert!(s.unknown.is_empty());
@@ -272,6 +300,16 @@ mod tests {
             "age:<1.5d",
             "age:<7é",
             "age:<99999999999w",
+            "length:20",
+            "length:<",
+            "length:<20m",
+            "length:>-1",
+            "fits:",
+            "fits:0",
+            "fits:+5",
+            "fits:20m",
+            "fits:99999999999",
+            "-fits:20",
         ] {
             assert_eq!(parse(bad).unknown, [bad]);
         }
@@ -283,5 +321,19 @@ mod tests {
             parse("\"https://x.org\"").terms,
             [t(false, text("https://x.org"))]
         );
+    }
+
+    #[test]
+    fn fits() {
+        let s = parse("fits:20 is:unread FITS:10");
+        assert_eq!(s.fits, Some(10));
+        assert_eq!(s.terms, [t(false, Word::Is(Is::Unread))]);
+        assert_eq!(parse("\"fits:20\"").fits, None);
+
+        assert_eq!(
+            without_fits("Fits:20  is:unread \"a fits:5  b\" fits:x -\"to the end"),
+            "is:unread \"a fits:5  b\" -\"to the end"
+        );
+        assert_eq!(without_fits("fits:20"), "");
     }
 }

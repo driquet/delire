@@ -26,8 +26,10 @@ The search is in the page's address, so you can bookmark it.
 | `source:arxiv` | Source contains |
 | `by:alice` | Display name of who added it contains |
 | `age:<7d`, `age:>2w` | Added less, or more, than that long ago, in hours (`h`), days (`d`) or weeks (`w`) |
+| `length:<20`, `length:>20` | Takes less, or more, than that many minutes |
+| `fits:20` | [What to read in 20 minutes](items.md#i-have-20-minutes) |
 
-A filter délire does not know is named under the box and ignored.
+A filter délire does not know is named under the box and ignored. An item without a length matches neither `length:<20` nor `length:>20`.
 
 ## Examples
 
@@ -36,4 +38,5 @@ A filter délire does not know is named under the box and ignored.
 | `is:unread type:video` | Videos to watch |
 | `reason:expired importance:high` | What mattered and slipped away |
 | `is:fav tag:nlp age:<4w` | Recent favourites on a topic |
+| `is:unread tag:nlp fits:30` | Half an hour on a topic |
 | `source:"example lab" -is:archived` | What is left to read from one source |

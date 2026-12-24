@@ -495,8 +495,11 @@ pub struct ItemsQuery {
     /// `reason:read|not_interesting|expired`, `importance:must|high|normal|low`, `tag:`,
     /// `is:tagged`, `has:note` (my own), `type:article|paper|post|video|rss|other`, `title:`,
     /// `url:`, `source:` and `by:` (display name) (contain), `age:<7d` and `age:>2w` (time since
-    /// added: a whole number of `h`, `d` or `w`; percent-encode `<` and `>`). My queue is
-    /// `is:unread`.
+    /// added: a whole number of `h`, `d` or `w`; percent-encode `<` and `>`), `length:<20` and
+    /// `length:>20` (`read_minutes`; an item without one matches neither). `fits:20` picks what
+    /// to read in 20 minutes among what the rest of the search finds: by score whatever the
+    /// sort, skipping items too long for the time left and those without `read_minutes`. My
+    /// queue is `is:unread`.
     #[serde(default)]
     q: String,
     /// RFC 3339. Only items whose fields or any member's status, favourite or note changed
@@ -513,6 +516,8 @@ pub struct ItemsQuery {
 #[derive(Debug, Default)]
 struct Filter {
     terms: Vec<Term>,
+    /// Minutes to fill with the items the rest keeps.
+    fits: Option<i64>,
     updated_since: Option<Timestamp>,
     sort: Sort,
     /// `include=states`.
@@ -556,6 +561,8 @@ impl Filter {
                 Word::By(s) => adder.is_some_and(|a| contains(a, s)),
                 Word::Newer(d) => age() < *d,
                 Word::Older(d) => age() > *d,
+                Word::Shorter(n) => item.read_minutes.is_some_and(|m| m < *n),
+                Word::Longer(n) => item.read_minutes.is_some_and(|m| m > *n),
                 Word::Text(s) => [&item.title, &item.url]
                     .into_iter()
                     .chain(&item.source)
@@ -583,6 +590,7 @@ impl ItemsQuery {
         let search = search::parse(&self.q);
         let filter = Filter {
             terms: search.terms,
+            fits: search.fits,
             updated_since,
             sort: self.sort.unwrap_or_default(),
             states,
@@ -1101,7 +1109,31 @@ async fn items_for(
         // RFC 3339 in UTC to the second, so the text sorts by time; None sorts last.
         Sort::Archived => views.sort_by(|(a, _), (b, _)| b.archived_at.cmp(&a.archived_at)),
     }
+    if let Some(minutes) = filter.fits {
+        fit(&mut views, minutes, now);
+    }
     Ok(views)
+}
+
+/// Keeps what to read in `minutes`, in the order given: from the best score down, whatever fits
+/// in the time left. Items without a length go.
+fn fit(views: &mut Vec<(ItemView, String)>, minutes: i64, now: Timestamp) {
+    let mut ranked: Vec<usize> = (0..views.len()).collect();
+    ranked.sort_by(|&a, &b| {
+        let (a, b) = (&views[a].0, &views[b].0);
+        let newest = || (&b.item.created_at, &b.item.id).cmp(&(&a.item.created_at, &a.item.id));
+        b.score(now).total_cmp(&a.score(now)).then_with(newest)
+    });
+    let mut left = minutes;
+    let mut fits = vec![false; views.len()];
+    for i in ranked {
+        if let Some(m) = views[i].0.item.read_minutes.filter(|m| *m <= left) {
+            left -= m;
+            fits[i] = true;
+        }
+    }
+    let mut fits = fits.into_iter();
+    views.retain(|_| fits.next().expect("one for each"));
 }
 
 /// The filter of a search with known words, `is:unread` (my queue) for one, in no order.
@@ -2227,7 +2259,8 @@ impl Card {
 }
 
 /// What a search on `/` is, by its words: Unread, Favourites and Archive are the search of
-/// their filter alone; anything else is Browse. It names the page and picks its default sort.
+/// their filter alone, with or without `fits:`; anything else is Browse. It names the page and
+/// picks its default sort.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Page {
     Unread,
@@ -2238,7 +2271,7 @@ pub enum Page {
 
 impl Page {
     pub(crate) fn of(q: &str) -> Page {
-        match q.trim() {
+        match search::without_fits(q).as_str() {
             "is:unread" => Page::Unread,
             "is:fav" => Page::Favourites,
             "is:archived" => Page::Archive,
@@ -2304,9 +2337,20 @@ struct HomePage {
     error: Option<&'static str>,
     /// My queue is empty and none of my lists has ever had an item.
     welcome: bool,
-    /// On Unread: "N unread · N expire this week · N read this week".
+    /// On Unread: "N unread · N expire this week · N read this week". With `fits:`, on any page:
+    /// "N of N min", and how many items have no length.
     summary: Option<String>,
+    /// The minutes of `fits:`.
+    fits: Option<i64>,
+    /// On my queue, or with `fits:`: each of [`TIMES`] in words, the same search in that time,
+    /// and whether it is the one picked. With `fits:`, the last one takes it out.
+    times: Vec<(String, String, bool)>,
+    /// What to say without cards.
+    empty: String,
 }
+
+/// The minutes offered to read in; the search takes any number.
+const TIMES: [i64; 4] = [5, 10, 20, 40];
 
 /// The Unread summary of `queue`, my unread items (in `list_id` if picked): how many, how many
 /// expire in the next 7 days, and how many I archived as read in the last 7.
@@ -2382,14 +2426,34 @@ async fn home_page(
         sort: Some(query.sort.unwrap_or(page.sort())),
         ..ItemsQuery::default()
     };
-    let (filter, unknown) = items_query.filter().expect("only q and sort are set");
+    let (mut filter, unknown) = items_query.filter().expect("only q and sort are set");
     let picked = Some(query.list.as_str()).filter(|l| !l.is_empty());
     // An unknown list shows nothing, like one with no items: its existence does not leak.
     let now = state.clock.now();
     let seen = previous_visit(&state.db, &user.id).await?;
     let named = lists.len() > 1 && picked.is_none();
-    let views = items_for(&state.db, &user.id, picked, &filter, now).await?;
+    // Taken out, to see what it leaves out.
+    let fits = filter.fits.take();
+    let mut views = items_for(&state.db, &user.id, picked, &filter, now).await?;
+    let empty = match fits {
+        Some(n) if !views.is_empty() => ctx.lang.t_n("fits-nothing", n),
+        _ if page == Page::Unread => ctx.t("home-empty"),
+        _ => ctx.t("browse-empty"),
+    };
     let summary = match page {
+        _ if let Some(minutes) = fits => {
+            let unknown = views.iter().filter(|(v, _)| v.item.read_minutes.is_none());
+            let unknown = unknown.count() as i64;
+            fit(&mut views, minutes, now);
+            let taken: i64 = views.iter().filter_map(|(v, _)| v.item.read_minutes).sum();
+            let (taken, minutes) = (taken.to_string(), minutes.to_string());
+            let args = [("taken", taken.as_str()), ("minutes", minutes.as_str())];
+            let mut parts = vec![ctx.lang.t_args("fits-taken", &args)];
+            if unknown > 0 {
+                parts.push(ctx.lang.t_n("fits-no-length", unknown));
+            }
+            Some(parts.join(" · "))
+        }
         Page::Unread => Some(summary(state, &user.id, picked, &views, ctx.lang, now).await?),
         _ => None,
     };
@@ -2430,6 +2494,28 @@ async fn home_page(
         None => StatusCode::OK,
     };
     let summary = summary.filter(|_| !welcome);
+    let rest = search::without_fits(&q);
+    let href = |q: &str| {
+        let sort = query.sort.map(|s| format!("&sort={}", s.code()));
+        let list = picked.map(|l| format!("&list={}", encode(l)));
+        let (list, sort) = (list.unwrap_or_default(), sort.unwrap_or_default());
+        format!("/?q={}{list}{sort}", encode(q))
+    };
+    let queue = filter.terms.contains(&Term {
+        not: false,
+        word: Word::Is(Is::Unread),
+    });
+    let mut times = Vec::new();
+    if !welcome && (fits.is_some() || queue && !cards.is_empty()) {
+        // First, so that a quote left open in the search does not swallow it.
+        times.extend(TIMES.map(|n| {
+            let href = href(format!("fits:{n} {rest}").trim());
+            (ctx.lang.t_n("read-minutes", n), href, fits == Some(n))
+        }));
+        if fits.is_some() {
+            times.push((ctx.t("fits-any"), href(&rest), false));
+        }
+    }
     let heading = lists
         .iter()
         .find(|l| page == Page::Unread && Some(l.id.as_str()) == picked)
@@ -2451,6 +2537,9 @@ async fn home_page(
         error,
         welcome,
         summary,
+        fits,
+        times,
+        empty,
     };
     Ok((status, render(page)).into_response())
 }

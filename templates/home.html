@@ -2,7 +2,7 @@
 {% import "_icons.html" as icons %}
 {% block title %}{{ heading }}{% endblock %}
 {% block content %}
-{% let random = page == Page::Unread && !cards.is_empty() %}
+{% let random = page == Page::Unread && fits.is_none() && !cards.is_empty() %}
 <div class="page-head">
   {#- For screen readers: the sidebar, or the top bar on phones, shows where we are. -#}
   <h1>{{ heading }}</h1>
@@ -78,8 +78,18 @@
     <dt><code>source:arxiv</code></dt><dd>{{ ctx.t("search-help-source") }}</dd>
     <dt><code>by:alice</code></dt><dd>{{ ctx.t("search-help-by") }}</dd>
     <dt><code>age:&lt;7d</code>, <code>age:&gt;2w</code></dt><dd>{{ ctx.t("search-help-age") }}</dd>
+    <dt><code>length:&lt;20</code>, <code>length:&gt;20</code></dt><dd>{{ ctx.t("search-help-length") }}</dd>
+    <dt><code>fits:20</code></dt><dd>{{ ctx.t("search-help-fits") }}</dd>
   </dl>
 </div>
+{% if !times.is_empty() %}
+<div class="fits" role="group" aria-labelledby="fits-label">
+  <span id="fits-label">{{ ctx.t("fits-label") }}</span>
+  {% for (label, href, picked) in times %}
+  <a class="button" href="{{ href }}"{% if *picked %} aria-current="true"{% endif %}>{{ label }}</a>
+  {% endfor %}
+</div>
+{% endif %}
 {% if !unknown.is_empty() %}<p class="error" role="alert">{{ ctx.t("search-unknown") }} {{ unknown.join(" ") }}</p>{% endif %}
 {% if lists.is_empty() %}
 <p class="empty"><a href="/lists">{{ ctx.t("home-no-lists") }}</a></p>
@@ -89,7 +99,7 @@
   {% if can_add %}<a class="button primary" href="/?add=true">{{ ctx.t("home-welcome-add") }}</a>{% endif %}
 </div>
 {% else if cards.is_empty() %}
-<p class="empty">{% if page == Page::Unread %}{{ ctx.t("home-empty") }}{% else %}{{ ctx.t("browse-empty") }}{% endif %}</p>
+<p class="empty">{{ empty }}</p>
 {% else %}
 <ol class="queue">
   {% for card in cards %}

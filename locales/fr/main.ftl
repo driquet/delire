@@ -148,6 +148,17 @@ summary-read = { $n ->
     [one] { $n } lu cette semaine
    *[other] { $n } lus cette semaine
 }
+fits-label = J’ai
+fits-any = Sans limite
+fits-taken = { $taken }{ "\u00A0" }min sur { $minutes }
+fits-no-length = { $n ->
+    [one] { $n } élément sans durée laissé de côté
+   *[other] { $n } éléments sans durée laissés de côté
+}
+fits-nothing = { $n ->
+    [one] Rien ne tient en { $n } minute.
+   *[other] Rien ne tient en { $n } minutes.
+}
 item-edit = Modifier
 item-edit-title = Modifier l'élément
 item-save = Enregistrer
@@ -274,6 +285,8 @@ search-help-url = L’URL contient
 search-help-source = La source contient
 search-help-by = Le nom affiché de qui l’a ajouté contient
 search-help-age = Ajouté il y a moins de 7 jours, il y a plus de 2 semaines (h : heures, d : jours, w : semaines)
+search-help-length = Prend moins de 20 minutes, ou plus de 20 minutes
+search-help-fits = De quoi lire en 20 minutes : les éléments les mieux classés qui tiennent ensemble, parmi ce que trouve le reste de la recherche
 error-search = Filtres inconnus :
 nav-unread = Non lus
 nav-tags = Étiquettes

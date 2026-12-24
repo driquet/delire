@@ -314,6 +314,10 @@ Server-rendered HTML (Askama) with htmx, mobile-first, installable as a PWA. All
 | `source:arxiv` | Source contains |
 | `by:alice` | Added by someone whose display name contains it |
 | `age:<7d`, `age:>2w` | Added less, or more, than that long ago; a whole number of `h` (hours), `d` (days) or `w` (weeks) |
+| `length:<20`, `length:>20` | Takes less, or more, than that many minutes (§2.2); an item without a length matches neither |
+| `fits:20` | What to read in that many minutes, a whole number from 1 |
+
+**Fitting a time**: `fits:20` looks at the items together, unlike the other filters. Among all those the rest of the search finds, it goes down the ranking (§2.3), whatever the sort, and takes each item that fits in the time left, skipping those that do not. Items without a length are left out; one of 0 minutes always fits. It cannot be excluded with `-`; given twice, the smallest counts. Nothing is stored: after Done, the other cards stay until the page is loaded again, which picks anew, for the whole time, from what is left. An item in two lists counts twice.
 
 The options have a list select (all my lists, or one, by its id) and a sort select: score, importance, date added, date archived. A change of either applies at once. The URL keeps the search (`/?q=tag:nlp+is:fav&list=<id>`), so a search can be bookmarked or shared.
 
@@ -326,9 +330,11 @@ The options have a list select (all my lists, or one, by its id) and a sort sele
 | Archive | `is:archived` | date archived |
 | Browse | anything else, empty for every item | score |
 
+`fits:` beside one of these searches does not change the page.
+
 `/favourites`, `/archive` and `/browse` redirect to `/` with their search. The add panel is on top of every search. It asks for the URL, the list, the importance (each with how long an unread item stays on that list) and why; the rest is folded, since the page fills it. Tags complete with those of my lists, from the first character. Once added, a one-time alert names the item and links to it.
 
-**Unread** (home): a Random button next to the search box opens a random unread item. Items added since my last visit are marked New. By the search box, a summary line: "12 unread · 4 expire this week · 7 read this week". Before my first item ever, a short welcome line and an "Add a link" button that opens the add panel.
+**Unread** (home): a Random button next to the search box opens a random unread item; it is not shown with `fits:`, which it would ignore. Items added since my last visit are marked New. Below the search box, "I have 5, 10, 20 or 40 min": links that add `fits:` to the search, keeping its words, list and sort. They show on any search with `is:unread` that finds something, or with `fits:`, whatever its number, along with "No limit", which takes it out. By the search box, a summary line: "12 unread · 4 expire this week · 7 read this week"; with `fits:`, "17 of 20 min · 3 items without a length left out", and "Nothing fits in 20 minutes" when the rest of the search finds something. Before my first item ever, a short welcome line and an "Add a link" button that opens the add panel.
 
 **Archive**: Unarchive on each card.
 

@@ -27,6 +27,14 @@ From a card:
 
 The dice opens a random unread item.
 
+### I have 20 minutes
+
+Above the items, pick 5, 10, 20 or 40 minutes: délire goes down your queue and takes what fits, skipping what is too long for the time left. It picks from the list and search you are on; **No limit** goes back to all of it. Items without a length are left out, and the page says how many: give them one in **Edit**.
+
+Marking an item Done leaves the others in place. Loading the page again picks anew, for the whole time, from what is left.
+
+For any other time, type it in the search box: `is:unread fits:15`.
+
 ## An item's page
 
 ![An item's page, with its reason, summary, and a box for a note](../images/item.png)

@@ -142,6 +142,17 @@ summary-expiring = { $n ->
    *[other] { $n } expire this week
 }
 summary-read = { $n } read this week
+fits-label = I have
+fits-any = No limit
+fits-taken = { $taken } of { $minutes }{ "\u00A0" }min
+fits-no-length = { $n ->
+    [one] 1 item without a length left out
+   *[other] { $n } items without a length left out
+}
+fits-nothing = { $n ->
+    [one] Nothing fits in 1 minute.
+   *[other] Nothing fits in { $n } minutes.
+}
 item-edit = Edit
 item-edit-title = Edit item
 item-save = Save
@@ -268,6 +279,8 @@ search-help-url = URL contains
 search-help-source = Source contains
 search-help-by = Display name of who added it contains
 search-help-age = Added less than 7 days ago, more than 2 weeks ago (h: hours, d: days, w: weeks)
+search-help-length = Takes less, or more, than 20 minutes
+search-help-fits = What to read in 20 minutes: the best ranked items that fit together, among those the rest of the search finds
 error-search = Unknown filters:
 nav-unread = Unread
 nav-tags = Tags
