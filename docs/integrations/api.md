@@ -56,6 +56,8 @@ curl -X PUT -H "Authorization: Bearer $DELIRE_TOKEN" -H "Content-Type: applicati
 
 The other reason is `not_interesting`. `{"status": "unread"}` unarchives, or snoozes an unread item. A snooze that would add less than an hour changes nothing, so a retried snooze is safe. A retried unarchive is too, unless the instance's snooze is longer than the item's time to live: it then counts as a snooze. An item's `snoozes` says how many times you snoozed it.
 
+This changes that item only, and so does `PUT …/favourite`. On the web pages, a button acts on [every list of yours that has the link](../using/items.md#a-link-in-several-lists): to do the same, find the item in each list by its `canonical_url`, and set each.
+
 ## Take a break
 
 While you are away, your items wait instead of expiring:

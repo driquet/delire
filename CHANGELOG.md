@@ -12,6 +12,7 @@ What changes for the people who use or run délire, newest version first. Versio
 - **Undo**, after Done or Not for me, puts an item back with the time it had left. It used to start its time again.
 - **Reading break**: before a holiday, give the day you are back, under Settings, Preferences. Your items wait instead of expiring, and what is added meanwhile starts its time at your return. Other members are not affected, nor told. In the API: `/api/v1/break`.
 - `updated_since` no longer lists an item again at its expiry date when every member had archived it.
+- **One link, several lists**: over all your lists, a link that several of them have shows once, with their names. Done, Not for me, Snooze, Unarchive and ★ count in each of them, wherever you press them; notes stay on one item. In the API, a status or a star is still that of one item, and `GET /api/v1/tags` counts such a link once.
 
 ## 0.1.0
 

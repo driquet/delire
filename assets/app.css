@@ -1111,6 +1111,8 @@ dd { margin: 0 0 .75rem; }
   .card-foot:has(.undo) .star { display: none; }
   .card-foot .undo { grid-column: star / done; justify-content: flex-end; }
   @media (max-width: 47.99rem) {
+    /* The names of the lists end the facts: a second line for them. */
+    .card:not(:has(.countdown)) > .meta { display: -webkit-box; white-space: normal; -webkit-box-orient: vertical; -webkit-line-clamp: 2; }
     .card:has(.countdown) { grid-template-areas: "thumb title star done" "thumb meta star done" "thumb why snooze snooze"; }
     .card-foot .countdown { margin-block: -.4rem -.45rem; }
     .card-foot .undo { min-width: calc(2 * var(--tap)); }

@@ -32,6 +32,17 @@ The dice, next to the search box, picks what to read:
 - **Surprise me** opens a random unread item.
 - **I have** 5, 10, 20 or 40 minutes keeps what you can read in that time.
 
+### A link in several lists
+
+When several of your lists have the same link, it shows once, with the names of the lists. What you do with it counts in all of them: **Done**, **Not for me**, **Snooze**, **Undo**, **Unarchive** and **★**, even from the page of one list, where the item says "also in" and the others' names. So the members of each list see that you read it.
+
+- What you had already archived in one list stays as it was, and **Undo** only brings back what you just archived.
+- It expires when it has expired in every list. If it is a Must in one of them, it stays.
+- Your note stays on one item. On the item's page, **Also in** leads to the others.
+- If someone adds the link to another of your lists later, it is back in your queue.
+
+The number next to each list in the sidebar counts that list alone, so they can add up to more than Unread.
+
 ### Last call
 
 Above your queue, délire says how many items expire in the next 3 days: "4 expire soon". Click it to see them, soonest first, and decide:

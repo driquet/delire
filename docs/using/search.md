@@ -6,6 +6,8 @@ One search box finds everything, and the pages in the sidebar are searches too: 
 - Quotes keep a phrase together: `"small models"`.
 - A `-` before a word or filter excludes what it matches: `-tag:video`.
 
+A link that [several of your lists](items.md#a-link-in-several-lists) have shows once, if it matches in one of them. The API searches one list at a time.
+
 The search is in the page's address, so you can bookmark it.
 
 ## Filters

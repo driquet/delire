@@ -43,6 +43,10 @@ _Avoid_: Brief, prompt
 One thing worth reading (web page, paper, post, video, feed entry) in exactly one list, identified within that list by its canonical URL. Its content and importance are shared by all members.
 _Avoid_: Link, entry (that is in a feed), bookmark, pick
 
+**Copy**:
+An item seen next to another one with the same canonical URL, in another of the member's lists. The pages show the copies of a link as one card, and answer them together; each keeps its own status, note and importance.
+_Avoid_: Duplicate, twin, instance
+
 **Length**:
 How many minutes an item takes: a reading time, or how long a video lasts. Given by whoever adds or edits the item, else read from its page; a video whose length is unknown has none.
 _Avoid_: Duration (alone), reading time (for a video), word count

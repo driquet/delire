@@ -31,6 +31,7 @@ A list can have several owners and always keeps at least one.
 
 - **Shared**: the items, with their title, importance, tags and the rest.
 - **Each member's own**: status, favourite and note. Archiving an item leaves it in everyone else's queue, and a [break](items.md#taking-a-break) makes only your own items wait.
+- **In several of your lists**: a link you archive or star [counts in each of them](items.md#a-link-in-several-lists), for you alone.
 - **Visible to all members**: everyone's status, favourite and note, on the item's page. This is how whoever adds items learns what was worth it.
 
 Only owners see the members' email addresses. Administrators do not see lists they are not on.

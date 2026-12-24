@@ -141,7 +141,7 @@ last-call-empty = Nothing expires soon.
 last-call-snooze-all = Snooze all
 last-call-archive-all = Archive all
 last-call-ask-title = Archive all of these?
-last-call-ask = The items on this page go to your archive as “Not for me”. You can still unarchive them there, one by one. This only affects you.
+last-call-ask = The items on this page go to your archive as “Not for me”, in every list of yours that has them. You can still unarchive them there, one by one. This only affects you.
 last-call-snoozed = { $n ->
     [0] Nothing changed.
     [one] 1 item snoozed.
@@ -208,6 +208,10 @@ item-done = Done
 item-not-interesting = Not for me
 item-unarchive = Unarchive
 item-archived = Archived
+item-archived-in = Archived in { $n } lists
+item-also-in = also in { $lists }
+item-copies = Also in
+item-copies-hint = Done, Not for me, Unarchive, Snooze and ★ count in every list of yours that has this link. Your note stays on this item.
 item-undo = Undo
 filter-q = Search
 filter-submit = Search
