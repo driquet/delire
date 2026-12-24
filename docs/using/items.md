@@ -38,7 +38,7 @@ Click a title to see the whole item. **Open** leads to the original page. Below 
 - What other members did with it.
 - For editors: **Move**, **Refresh**, **Edit** and **Delete**.
 
-**Refresh** reads the web page again to fill in what is missing, for instance when it could not be read at first. It overwrites nothing.
+**Refresh** reads the web page again to fill in what is missing, for instance when it could not be read at first. It overwrites nothing, but an item without a length, of type Other or Feed entry, becomes a Video if its page is one.
 
 **Delete** removes the item for everyone and cannot be undone.
 

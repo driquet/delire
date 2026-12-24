@@ -12,7 +12,7 @@ You need the délire MCP tools: `list_lists`, `add_item`, `list_items`, `get_ite
 ## Add a link
 
 1. Call `list_lists`. Pick the list whose description fits; if several do, ask. Adding needs the editor or owner permission.
-2. Call `add_item` with the page's own URL. The title, source, summary, reading time and image are read from the page, so leave them out unless you know better.
+2. Call `add_item` with the page's own URL. The title, source, summary, length and image are read from the page, so leave them out unless you know better. The length, `read_minutes`, is a reading time, or how long a video lasts: délire reads both the type and the length from the pages of YouTube and many other sites. If the item it returns for a video has another type or no length, set `type` to `video` and give the length if you know it.
 3. Give a `why`: one line on why it matters to this list's members, not a summary.
 4. Choose the importance. It sets how high the item ranks and when it expires:
    - `must`: they would regret missing it. Never expires, so keep it rare.

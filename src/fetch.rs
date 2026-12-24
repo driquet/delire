@@ -11,12 +11,14 @@ use std::{
 };
 
 use image::{ImageReader, Limits, codecs::jpeg::JpegEncoder};
+use jiff::{Span, SpanRelativeTo, Unit};
 use reqwest::{
     Client, Response, StatusCode,
     dns::{Addrs, Name, Resolve, Resolving},
     header, redirect,
 };
 use scraper::{Html, Selector};
+use serde_json::Value;
 use tokio::sync::Mutex;
 use url::{Host, Url};
 
@@ -36,7 +38,12 @@ pub struct Meta {
     pub source: Option<String>,
     pub summary: Option<String>,
     pub image_url: Option<String>,
+    /// Counted from its words.
     pub read_minutes: Option<i64>,
+    /// Whether it says it is a video's page.
+    pub video: bool,
+    /// How long that video lasts.
+    pub video_minutes: Option<i64>,
 }
 
 /// What a server gives with a page, to ask it later for changes only.
@@ -339,6 +346,31 @@ pub fn public(ip: IpAddr) -> bool {
 /// Elements whose text is never read.
 const HIDDEN: [&str; 5] = ["script", "style", "nav", "noscript", "template"];
 
+/// An ISO 8601 duration such as `PT3M34S` in minutes, rounded up. None if it is malformed, zero,
+/// or over the item's limit, as for a stream that ran for months.
+fn video_minutes(duration: &str) -> Option<i64> {
+    let span: Span = duration.trim().parse().ok()?;
+    // Some sites write their zero days: P0DT3M34S.
+    let days = SpanRelativeTo::days_are_24_hours();
+    let minutes = span.total((Unit::Minute, days)).ok()?.ceil() as i64;
+    (1..=10_000).contains(&minutes).then_some(minutes)
+}
+
+/// The schema.org video that `data` describes, alone or first in a list. One inside something
+/// else, such as an article or a film's trailer, is not the page's own.
+fn schema_video(data: &Value) -> Option<&Value> {
+    let is_video = |t: &Value| t == "VideoObject";
+    match data {
+        Value::Array(all) => all.iter().find_map(schema_video),
+        Value::Object(_) => match &data["@type"] {
+            Value::Array(types) if types.iter().any(is_video) => Some(data),
+            t if is_video(t) => Some(data),
+            _ => schema_video(&data["@graph"]),
+        },
+        _ => None,
+    }
+}
+
 /// The metadata of `html`, fetched from `url` (after redirects).
 pub fn parse(html: &str, url: &Url) -> Meta {
     let doc = Html::parse_document(html);
@@ -346,12 +378,13 @@ pub fn parse(html: &str, url: &Url) -> Meta {
         doc.select(&Selector::parse(css).expect("valid selector"))
             .next()
     };
-    let og = |name: &str| {
-        first(&format!(r#"meta[property="og:{name}"]"#))
+    let content = |css: &str| {
+        first(css)
             .and_then(|e| e.value().attr("content"))
             .map(squash)
             .filter(|s| !s.is_empty())
     };
+    let og = |name: &str| content(&format!(r#"meta[property="og:{name}"]"#));
     let title = og("title")
         .or_else(|| first("title").map(|t| squash(&t.text().collect::<String>())))
         .filter(|s| !s.is_empty());
@@ -401,17 +434,27 @@ pub fn parse(html: &str, url: &Url) -> Meta {
             (!text.is_empty()).then_some(text)
         }
     };
-    let description = og("description").or_else(|| {
-        first(r#"meta[name="description"]"#)
-            .and_then(|e| e.value().attr("content"))
-            .map(squash)
-            .filter(|s| !s.is_empty())
-    });
+    let description = og("description").or_else(|| content(r#"meta[name="description"]"#));
+    let video = og("type").is_some_and(|t| t.starts_with("video"));
+    let video_length = || {
+        let scripts = Selector::parse(r#"script[type="application/ld+json"]"#);
+        doc.select(&scripts.expect("valid selector"))
+            .filter_map(|s| serde_json::from_str(&s.text().collect::<String>()).ok())
+            // The first video is the page's; its length may be unknown.
+            .find_map(|data: Value| {
+                schema_video(&data).map(|v| video_minutes(v["duration"].as_str()?))
+            })
+            .flatten()
+            // YouTube's.
+            .or_else(|| video_minutes(&content(r#"meta[itemprop="duration"]"#)?))
+    };
     Meta {
         title: title.map(|t| cut(t, 500)),
         source: source.map(|s| cut(s, 200)),
         summary: description.or_else(excerpt).map(|s| cut(s, 5000)),
         image_url,
+        video,
+        video_minutes: video.then(video_length).flatten(),
         read_minutes: (words > 0).then(|| words.div_ceil(WORDS_PER_MINUTE) as i64),
     }
 }
@@ -579,6 +622,62 @@ mod tests {
         assert!(s.ends_with('…') && !s.contains("Never"));
         assert_eq!(s.chars().count(), 500);
         assert_eq!(summary("<title>None</title>"), None);
+    }
+
+    #[test]
+    fn a_video_length_is_in_whole_minutes_or_unknown() {
+        for (duration, minutes) in [
+            ("PT3M34S", Some(4)),
+            ("PT3M", Some(3)),
+            ("PT1S", Some(1)),
+            ("PT11H22M33S", Some(683)),
+            ("P0DT3M34S", Some(4)),
+            ("P1DT1M", Some(1441)),
+            ("PT10000M", Some(10_000)),
+            ("PT10000M1S", None),
+            ("PT2026691M52S", None),
+            ("PT99999999999999999999M", None),
+            ("PT0S", None),
+            ("-PT3M", None),
+            ("P1Y", None),
+            ("PT", None),
+            ("214", None),
+            ("", None),
+        ] {
+            assert_eq!(video_minutes(duration), minutes, "{duration}");
+        }
+    }
+
+    #[test]
+    fn a_page_says_whether_it_is_a_video_and_how_long() {
+        let url = Url::parse("https://example.org/").unwrap();
+        let read = |kind: &str, data: &str| {
+            let html = format!(
+                r#"<meta property="og:type" content="{kind}">
+                   <script type="application/ld+json">{{"@type": "WebSite"}}</script>
+                   <script type="application/ld+json">not JSON</script>
+                   <script type="application/ld+json">{data}</script>"#
+            );
+            let page = parse(&html, &url);
+            (page.video, page.video_minutes)
+        };
+        let video = r#"{"@type": "VideoObject", "duration": "PT19M11S"}"#;
+        let graph = format!(r#"{{"@graph": [{{"@type": "WebPage"}}, {video}]}}"#);
+        let trailer = format!(r#"{{"@type": "Movie", "trailer": {video}}}"#);
+        assert_eq!(read("video.other", video), (true, Some(20)));
+        assert_eq!(read("video", &format!("[{video}]")), (true, Some(20)));
+        assert_eq!(read("video.other", &graph), (true, Some(20)));
+        assert_eq!(read("video.movie", &trailer), (true, None));
+        let types = r#"{"@type": ["VideoObject", "LearningResource"], "duration": "PT19M"}"#;
+        assert_eq!(read("video.other", types), (true, Some(19)));
+        let related = format!(r#"[{{"@type": "VideoObject"}}, {video}]"#);
+        assert_eq!(read("video.other", &related), (true, None));
+        let both = format!(r#"{video}</script><meta itemprop="duration" content="PT5M"><script>"#);
+        assert_eq!(read("video.other", &both), (true, Some(20)));
+        let unknown = r#"{"@type": "VideoObject", "duration": 1151}"#;
+        assert_eq!(read("video.other", unknown), (true, None));
+        // An article with a video in it.
+        assert_eq!(read("article", video), (false, None));
     }
 
     #[test]

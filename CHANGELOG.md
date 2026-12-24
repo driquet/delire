@@ -2,6 +2,10 @@
 
 What changes for the people who use or run délire, newest version first. Versions follow [semantic versioning](https://semver.org); before 1.0.0, any `0.X.0` can change how things work.
 
+## 0.2.0
+
+- **Videos show how long they last** instead of a reading time counted from their page's words. It is read from YouTube and from any site whose pages say it in the usual way, such as TED, Arte or PeerTube; a video whose page does not say it, such as Vimeo's, has no time unless you give one. A link whose page says it is a video now gets the type Video on its own, also when it comes from a feed, unless you chose another type. An item whose type you change to Video loses its time, unless you give one with it. YouTube videos already in your lists lose the "1 min" that délire had counted for all of them: **Refresh** on an item's page reads the real length. A time of 1 minute given by hand to a YouTube video cannot be told apart, and goes too. Videos from other sites already in your lists keep their time, which may be a count of words: to clear it, empty **Length** in Edit; **Refresh** then reads the real one, if the page says it.
+
 ## 0.1.0
 
 The first alpha: complete enough to use every day, and likely to change. Back up before each update.

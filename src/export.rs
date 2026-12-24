@@ -81,6 +81,7 @@ struct ExportedItem {
     why: Option<String>,
     summary: Option<String>,
     tags: Vec<String>,
+    /// Minutes: how long a video lasts, or the reading time of anything else.
     read_minutes: Option<i64>,
     image_url: Option<String>,
     /// Null for must.

@@ -260,6 +260,8 @@ pub struct Item {
     pub summary: Option<String>,
     #[sqlx(json)]
     pub tags: Vec<String>,
+    /// Minutes, rounded up: how long a video lasts, or the reading time of anything else. Null
+    /// when unknown.
     pub read_minutes: Option<i64>,
     /// Given, or the page's `og:image`.
     pub image_url: Option<String>,
@@ -394,15 +396,16 @@ macro_rules! select_rows {
 /// Response header on a list's items: the time to pass as the next `updated_since`.
 pub const AS_OF_HEADER: &str = "x-as-of";
 
-/// An item to add. Only `url` is required. Missing title, source, summary, reading time and
-/// image are read from the page; fields given are kept as they are.
+/// An item to add. Only `url` is required. Missing title, source, summary, length and image are
+/// read from the page; fields given are kept as they are.
 #[derive(Debug, Default, Serialize, Deserialize, ToSchema, JsonSchema)]
 pub struct NewItem {
     /// http or https.
     pub url: String,
     /// Defaults to the page's `og:title` or `<title>`, else the URL.
     pub title: Option<String>,
-    /// Defaults to `other`.
+    /// Defaults to `other`. An `other` or `rss` becomes `video` if its page is
+    /// read, for a field left out, and says it is one.
     #[serde(rename = "type")]
     pub kind: Option<ItemType>,
     /// Defaults to the page's `og:site_name`, else its domain.
@@ -414,7 +417,8 @@ pub struct NewItem {
     /// Defaults to the page's `og:description`.
     pub summary: Option<String>,
     pub tags: Option<Vec<String>>,
-    /// Defaults to the page's words at 230 per minute.
+    /// 0 to 10000. Defaults to how long a video lasts, if its page says so, or to the words of any
+    /// other page at 230 per minute.
     pub read_minutes: Option<i64>,
     /// http or https; defaults to the page's `og:image`.
     pub image_url: Option<String>,
@@ -435,7 +439,9 @@ pub struct ItemPatch {
     #[serde(rename = "type")]
     pub kind: Option<ItemType>,
     pub source: Option<String>,
-    /// 0 to 10000; null clears it. Skipped when absent, so that MCP does not pass on a null.
+    /// How long a video lasts, or the reading time of anything else: 0 to 10000, null clears it.
+    /// An item that becomes a video loses its time, even one given, unless it is sent along.
+    /// Skipped when absent, so that MCP does not pass on a null.
     #[serde(
         default,
         deserialize_with = "present",
@@ -614,6 +620,32 @@ pub fn canonical_url(raw: &str) -> Option<String> {
     Some(url.into())
 }
 
+/// What the canonical URL of a YouTube video starts with.
+const YOUTUBE: &str = "https://www.youtube.com/watch?v=";
+
+/// Whether an item is a video, by its type or its address: a YouTube video may have another type,
+/// chosen or because its page was not read.
+fn is_video(kind: ItemType, canonical_url: &str) -> bool {
+    kind == ItemType::Video || canonical_url.starts_with(YOUTUBE)
+}
+
+/// The type of an item once its page is read: a video's page makes it a video, unless its type
+/// was chosen.
+fn page_kind(page: &Meta, kind: ItemType) -> ItemType {
+    match kind {
+        ItemType::Other | ItemType::Rss if page.video => ItemType::Video,
+        _ => kind,
+    }
+}
+
+/// The `read_minutes` that `page` gives an item. Its words say nothing of a video.
+fn page_minutes(page: &Meta, kind: ItemType, canonical_url: &str) -> Option<i64> {
+    match is_video(kind, canonical_url) {
+        true => page.video_minutes,
+        false => page.read_minutes,
+    }
+}
+
 /// The one address of an arXiv paper (whatever its format or version), a YouTube video, a DOI or a
 /// mobile Wikipedia page; none for any other URL. Changing a rule leaves the items already stored
 /// under their old address.
@@ -679,7 +711,7 @@ fn youtube(id: &str) -> Option<String> {
         && id
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'));
-    valid.then(|| format!("https://www.youtube.com/watch?v={id}"))
+    valid.then(|| format!("{YOUTUBE}{id}"))
 }
 
 /// Ranking score (spec §2.3): `weight × clamp((deadline − now) / TTL, 0, 1)`, with the member's
@@ -923,10 +955,12 @@ pub(crate) async fn fill(state: &AppState, item: &mut Valid) -> Option<Vec<u8>> 
         || item.read_minutes.is_none()
         || item.image_url.is_none();
     if missing && let Some(page) = state.fetcher.metadata(&item.url).await {
+        item.kind = page_kind(&page, item.kind);
+        let minutes = page_minutes(&page, item.kind, &item.canonical_url);
+        item.read_minutes = item.read_minutes.or(minutes);
         item.title = item.title.take().or(page.title);
         item.source = item.source.take().or(page.source);
         item.summary = item.summary.take().or(page.summary);
-        item.read_minutes = item.read_minutes.or(page.read_minutes);
         item.image_url = item.image_url.take().or(page.image_url);
     }
     state.fetcher.thumbnail(item.image_url.as_deref()?).await
@@ -1231,6 +1265,7 @@ async fn update_item(
 ) -> anyhow::Result<std::result::Result<Item, (StatusCode, &'static str)>> {
     let now = state.clock.now();
     let from = item.list_id.clone();
+    let was_video = is_video(item.kind, &item.canonical_url);
     let checked = (|| {
         if let Some(t) = patch.title {
             item.title = title(Some(t))?.ok_or("error-title")?;
@@ -1252,6 +1287,9 @@ async fn update_item(
         }
         if let Some(m) = patch.read_minutes {
             item.read_minutes = read_minutes(m)?;
+        } else if !was_video && is_video(item.kind, &item.canonical_url) {
+            // Most likely counted from the page's words.
+            item.read_minutes = None;
         }
         Ok(())
     })();
@@ -1330,7 +1368,7 @@ async fn add_thumbnail(
 /// How a refresh went.
 #[derive(Debug, Default, Serialize, ToSchema)]
 pub struct Refreshed {
-    /// The fields filled in: `title`, `source`, `summary`, `read_minutes`, `image_url`,
+    /// The fields filled in: `title`, `type`, `source`, `summary`, `read_minutes`, `image_url`,
     /// `thumbnail`.
     pub filled: Vec<&'static str>,
     /// What could not be read: `page`, `image`.
@@ -1374,14 +1412,21 @@ async fn refresh_item(
     if member.permission < Permission::Editor {
         return Ok(Err(StatusCode::FORBIDDEN));
     }
+    // A time already there may be a count of words, which a video would show as its length.
+    let kind = match item.read_minutes {
+        None => page_kind(&page, item.kind),
+        Some(_) => item.kind,
+    };
+    let minutes = page_minutes(&page, kind, &item.canonical_url);
     let title = page.title.filter(|t| *t != item.url);
     for (field, fills) in [
         ("title", item.title == item.url && title.is_some()),
+        ("type", kind != item.kind),
         ("source", item.source.is_none() && page.source.is_some()),
         ("summary", item.summary.is_none() && page.summary.is_some()),
         (
             "read_minutes",
-            item.read_minutes.is_none() && page.read_minutes.is_some(),
+            item.read_minutes.is_none() && minutes.is_some(),
         ),
         (
             "image_url",
@@ -1403,14 +1448,17 @@ async fn refresh_item(
     // Each column checks again that it is still empty.
     sqlx::query(
         "UPDATE items SET title = CASE WHEN title = url THEN COALESCE(?, title) ELSE title END, \
+         type = CASE WHEN type = ? AND read_minutes IS NULL THEN ? ELSE type END, \
          source = COALESCE(source, ?), summary = COALESCE(summary, ?), \
          read_minutes = COALESCE(read_minutes, ?), image_url = COALESCE(image_url, ?), \
          updated_at = ? WHERE id = ?",
     )
     .bind(title)
+    .bind(item.kind)
+    .bind(kind)
     .bind(page.source)
     .bind(page.summary)
-    .bind(page.read_minutes)
+    .bind(minutes)
     .bind(page.image_url)
     .bind(now.to_string())
     .bind(&item.id)
@@ -1901,8 +1949,9 @@ pub struct RefreshedItem {
     pub refreshed: Refreshed,
 }
 
-/// Read an item's web page again to fill in what is missing: empty source, summary, reading time
-/// and image, the thumbnail, and the title if it is still the URL. Nothing is overwritten. The
+/// Read an item's web page again to fill in what is missing: empty source, summary, length and
+/// image, the thumbnail, and the title if it is still the URL. Nothing is overwritten, but for
+/// the type of an item without a length: `other` or `rss` becomes `video` if the page is one. The
 /// page is not read when nothing is missing. A page or image that cannot be read is named in
 /// `failed`, with a 200.
 #[utoipa::path(post, path = "/api/v1/items/{id}/refresh", tag = "items",
@@ -2056,7 +2105,7 @@ struct Card {
     /// Mine.
     status: Status,
     reason: Option<Reason>,
-    /// Source and reading time.
+    /// Source, and reading time or a video's length.
     meta: String,
     /// The time left, short ("3 d") and long ("expires in 3 days"), while snoozing would push
     /// my deadline: unread and less time left than a snooze gives. Snooze is offered with it.
@@ -2121,7 +2170,11 @@ impl Card {
         } = view;
         let mut meta: Vec<String> = list.into_iter().chain(item.source.clone()).collect();
         if let Some(m) = item.read_minutes {
-            meta.push(lang.t_n("read-minutes", m));
+            let key = match is_video(item.kind, &item.canonical_url) {
+                true => "video-minutes",
+                false => "read-minutes",
+            };
+            meta.push(lang.t_n(key, m));
         }
         let snooze = match ctx.instance.snooze_days {
             Some(days) => Some(SignedDuration::from_hours(24 * days)),
@@ -2869,9 +2922,10 @@ fn refresh_message(lang: Lang, refreshed: &Refreshed) -> String {
         .iter()
         .filter_map(|field| match *field {
             "title" => Some("field-title"),
+            "type" => Some("field-type"),
             "source" => Some("field-source"),
             "summary" => Some("field-summary"),
-            "read_minutes" => Some("refresh-read-minutes"),
+            "read_minutes" => Some("refresh-length"),
             "thumbnail" => Some("refresh-thumbnail"),
             // Seen as the thumbnail, or as the image that could not be read.
             _ => None,
@@ -3158,7 +3212,11 @@ pub async fn edit(
     }
     let url = item.url.clone();
     let updated = match form.patch() {
-        Ok(patch) => update_item(&state, &user.id, item, patch).await?,
+        Ok(mut patch) => {
+            // The form sends every field: a time left as it was is not one given for a video.
+            patch.read_minutes = patch.read_minutes.filter(|m| *m != item.read_minutes);
+            update_item(&state, &user.id, item, patch).await?
+        }
         Err(key) => Err((StatusCode::UNPROCESSABLE_ENTITY, key)),
     };
     match updated {

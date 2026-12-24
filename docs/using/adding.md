@@ -2,7 +2,9 @@
 
 ## From délire
 
-Click **Add**, paste the address, choose the list and the importance, and say why it is worth reading if you like. délire reads the title, source, summary, reading time and image from the page. To set them yourself, open **More details**.
+Click **Add**, paste the address, choose the list and the importance, and say why it is worth reading if you like. délire reads the title, source, summary, length and image from the page. To set them yourself, open **More details**.
+
+The length is a reading time estimated from the words on the page or, for a video, how long it lasts. Many sites say that a page is a video, and how long: YouTube, TED, Arte and PeerTube, for example. The type is then Video, unless you chose another. Some do not give the length, such as Vimeo or a live stream: the item has none unless you give it. If délire takes a video for a page to read, set its type to Video.
 
 You need to be an editor or owner of the list.
 

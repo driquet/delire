@@ -164,6 +164,42 @@ mod tests {
         dir
     }
 
+    #[tokio::test]
+    async fn youtube_videos_of_0_1_0_lose_the_minute_counted_for_all_of_them() {
+        let pool = SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await
+            .unwrap();
+        let run = async |sql: &'static str| sqlx::raw_sql(sql).execute(&pool).await.unwrap();
+        run(include_str!("../migrations/0001_init.sql")).await;
+        run("INSERT INTO lists (id, name, created_at) VALUES ('l', 'L', '')").await;
+        run(
+            "INSERT INTO items (id, list_id, url, canonical_url, title, type, importance, \
+             read_minutes, created_at, updated_at) \
+             SELECT column1, 'l', '', column2, '', column3, 'low', column4, '', '' FROM (VALUES \
+             ('counted', 'https://www.youtube.com/watch?v=a', 'other', 1), \
+             ('given', 'https://www.youtube.com/watch?v=b', 'video', 12), \
+             ('elsewhere', 'https://vimeo.com/1', 'video', 1), \
+             ('article', 'https://example.org/', 'article', 1))",
+        )
+        .await;
+        run(include_str!("../migrations/0002_youtube_length.sql")).await;
+        let items: Vec<(String, Option<i64>)> =
+            sqlx::query_as("SELECT id, read_minutes FROM items ORDER BY rowid")
+                .fetch_all(&pool)
+                .await
+                .unwrap();
+        let kept = |id: &str, minutes| (id.to_owned(), minutes);
+        let expected = [
+            kept("counted", None),
+            kept("given", Some(12)),
+            kept("elsewhere", Some(1)),
+            kept("article", Some(1)),
+        ];
+        assert_eq!(items, expected);
+    }
+
     #[cfg(unix)]
     #[tokio::test]
     async fn a_new_database_is_private_and_an_old_one_keeps_its_mode() {
