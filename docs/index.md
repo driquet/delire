@@ -12,7 +12,7 @@ délire is a self-hosted reading queue that cleans itself. Add links to lists, o
 
 - **A queue that stays short**: unread items [expire](using/items.md#importance-and-expiry), the least important ones first. Nothing is deleted: they wait in your archive.
 - **Lists by topic**, [shared](using/lists.md) with whoever you like. Each member has their own queue, favourites and notes.
-- **Add from anywhere**: the page, a [bookmarklet, or your phone's share sheet](using/adding.md). Title, summary, reading time and image are read from the page.
+- **Add from anywhere**: the page, a [bookmarklet, or your phone's share sheet](using/adding.md). Title, summary, length and image are read from the page.
 - **Feeds in and out**: délire [reads RSS, Atom and JSON feeds](using/feeds.md) into a list, and any list can be followed in a feed reader.
 - **One search box**, with [filters](using/search.md) for tags, sources, status, age and more.
 - **Agents welcome, never needed**: an [agent](integrations/agents.md) is an ordinary user that adds items over MCP or the [REST API](integrations/api.md), and sees what members did with them.

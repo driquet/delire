@@ -214,9 +214,9 @@ impl Tools {
         Ok(success(&lists))
     }
 
-    /// Add an item to a list. Only the URL is required: the title, source, summary, reading
-    /// time and image you leave out are read from the page. Say in `why` why it matters to
-    /// this list, in one line.
+    /// Add an item to a list. Only the URL is required: the title, source, summary, length
+    /// (`read_minutes`) and image you leave out are read from the page. Say in `why` why it
+    /// matters to this list, in one line.
     ///
     /// Importance sets how high the item ranks and when it expires if nobody reads it (default
     /// durations, which a list can change): `must` (read this, it matters; never expires),

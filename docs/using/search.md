@@ -18,7 +18,7 @@ The search is in the page's address, so you can bookmark it.
 | `is:new` | Added by others since my previous visit |
 | `reason:read`, `reason:not_interesting`, `reason:expired` | Why it left my queue |
 | `importance:must`, or `high`, `normal`, `low` | Importance |
-| `type:paper`, or `article`, `post`, `video`, `rss`, `other` | Type; `rss` is a feed entry |
+| `type:paper`, or `article`, `post`, `video`, `rss`, `other` | Type; `rss` is a feed entry, unless its page is a video |
 | `tag:nlp` | Has this tag |
 | `is:tagged` | Has at least one tag |
 | `title:rust` | Title contains |

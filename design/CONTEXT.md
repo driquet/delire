@@ -43,8 +43,12 @@ _Avoid_: Brief, prompt
 One thing worth reading (web page, paper, post, video, feed entry) in exactly one list, identified within that list by its canonical URL. Its content and importance are shared by all members.
 _Avoid_: Link, entry (that is in a feed), bookmark, pick
 
+**Length**:
+How many minutes an item takes: a reading time, or how long a video lasts. Given by whoever adds or edits the item, else read from its page; a video whose length is unknown has none.
+_Avoid_: Duration (alone), reading time (for a video), word count
+
 **Refresh**:
-An editor having délire read an item's web page again, to fill in only what is missing. It never overwrites.
+An editor having délire read an item's web page again, to fill in only what is missing. It never overwrites, but may find that an untyped item without a length is a video.
 _Avoid_: Update, sync, re-fetch
 
 **Importance**:

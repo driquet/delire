@@ -1299,6 +1299,171 @@ async fn given_fields_are_never_overwritten_by_the_page() {
     }
 }
 
+/// A YouTube page: its text is only a footer, whatever the video.
+fn youtube(duration: &str) -> String {
+    let head = format!(
+        r#"<title>Talk</title><meta property="og:type" content="video.other">
+           <meta itemprop="duration" content="{duration}">"#
+    );
+    page(&head, 27)
+}
+
+#[tokio::test]
+async fn a_video_shows_how_long_it_lasts_or_nothing() {
+    let state = state(Config::default()).await;
+    let app = router(state.clone());
+    let mut alice = setup(&app).await;
+    let list = default_list(&state, "alice").await;
+
+    let url = "https://youtu.be/dQw4w9WgXcQ";
+    state.fetcher.serve(url, youtube("PT1H3M34S"));
+    let item = alice.add_item(&list, json!({ "url": url })).await.json();
+    assert_eq!(item["type"], "video");
+    assert_eq!(item["read_minutes"], 64);
+    let item_page = format!("/items/{}", id(&item));
+    for uri in ["/", item_page.as_str()] {
+        assert!(alice.get(uri).await.body.contains("64\u{a0}min video<"));
+    }
+
+    // On air, or a page that is not the video's: no time, until a refresh finds one.
+    let url = "https://www.youtube.com/live/aaaaaaaaaaa";
+    state.fetcher.serve(url, page("<title>Live</title>", 500));
+    let item = alice.add_item(&list, json!({ "url": url })).await.json();
+    assert_eq!(item["title"], "Live");
+    assert_eq!(item["read_minutes"], Value::Null);
+    state.fetcher.serve(url, youtube("PT12M"));
+    let refresh = format!("/items/{}/refresh", id(&item));
+    let body = alice.post_htmx(&refresh, &[]).await.body;
+    assert!(body.contains("Filled in: type, length.") && body.contains("12\u{a0}min video<"));
+
+    // Another site's page that does not say it is a video; what is given stays.
+    let url = "https://vimeo.com/1";
+    state.fetcher.serve(url, page("<title>Film</title>", 300));
+    let new = json!({"url": url, "type": "video"});
+    let item = alice.add_item(&list, new).await.json();
+    assert_eq!(item["read_minutes"], Value::Null);
+    let new = json!({"url": "https://vimeo.com/2", "type": "video", "read_minutes": 5});
+    let item = alice.add_item(&list, new).await.json();
+    assert_eq!(item["read_minutes"], 5);
+    let url = "https://www.youtube.com/watch?v=bbbbbbbbbbb";
+    state.fetcher.serve(url, youtube("PT12M"));
+    let new = json!({"url": url, "read_minutes": 5});
+    let item = alice.add_item(&list, new).await.json();
+    assert_eq!(item["read_minutes"], 5);
+}
+
+/// A page that says it is a video, and how long in schema.org's terms.
+fn video_page(duration: &str) -> String {
+    let data = json!({"@type": "VideoObject", "duration": duration});
+    let head = format!(
+        r#"<title>Film</title><meta property="og:type" content="video.other">
+           <script type="application/ld+json">{data}</script>"#
+    );
+    page(&head, 500)
+}
+
+#[tokio::test]
+async fn a_page_that_says_it_is_a_video_makes_the_item_one() {
+    let state = state(Config::default()).await;
+    let app = router(state.clone());
+    let mut alice = setup(&app).await;
+    let list = default_list(&state, "alice").await;
+    let url = |n: u8| format!("https://videos.example.org/{n}");
+    for (n, duration, given, kind, minutes) in [
+        (1, "PT19M11S", json!({}), "video", json!(20)),
+        (2, "", json!({}), "video", Value::Null),
+        // The add form sends "other" unless another is chosen.
+        (3, "PT19M", json!({"type": "other"}), "video", json!(19)),
+        (4, "PT19M", json!({"type": "rss"}), "video", json!(19)),
+        (5, "PT19M", json!({"read_minutes": 5}), "video", json!(5)),
+        // A chosen type stays, and its words count.
+        (6, "PT19M", json!({"type": "article"}), "article", json!(3)),
+    ] {
+        state.fetcher.serve(&url(n), video_page(duration));
+        let mut new = given.clone();
+        new["url"] = json!(url(n));
+        let item = alice.add_item(&list, new).await.json();
+        assert_eq!(item["type"], kind, "{given}");
+        assert_eq!(item["read_minutes"], minutes, "{given}");
+    }
+
+    // Its page could not be read when it was added.
+    let item = alice.add_item(&list, json!({"url": url(7)})).await.json();
+    assert_eq!(item["type"], "other");
+    state.fetcher.serve(&url(7), video_page("PT19M"));
+    let refresh = format!("/api/v1/items/{}/refresh", id(&item));
+    let res = alice.json(Method::POST, &refresh, json!({}), true).await;
+    assert_eq!(res.json()["type"], "video");
+    assert_eq!(res.json()["read_minutes"], 19);
+
+    // One that has a time keeps its type: the time may be a count of words.
+    state.fetcher.serve(&url(8), page("", 300));
+    let item = alice.add_item(&list, json!({"url": url(8)})).await.json();
+    state.fetcher.serve(&url(8), video_page("PT19M"));
+    let refresh = format!("/api/v1/items/{}/refresh", id(&item));
+    let res = alice.json(Method::POST, &refresh, json!({}), true).await;
+    assert_eq!(res.json()["title"], "Film");
+    assert_eq!(res.json()["type"], "other");
+    assert_eq!(res.json()["read_minutes"], 2);
+}
+
+#[tokio::test]
+async fn an_item_that_becomes_a_video_loses_its_time_unless_one_is_sent() {
+    let state = state(Config::default()).await;
+    let app = router(state.clone());
+    let mut alice = setup(&app).await;
+    let list = default_list(&state, "alice").await;
+    let mut ids = Vec::new();
+    for n in 0..4 {
+        let url = format!("https://example.org/{n}");
+        state.fetcher.serve(&url, page("<title>Page</title>", 300));
+        let item = alice.add_item(&list, json!({ "url": url })).await.json();
+        assert_eq!(item["read_minutes"], 2);
+        ids.push(id(&item));
+    }
+    let video = json!({"type": "video"});
+    for (id, patch, minutes) in [
+        (&ids[0], json!({"why": "W"}), json!(2)),
+        (&ids[0], json!({"type": "article"}), json!(2)),
+        (&ids[0], video.clone(), Value::Null),
+        // The same number, but sent for the video. It was one already the second time.
+        (
+            &ids[1],
+            json!({"type": "video", "read_minutes": 2}),
+            json!(2),
+        ),
+        (&ids[1], video.clone(), json!(2)),
+        (&ids[1], json!({"type": "article"}), json!(2)),
+    ] {
+        let uri = format!("/api/v1/items/{id}");
+        let res = alice.json(Method::PATCH, &uri, patch.clone(), true).await;
+        assert_eq!(res.json()["read_minutes"], minutes, "{patch}");
+    }
+    // The form sends the time it was shown, which is not one given for the video.
+    for (id, sent, minutes) in [(&ids[2], "2", Value::Null), (&ids[3], "9", json!(9))] {
+        let fields = [("title", "T"), ("type", "video"), ("read_minutes", sent)];
+        let res = alice.post(&format!("/items/{id}/edit"), &fields).await;
+        assert_eq!(res.status, StatusCode::SEE_OTHER);
+        assert_eq!(alice.item(id).await["read_minutes"], minutes, "{sent}");
+    }
+
+    // A YouTube address was a video whatever its type.
+    let url = "https://www.youtube.com/watch?v=ccccccccccc";
+    state.fetcher.serve(url, youtube("PT12M"));
+    let item = alice.add_item(&list, json!({ "url": url })).await.json();
+    let uri = format!("/api/v1/items/{}", id(&item));
+    let res = alice.json(Method::PATCH, &uri, video, true).await;
+    assert_eq!(res.json()["read_minutes"], 12);
+
+    // Not a video after all: a refresh counts the words again.
+    let uri = format!("/api/v1/items/{}", ids[0]);
+    let article = json!({"type": "article"});
+    alice.json(Method::PATCH, &uri, article, true).await;
+    let refresh = format!("{uri}/refresh");
+    let res = alice.json(Method::POST, &refresh, json!({}), true).await;
+    assert_eq!(res.json()["read_minutes"], 2);
+}
+
 #[tokio::test]
 async fn a_failed_fetch_falls_back_to_the_url() {
     let state = state(Config::default()).await;
@@ -3974,7 +4139,7 @@ async fn refresh_keeps_what_is_filled_in_while_it_reads_the_page() {
     let item = alice.add_item(&list, json!({ "url": url })).await.json();
     let id = item["id"].as_str().unwrap().to_owned();
     let mut bob = bob(&app, &state, &list, "editor").await;
-    state.fetcher.serve(url, page("<title>Theirs</title>", 300));
+    state.fetcher.serve(url, video_page("PT19M"));
 
     let Fetcher::Stub(pages) = &state.fetcher else {
         unreachable!()
@@ -3986,7 +4151,7 @@ async fn refresh_keeps_what_is_filled_in_while_it_reads_the_page() {
     while !refresh.is_finished() && !alice.item(&id).await.to_string().contains("Started") {
         tokio::task::yield_now().await;
     }
-    let patch = json!({"title": "Hers", "summary": "Hers too"});
+    let patch = json!({"title": "Hers", "summary": "Hers too", "type": "article"});
     let res = alice
         .json(Method::PATCH, &format!("/api/v1/items/{id}"), patch, true)
         .await;
@@ -3998,7 +4163,9 @@ async fn refresh_keeps_what_is_filled_in_while_it_reads_the_page() {
     assert_eq!(item["title"], "Hers");
     assert_eq!(item["summary"], "Hers too");
     assert_eq!(item["source"], "example.org");
-    assert_eq!(item["read_minutes"], 2);
+    // A type chosen meanwhile makes it a page to read, not a video.
+    assert_eq!(item["type"], "article");
+    assert_eq!(item["read_minutes"], 3);
 }
 
 #[tokio::test]
