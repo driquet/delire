@@ -1,11 +1,11 @@
-{#- Snooze, while it would push the deadline; on the item page, with the time left. On a card
+{#- Snooze, while it would push the deadline by an hour or more; on the item page, with the time left. On a card
     htmx removes it after Snooze: the fresh deadline is further away, and app.css hides the
-    card's time left with it. -#}
-{% if let Some((short, long)) = card.countdown %}
-<form class="countdown" method="post" action="/items/{{ id }}/status"{% if !detail %} hx-post="/items/{{ id }}/status" hx-swap="delete"{% endif %}>
+    card's time left with it. On Last call it is Keep, and the whole card goes. -#}
+{% if card.snooze %}{% if let Some((short, long)) = card.countdown %}
+<form class="countdown" method="post" action="/items/{{ id }}/status"{% if !detail %} hx-post="/items/{{ id }}/status" hx-swap="delete"{% if last_call %} hx-target="closest li"{% endif %}{% endif %}>
   <input type="hidden" name="csrf" value="{{ ctx.csrf }}">
   <input type="hidden" name="back" value="{{ back }}">
   {% if detail %}<span class="left{% if card.soon %} soon{% endif %}" title="{{ long }}">{% call icons::clock() %}{% endcall %}<span aria-hidden="true">{{ short }}</span><span class="visually-hidden">{{ long }}</span></span>{% endif %}
-  <button class="quiet" name="status" value="unread">{{ ctx.t("item-snooze") }}</button>
+  <button class="quiet" name="status" value="unread">{% if last_call %}{{ ctx.t("last-call-keep") }}{% else %}{{ ctx.t("item-snooze") }}{% endif %}</button>
 </form>
-{% endif %}
+{% endif %}{% endif %}

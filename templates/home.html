@@ -2,6 +2,7 @@
 {% import "_icons.html" as icons %}
 {% block title %}{{ heading }}{% endblock %}
 {% block content %}
+{% let last_call = page == Page::LastCall %}
 <div class="page-head">
   {#- For screen readers: the sidebar, or the top bar on phones, shows where we are. -#}
   <h1>{{ heading }}</h1>
@@ -23,7 +24,7 @@
   </details>
   {% endif %}
 </div>
-{% if let Some(summary) = summary %}<p class="queue-summary">{{ summary }}{% if let Some(href) = no_limit %} · <a href="{{ href }}">{{ ctx.t("fits-any") }}</a>{% endif %}</p>{% endif %}
+{% if !summary.is_empty() %}<p class="queue-summary">{% for (text, href) in summary %}{% if !loop.first %} · {% endif %}{% if let Some(href) = href %}<a href="{{ href }}">{{ text }}</a>{% else %}{{ text }}{% endif %}{% endfor %}{% if let Some(href) = no_limit %} · <a href="{{ href }}">{{ ctx.t("fits-any") }}</a>{% endif %}</p>{% endif %}
 <form class="filters" method="get" action="/" role="search">
   <div class="search">
     <input name="q" type="search" value="{{ q }}" placeholder="tag:nlp -is:archived" aria-label="{{ ctx.t("filter-q") }}">
@@ -93,6 +94,7 @@
     <dt><code>source:arxiv</code></dt><dd>{{ ctx.t("search-help-source") }}</dd>
     <dt><code>by:alice</code></dt><dd>{{ ctx.t("search-help-by") }}</dd>
     <dt><code>age:&lt;7d</code>, <code>age:&gt;2w</code></dt><dd>{{ ctx.t("search-help-age") }}</dd>
+    <dt><code>expires:&lt;7d</code>, <code>expires:&gt;2w</code></dt><dd>{{ ctx.t("search-help-expires") }}</dd>
     <dt><code>length:&lt;20</code>, <code>length:&gt;20</code></dt><dd>{{ ctx.t("search-help-length") }}</dd>
     <dt><code>fits:20</code></dt><dd>{{ ctx.t("search-help-fits") }}</dd>
   </dl>
@@ -108,11 +110,27 @@
 {% else if cards.is_empty() %}
 <p class="empty">{{ empty }}</p>
 {% else %}
-<ol class="queue">
+<ol class="queue{% if last_call %} last-call{% endif %}">
   {% for card in cards %}
   {% let detail = false %}
   {% include "_card.html" %}
   {% endfor %}
 </ol>
+{% if last_call && cards.len() > 1 %}
+<form class="form-actions" id="last-call" method="post" action="/last-call">
+  <input type="hidden" name="csrf" value="{{ ctx.csrf }}">
+  <input type="hidden" name="back" value="{{ back }}">
+  {% if keep_all %}<button name="action" value="keep">{{ ctx.t("last-call-keep-all") }}</button>{% endif %}
+  <button type="button" popovertarget="let-all-go">{{ ctx.t("last-call-let-all-go") }}</button>
+  <div class="panel ask" id="let-all-go" popover role="dialog" aria-labelledby="let-all-go-title">
+    <h2 id="let-all-go-title">{{ ctx.t("last-call-ask-title") }}</h2>
+    <p>{{ ctx.t("last-call-ask") }}</p>
+    <div class="form-actions">
+      <button type="button" popovertarget="let-all-go" popovertargetaction="hide">{{ ctx.t("cancel") }}</button>
+      <button class="primary" name="action" value="let_go">{{ ctx.t("last-call-let-all-go") }}</button>
+    </div>
+  </div>
+</form>
+{% endif %}
 {% endif %}
 {% endblock %}

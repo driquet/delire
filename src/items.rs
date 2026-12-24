@@ -1,6 +1,6 @@
 //! Items: adding, ranking, editing and deleting, over REST and HTML.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use anyhow::Context;
 use askama::Template;
@@ -13,7 +13,7 @@ use axum::{
 use jiff::{SignedDuration, Timestamp};
 use rmcp::schemars::{self, JsonSchema};
 use serde::{Deserialize, Serialize};
-use sqlx::{SqliteConnection, SqlitePool, types::Json as SqlJson};
+use sqlx::{SqliteConnection, SqliteExecutor, SqlitePool, types::Json as SqlJson};
 use ulid::Ulid;
 use utoipa::{IntoParams, ToSchema};
 
@@ -23,6 +23,7 @@ use crate::{
     alerts,
     app::AppState,
     auth::{self, User, back},
+    db,
     fetch::Meta,
     i18n::Lang,
     lists::{ListView, my_lists, present},
@@ -308,9 +309,18 @@ pub struct ItemView {
     pub favourite: bool,
     /// My note on it.
     pub note: Option<String>,
+    /// How many times I snoozed it: each time that pushed its deadline by an hour or more. Never
+    /// reset.
+    pub snoozes: i64,
 }
 
 impl ItemView {
+    /// How long until it expires for me; None for must, or once archived.
+    fn left(&self, now: Timestamp) -> Option<SignedDuration> {
+        let deadline = self.deadline.as_deref()?;
+        (self.status == Status::Unread).then(|| parse_time(deadline).duration_since(now))
+    }
+
     fn score(&self, now: Timestamp) -> f64 {
         let deadline = self.deadline.as_deref().map(parse_time);
         score(self.item.importance, self.item.ttl(), deadline, now)
@@ -328,6 +338,7 @@ struct ItemRow {
     my_archived_at: Option<String>,
     my_favourite: bool,
     my_note: Option<String>,
+    my_snoozes: i64,
     list_name: String,
     /// The adder's display name.
     adder: Option<String>,
@@ -353,6 +364,7 @@ impl ItemRow {
             archived_at,
             favourite: self.my_favourite,
             note: self.my_note,
+            snoozes: self.my_snoozes,
         }
     }
 }
@@ -383,7 +395,7 @@ macro_rules! select_rows {
             item_columns!(),
             ", s.status AS my_status, s.reason AS my_reason, s.deadline AS my_deadline, \
              s.archived_at AS my_archived_at, COALESCE(s.favourite, 0) AS my_favourite, \
-             s.note AS my_note, l.name AS list_name, a.display_name AS adder FROM items \
+             s.note AS my_note, COALESCE(s.snoozes, 0) AS my_snoozes, l.name AS list_name, a.display_name AS adder FROM items \
              JOIN memberships m ON m.list_id = items.list_id AND m.user_id = ?1 \
              JOIN lists l ON l.id = items.list_id \
              LEFT JOIN users a ON a.id = items.added_by \
@@ -462,10 +474,18 @@ pub enum Sort {
     Date,
     /// Last archived by me first; items I have not archived last.
     Archived,
+    /// What expires first for me first; must and archived items last.
+    Expires,
 }
 
 impl Sort {
-    pub const ALL: [Sort; 4] = [Sort::Score, Sort::Importance, Sort::Date, Sort::Archived];
+    pub const ALL: [Sort; 5] = [
+        Sort::Score,
+        Sort::Importance,
+        Sort::Date,
+        Sort::Archived,
+        Sort::Expires,
+    ];
 
     pub fn code(self) -> &'static str {
         match self {
@@ -473,6 +493,7 @@ impl Sort {
             Sort::Importance => "importance",
             Sort::Date => "date",
             Sort::Archived => "archived",
+            Sort::Expires => "expires",
         }
     }
 
@@ -482,6 +503,7 @@ impl Sort {
             Sort::Importance => "sort-importance",
             Sort::Date => "sort-date",
             Sort::Archived => "sort-archived",
+            Sort::Expires => "sort-expires",
         }
     }
 }
@@ -495,8 +517,10 @@ pub struct ItemsQuery {
     /// `reason:read|not_interesting|expired`, `importance:must|high|normal|low`, `tag:`,
     /// `is:tagged`, `has:note` (my own), `type:article|paper|post|video|rss|other`, `title:`,
     /// `url:`, `source:` and `by:` (display name) (contain), `age:<7d` and `age:>2w` (time since
-    /// added: a whole number of `h`, `d` or `w`; percent-encode `<` and `>`), `length:<20` and
-    /// `length:>20` (`read_minutes`; an item without one matches neither). `fits:20` picks what
+    /// added: a whole number of `h`, `d` or `w`; percent-encode `<` and `>`), `expires:<7d` and
+    /// `expires:>2w` (time until my `deadline`; must and archived items match neither),
+    /// `length:<20` and `length:>20` (`read_minutes`; an item without one matches neither).
+    /// `fits:20` picks what
     /// to read in 20 minutes among what the rest of the search finds: by score whatever the
     /// sort, skipping items too long for the time left and those without `read_minutes`. My
     /// queue is `is:unread`.
@@ -561,6 +585,8 @@ impl Filter {
                 Word::By(s) => adder.is_some_and(|a| contains(a, s)),
                 Word::Newer(d) => age() < *d,
                 Word::Older(d) => age() > *d,
+                Word::Sooner(d) => view.left(now).is_some_and(|left| left < *d),
+                Word::Later(d) => view.left(now).is_some_and(|left| left > *d),
                 Word::Shorter(n) => item.read_minutes.is_some_and(|m| m < *n),
                 Word::Longer(n) => item.read_minutes.is_some_and(|m| m > *n),
                 Word::Text(s) => [&item.title, &item.url]
@@ -787,7 +813,7 @@ pub fn ttl_days(
 
 /// When an item of `list_id` created at `created` expires, with the list's and instance's current TTLs.
 pub(crate) async fn expiry(
-    db: &SqlitePool,
+    conn: &mut SqliteConnection,
     list_id: &str,
     importance: Importance,
     created: Timestamp,
@@ -796,9 +822,9 @@ pub(crate) async fn expiry(
         "SELECT ttl_high_days, ttl_normal_days, ttl_low_days FROM lists WHERE id = ?",
     )
     .bind(list_id)
-    .fetch_one(db)
+    .fetch_one(&mut *conn)
     .await?;
-    let defaults = Instance::load(db).await?;
+    let defaults = Instance::load(&mut *conn).await?;
     Ok(ttl_days(importance, overrides, &defaults)
         .map(|days| (created + SignedDuration::from_hours(24 * days)).to_string()))
 }
@@ -1036,7 +1062,13 @@ async fn create_item(
         return Ok(Err(status));
     }
     let now = state.clock.now();
-    let expires_at = expiry(&state.db, list_id, item.importance, now).await?;
+    let expires_at = expiry(
+        &mut *state.db.acquire().await?,
+        list_id,
+        item.importance,
+        now,
+    )
+    .await?;
     let expires_at = expires_at.as_deref();
     let mut tx = state.db.begin().await?;
     let by = Some(user_id);
@@ -1051,7 +1083,10 @@ async fn create_item(
 }
 
 /// When `user_id` visited before their current visit; None before their second.
-async fn previous_visit(db: &SqlitePool, user_id: &str) -> sqlx::Result<Option<String>> {
+async fn previous_visit(
+    db: impl SqliteExecutor<'_>,
+    user_id: &str,
+) -> sqlx::Result<Option<String>> {
     sqlx::query_scalar("SELECT previous_visit_at FROM users WHERE id = ?")
         .bind(user_id)
         .fetch_one(db)
@@ -1063,7 +1098,7 @@ async fn previous_visit(db: &SqlitePool, user_id: &str) -> sqlx::Result<Option<S
 // Loads the whole lists and filters and sorts them in memory; move the filters to
 // SQL and page if lists reach thousands of items.
 async fn items_for(
-    db: &SqlitePool,
+    conn: &mut SqliteConnection,
     user_id: &str,
     list_id: Option<&str>,
     filter: &Filter,
@@ -1075,7 +1110,7 @@ async fn items_for(
             .expect("in range")
             .to_string()
     });
-    let seen = previous_visit(db, user_id).await?;
+    let seen = previous_visit(&mut *conn, user_id).await?;
     let rows: Vec<ItemRow> = sqlx::query_as(select_rows!(
         "WHERE (?2 IS NULL OR items.list_id = ?2) AND (?3 IS NULL OR items.updated_at > ?3 \
          OR (items.importance != 'must' AND items.expires_at > ?3 AND items.expires_at <= ?4) \
@@ -1087,7 +1122,7 @@ async fn items_for(
     .bind(list_id)
     .bind(since)
     .bind(now.to_string())
-    .fetch_all(db)
+    .fetch_all(&mut *conn)
     .await?;
     let mut views: Vec<(ItemView, String)> = rows
         .into_iter()
@@ -1108,6 +1143,7 @@ async fn items_for(
         Sort::Date => {}
         // RFC 3339 in UTC to the second, so the text sorts by time; None sorts last.
         Sort::Archived => views.sort_by(|(a, _), (b, _)| b.archived_at.cmp(&a.archived_at)),
+        Sort::Expires => views.sort_by_key(|(v, _)| v.left(now).unwrap_or(SignedDuration::MAX)),
     }
     if let Some(minutes) = filter.fits {
         fit(&mut views, minutes, now);
@@ -1153,7 +1189,7 @@ pub(crate) async fn all(
     user_id: &str,
     now: Timestamp,
 ) -> sqlx::Result<Vec<ItemView>> {
-    let items = items_for(db, user_id, None, &search(""), now).await?;
+    let items = items_for(&mut *db.acquire().await?, user_id, None, &search(""), now).await?;
     Ok(items.into_iter().map(|(view, _)| view).collect())
 }
 
@@ -1161,7 +1197,7 @@ pub(crate) async fn all(
 pub async fn nav(state: &AppState, user_id: &str, here: String) -> sqlx::Result<Nav> {
     let mut counts: HashMap<String, usize> = HashMap::new();
     for (view, _) in items_for(
-        &state.db,
+        &mut *state.db.acquire().await?,
         user_id,
         None,
         &search("is:unread"),
@@ -1216,24 +1252,37 @@ fn search_href(key: &str, value: &str) -> String {
     format!("/?q={}", encode(&q))
 }
 
+/// The least a snooze has to add to a deadline. Under it, it is a second click or a retry, right
+/// after the deadline was reset.
+const WORTH: SignedDuration = SignedDuration::from_hours(1);
+
+/// Whether a snooze to `fresh` would push `deadline` enough to count.
+fn worth(fresh: Option<Timestamp>, deadline: Option<Timestamp>) -> bool {
+    fresh
+        .zip(deadline)
+        .is_some_and(|(fresh, deadline)| fresh.duration_since(deadline) >= WORTH)
+}
+
 /// Sets `user_id`'s status on `item` (spec §2.4), `reason` being Some for archived, as
 /// [`wanted`] checks. Archiving keeps the deadline; unarchiving an archived item, or snoozing
-/// an unread one, resets it to now + TTL. A snooze uses the instance's snooze duration if set,
-/// and never brings the deadline closer. Archiving with the reason it already has changes
-/// nothing. The error is the translation key of a refusal: snoozing a must item.
+/// an unread one, resets it to now + TTL. A snooze uses the instance's snooze duration if set.
+/// Snoozes are counted; one that would not push the deadline by [`WORTH`] changes nothing, as does
+/// archiving with the reason it already has. Says whether anything changed. The error is the
+/// translation key of a refusal: snoozing a must item. Reads, then writes: call it in a
+/// [`db::write`], or two at once would both count.
 async fn set_status(
-    state: &AppState,
+    conn: &mut SqliteConnection,
     item: &Item,
     user_id: &str,
     reason: Option<Reason>,
-) -> anyhow::Result<std::result::Result<(), &'static str>> {
-    let now = state.clock.now();
+    now: Timestamp,
+) -> anyhow::Result<std::result::Result<bool, &'static str>> {
     let row: Option<(Status, Option<Reason>, Option<String>)> = sqlx::query_as(
         "SELECT status, reason, deadline FROM statuses WHERE item_id = ? AND user_id = ?",
     )
     .bind(&item.id)
     .bind(user_id)
-    .fetch_optional(&state.db)
+    .fetch_optional(&mut *conn)
     .await?;
     let stored_deadline = row.as_ref().and_then(|r| r.2.clone());
     let (current, current_reason, current_deadline) = effective(
@@ -1242,6 +1291,7 @@ async fn set_status(
         row.map(|(s, r, d)| (s, r, d.as_deref().map(parse_time))),
         now,
     );
+    let snoozed = (reason, current) == (None, Status::Unread);
     let (status, deadline, archived_at) = match (reason, current) {
         (Some(_), _) if reason != current_reason => {
             (Status::Archived, stored_deadline, Some(now.to_string()))
@@ -1250,29 +1300,32 @@ async fn set_status(
             return Ok(Err("error-snooze-must"));
         }
         (None, Status::Unread) => {
-            let fresh = match Instance::load(&state.db).await?.snooze_days {
+            let fresh = match Instance::load(&mut *conn).await?.snooze_days {
                 Some(days) => Some(now + SignedDuration::from_hours(24 * days)),
-                None => expiry(&state.db, &item.list_id, item.importance, now)
+                None => expiry(&mut *conn, &item.list_id, item.importance, now)
                     .await?
                     .as_deref()
                     .map(parse_time),
             };
-            let deadline = fresh.max(current_deadline).map(|d| d.to_string());
-            (Status::Unread, deadline, None)
+            if !worth(fresh, current_deadline) {
+                return Ok(Ok(false));
+            }
+            (Status::Unread, fresh.map(|d| d.to_string()), None)
         }
         (None, _) => (
             Status::Unread,
-            expiry(&state.db, &item.list_id, item.importance, now).await?,
+            expiry(&mut *conn, &item.list_id, item.importance, now).await?,
             None,
         ),
-        _ => return Ok(Ok(())),
+        _ => return Ok(Ok(false)),
     };
     sqlx::query(
         "INSERT INTO statuses (item_id, user_id, status, reason, archived_at, deadline, \
-         changed_at) VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT (item_id, user_id) DO UPDATE SET \
+         snoozes, changed_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?) \
+         ON CONFLICT (item_id, user_id) DO UPDATE SET \
          status = excluded.status, reason = excluded.reason, \
          archived_at = excluded.archived_at, deadline = excluded.deadline, \
-         changed_at = excluded.changed_at",
+         snoozes = snoozes + excluded.snoozes, changed_at = excluded.changed_at",
     )
     .bind(&item.id)
     .bind(user_id)
@@ -1280,11 +1333,12 @@ async fn set_status(
     .bind(reason)
     .bind(archived_at)
     .bind(deadline)
+    .bind(snoozed)
     .bind(now.to_string())
-    .execute(&state.db)
+    .execute(conn)
     .await?;
     tracing::debug!(item = item.id, ?status, ?reason, "status set");
-    Ok(Ok(()))
+    Ok(Ok(true))
 }
 
 /// Applies `user_id`'s `patch` to `item` and stores it. The error is the status to answer and
@@ -1340,7 +1394,13 @@ async fn update_item(
     }
     if let Some(importance) = patch.importance.filter(|i| *i != item.importance) {
         let created = item.created_at.parse()?;
-        item.expires_at = expiry(&state.db, &item.list_id, importance, created).await?;
+        item.expires_at = expiry(
+            &mut *state.db.acquire().await?,
+            &item.list_id,
+            importance,
+            created,
+        )
+        .await?;
         item.importance = importance;
     }
     item.updated_at = now.to_string();
@@ -1605,7 +1665,7 @@ async fn set_favourite(
 
 /// Sets or clears (None) `user_id`'s note on `item_id`. An unchanged note changes nothing.
 async fn set_note(
-    db: &SqlitePool,
+    db: impl SqliteExecutor<'_>,
     item_id: &str,
     user_id: &str,
     note: Option<String>,
@@ -1640,8 +1700,8 @@ pub fn api_error(status: StatusCode, key: &str) -> Response {
     (status, Json(body)).into_response()
 }
 
-/// A list's items with my status, searched with `q`, ranked by score, importance, date added
-/// or date archived.
+/// A list's items with my status, searched with `q`, ranked by score, importance, date added,
+/// date archived or what expires first.
 /// With `include=states`, each also has every member's status, favourite and note.
 #[utoipa::path(get, path = "/api/v1/lists/{id}/items", tag = "items",
     params(("id" = String, Path, description = "List id"), ItemsQuery),
@@ -1677,10 +1737,16 @@ pub async fn list_items(
         AS_OF_HEADER,
         (now - SignedDuration::from_secs(1)).to_string(),
     )];
-    let items = items_for(&state.db, &user.id, Some(&list_id), &filter, now)
-        .await?
-        .into_iter()
-        .map(|(view, _)| view);
+    let items = items_for(
+        &mut *state.db.acquire().await?,
+        &user.id,
+        Some(&list_id),
+        &filter,
+        now,
+    )
+    .await?
+    .into_iter()
+    .map(|(view, _)| view);
     if !filter.states {
         return Ok((as_of, Json(items.collect::<Vec<_>>())).into_response());
     }
@@ -1897,8 +1963,9 @@ pub struct StatusChange {
 }
 
 /// Set my status on an item. Archiving takes it out of my queue; `unread` puts an archived item
-/// back (unarchive), or keeps an unread one (snooze), with a fresh deadline. Must items have no
-/// deadline: snoozing one is refused.
+/// back (unarchive), or keeps an unread one (snooze), with a fresh deadline. A snooze that would
+/// push the deadline by less than an hour changes nothing. Must items have no deadline: snoozing
+/// one is refused.
 #[utoipa::path(put, path = "/api/v1/items/{id}/status", tag = "items",
     params(("id" = String, Path, description = "Item id")),
     request_body = StatusChange,
@@ -1927,10 +1994,13 @@ pub async fn put_status(
         Ok(r) => r,
         Err(key) => return Ok(api_error(StatusCode::UNPROCESSABLE_ENTITY, key)),
     };
-    if let Err(key) = set_status(&state, &item, &user.id, reason).await? {
+    let now = state.clock.now();
+    let mut tx = db::write(&state.db).await?;
+    if let Err(key) = set_status(&mut tx, &item, &user.id, reason, now).await? {
         return Ok(api_error(StatusCode::UNPROCESSABLE_ENTITY, key));
     }
-    let view = view(&state.db, &item.id, &user.id, state.clock.now()).await?;
+    tx.commit().await?;
+    let view = view(&state.db, &item.id, &user.id, now).await?;
     Ok(Json(view).into_response())
 }
 
@@ -2139,11 +2209,14 @@ struct Card {
     reason: Option<Reason>,
     /// Source, and reading time or a video's length.
     meta: String,
-    /// The time left, short ("3 d") and long ("expires in 3 days"), while snoozing would push
-    /// my deadline: unread and less time left than a snooze gives. Snooze is offered with it.
+    /// The time left, short ("3 d") and long ("expires in 3 days"), while it can expire.
     countdown: Option<(String, String)>,
-    /// The deadline is within [`SOON`]: the card says so and offers Snooze.
+    /// Snoozing would push my deadline by [`WORTH`] or more. Snooze is offered.
+    snooze: bool,
+    /// And the deadline is within [`SOON`]: the card says so and offers Snooze.
     soon: bool,
+    /// "snoozed 4 times", while unread, from [`OFTEN`].
+    snoozed: Option<String>,
     /// Added by someone else since my last visit.
     new: bool,
     /// Mine.
@@ -2177,6 +2250,9 @@ fn countdown(left: SignedDuration) -> (&'static str, &'static str, i64) {
 /// How close a deadline is for a card to show it.
 const SOON: SignedDuration = SignedDuration::from_hours(3 * 24);
 
+/// How many snoozes it takes for an item to say so.
+const OFTEN: i64 = 3;
+
 /// What a card shows of a summary.
 const EXCERPT: usize = 140;
 
@@ -2191,13 +2267,14 @@ impl Card {
         me: &str,
     ) -> Self {
         let lang = ctx.lang;
+        let left = view.left(now);
         let ItemView {
             item,
             status,
             reason,
-            deadline,
             favourite,
             note,
+            snoozes,
             ..
         } = view;
         let mut meta: Vec<String> = list.into_iter().chain(item.source.clone()).collect();
@@ -2208,18 +2285,16 @@ impl Card {
             };
             meta.push(lang.t_n(key, m));
         }
-        let snooze = match ctx.instance.snooze_days {
+        let gives = match ctx.instance.snooze_days {
             Some(days) => Some(SignedDuration::from_hours(24 * days)),
             None => item.ttl(),
         };
         // Without a snooze duration, the item's own TTL, not its list's current one; they differ only after a
         // list TTL change, then Snooze may give a little more or less than shown.
-        let left = deadline
-            .as_deref()
-            .filter(|_| status == Status::Unread)
-            .map(|d| parse_time(d).duration_since(now))
-            .filter(|left| snooze.is_some_and(|snooze| *left < snooze));
-        let soon = left.is_some_and(|left| left <= SOON);
+        let snooze = worth(gives.map(|gives| now + gives), left.map(|left| now + left));
+        let soon = snooze && left.is_some_and(|left| left <= SOON);
+        let snoozed = (status == Status::Unread && snoozes >= OFTEN)
+            .then(|| lang.t_n("item-snoozed", snoozes));
         let countdown = left.map(|left| {
             let (short, long, n) = countdown(left);
             (lang.t_n(short, n), lang.t_n(long, n))
@@ -2247,7 +2322,9 @@ impl Card {
             tags,
             excerpt,
             countdown,
+            snooze,
             soon,
+            snoozed,
             new,
             status,
             reason,
@@ -2258,14 +2335,18 @@ impl Card {
     }
 }
 
-/// What a search on `/` is, by its words: Unread, Favourites and Archive are the search of
-/// their filter alone, with or without `fits:`; anything else is Browse. It names the page and
+/// The search of Last call: what of my queue expires this week.
+const LAST_CALL: &str = "expires:<7d";
+
+/// What a search on `/` is, by its words: Unread, Favourites, Archive and Last call are the search
+/// of their filter alone, with or without `fits:`; anything else is Browse. It names the page and
 /// picks its default sort.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Page {
     Unread,
     Favourites,
     Archive,
+    LastCall,
     Browse,
 }
 
@@ -2275,6 +2356,7 @@ impl Page {
             "is:unread" => Page::Unread,
             "is:fav" => Page::Favourites,
             "is:archived" => Page::Archive,
+            LAST_CALL => Page::LastCall,
             _ => Page::Browse,
         }
     }
@@ -2284,6 +2366,7 @@ impl Page {
             Page::Unread | Page::Browse => Sort::Score,
             Page::Favourites => Sort::Date,
             Page::Archive => Sort::Archived,
+            Page::LastCall => Sort::Expires,
         }
     }
 
@@ -2292,6 +2375,7 @@ impl Page {
             Page::Unread => "home-title",
             Page::Favourites => "favourites-title",
             Page::Archive => "archive-title",
+            Page::LastCall => "last-call-title",
             Page::Browse => "browse-title",
         }
     }
@@ -2327,6 +2411,8 @@ struct HomePage {
     /// All my lists, for the list select.
     lists: Vec<ListView>,
     cards: Vec<Card>,
+    /// On Last call, whether a card offers Keep.
+    keep_all: bool,
     /// Where the card buttons come back to.
     back: String,
     /// The lists I can add to, the one picked in the add form first.
@@ -2337,9 +2423,10 @@ struct HomePage {
     error: Option<&'static str>,
     /// My queue is empty and none of my lists has ever had an item.
     welcome: bool,
-    /// On Unread: "N unread · N expire this week · N read this week". With `fits:`, on any page:
-    /// "N of N min", and how many items have no length.
-    summary: Option<String>,
+    /// Its parts, each with where it leads, if anywhere. On Unread: "N unread", "N expire this
+    /// week", which leads to Last call, and "N read this week". On Last call, the second alone. With
+    /// `fits:`, on any page: "N of N min", and how many items have no length.
+    summary: Vec<(String, Option<String>)>,
     /// With `fits:`, the same search without it.
     no_limit: Option<String>,
     /// In Pick for me, on my queue or with `fits:`: each of [`TIMES`], the same search in that
@@ -2361,32 +2448,39 @@ async fn summary(
     queue: &[(ItemView, String)],
     lang: Lang,
     now: Timestamp,
-) -> sqlx::Result<String> {
+) -> sqlx::Result<Vec<(String, Option<String>)>> {
     let week = SignedDuration::from_hours(7 * 24);
+    // By the search it leads to, so that the page shows as many.
+    let last_call = search(LAST_CALL);
     let expiring = queue
         .iter()
-        .filter(|(v, _)| {
-            v.deadline
-                .as_deref()
-                .is_some_and(|d| parse_time(d) <= now + week)
-        })
+        .filter(|(v, _)| last_call.keeps(v, None, None, user_id, now))
         .count();
+    let href = (expiring > 0).then(|| {
+        let list = list_id.map(|l| format!("&list={}", encode(l)));
+        format!("/?q={}{}", encode(LAST_CALL), list.unwrap_or_default())
+    });
     // Loads every item I read to count a week of them; a SQL count if it gets slow.
-    let read = items_for(&state.db, user_id, list_id, &search("reason:read"), now)
-        .await?
-        .iter()
-        .filter(|(v, _)| {
-            v.archived_at
-                .as_deref()
-                .is_some_and(|a| parse_time(a) > now - week)
-        })
-        .count();
-    Ok([
-        lang.t_n("summary-unread", queue.len() as i64),
-        lang.t_n("summary-expiring", expiring as i64),
-        lang.t_n("summary-read", read as i64),
-    ]
-    .join(" · "))
+    let read = items_for(
+        &mut *state.db.acquire().await?,
+        user_id,
+        list_id,
+        &search("reason:read"),
+        now,
+    )
+    .await?
+    .iter()
+    .filter(|(v, _)| {
+        v.archived_at
+            .as_deref()
+            .is_some_and(|a| parse_time(a) > now - week)
+    })
+    .count();
+    Ok(vec![
+        (lang.t_n("summary-unread", queue.len() as i64), None),
+        (lang.t_n("summary-expiring", expiring as i64), href),
+        (lang.t_n("summary-read", read as i64), None),
+    ])
 }
 
 #[derive(Template)]
@@ -2434,10 +2528,18 @@ async fn home_page(
     let named = lists.len() > 1 && picked.is_none();
     // Taken out, to see what it leaves out.
     let fits = filter.fits.take();
-    let mut views = items_for(&state.db, &user.id, picked, &filter, now).await?;
+    let mut views = items_for(
+        &mut *state.db.acquire().await?,
+        &user.id,
+        picked,
+        &filter,
+        now,
+    )
+    .await?;
     let empty = match fits {
         Some(n) if !views.is_empty() => ctx.lang.t_n("fits-nothing", n),
         _ if page == Page::Unread => ctx.t("home-empty"),
+        _ if page == Page::LastCall => ctx.t("last-call-empty"),
         _ => ctx.t("browse-empty"),
     };
     let summary = match page {
@@ -2448,14 +2550,17 @@ async fn home_page(
             let taken: i64 = views.iter().filter_map(|(v, _)| v.item.read_minutes).sum();
             let (taken, minutes) = (taken.to_string(), minutes.to_string());
             let args = [("taken", taken.as_str()), ("minutes", minutes.as_str())];
-            let mut parts = vec![ctx.lang.t_args("fits-taken", &args)];
+            let mut parts = vec![(ctx.lang.t_args("fits-taken", &args), None)];
             if unknown > 0 {
-                parts.push(ctx.lang.t_n("fits-no-length", unknown));
+                parts.push((ctx.lang.t_n("fits-no-length", unknown), None));
             }
-            Some(parts.join(" · "))
+            parts
         }
-        Page::Unread => Some(summary(state, &user.id, picked, &views, ctx.lang, now).await?),
-        _ => None,
+        Page::Unread => summary(state, &user.id, picked, &views, ctx.lang, now).await?,
+        Page::LastCall if !views.is_empty() => {
+            vec![(ctx.lang.t_n("summary-expiring", views.len() as i64), None)]
+        }
+        _ => Vec::new(),
     };
     let cards = views
         .into_iter()
@@ -2493,7 +2598,7 @@ async fn home_page(
         Some(_) => StatusCode::UNPROCESSABLE_ENTITY,
         None => StatusCode::OK,
     };
-    let summary = summary.filter(|_| !welcome);
+    let summary = if welcome { Vec::new() } else { summary };
     let rest = search::without_fits(&q);
     let href = |q: &str| {
         let sort = query.sort.map(|s| format!("&sort={}", s.code()));
@@ -2527,6 +2632,7 @@ async fn home_page(
         q,
         unknown,
         lists,
+        keep_all: cards.iter().any(|card| card.snooze),
         cards,
         back,
         writable,
@@ -2588,7 +2694,7 @@ pub async fn random(
 ) -> Result<Redirect> {
     let picked = Some(query.list.as_str()).filter(|l| !l.is_empty());
     let queue = items_for(
-        &state.db,
+        &mut *state.db.acquire().await?,
         &user.id,
         picked,
         &search("is:unread"),
@@ -2749,6 +2855,9 @@ pub struct StatusForm {
     back: String,
     /// From the item page, whose buttons share a form with my note: saved along.
     note: Option<String>,
+    /// From Let go on Last call: its Undo removes the card.
+    #[serde(default)]
+    last_call: bool,
 }
 
 /// A card's status buttons, alone: what htmx swaps in after one of them.
@@ -2762,6 +2871,8 @@ struct Actions {
     back: String,
     /// Just archived: "Archived" with Undo.
     undo: bool,
+    /// Let go in the place of Done, and an Undo that removes the card.
+    last_call: bool,
 }
 
 /// The Done, Not for me, Unarchive, Undo and Snooze buttons, with the note next to them. From htmx, answers the buttons in their
@@ -2786,12 +2897,16 @@ pub async fn status_form(
     let Ok(new_note) = form.note.map(note).transpose() else {
         return Ok(StatusCode::UNPROCESSABLE_ENTITY.into_response());
     };
-    if set_status(&state, &item, &user.id, reason).await?.is_err() {
+    let now = state.clock.now();
+    let mut tx = db::write(&state.db).await?;
+    let set = set_status(&mut tx, &item, &user.id, reason, now).await?;
+    if set.is_err() {
         return Ok(StatusCode::UNPROCESSABLE_ENTITY.into_response());
     }
     if let Some(note) = new_note {
-        set_note(&state.db, &item.id, &user.id, note, state.clock.now()).await?;
+        set_note(&mut *tx, &item.id, &user.id, note, now).await?;
     }
+    tx.commit().await?;
     if !headers.contains_key("hx-request") {
         return Ok(Redirect::to(back(&form.back)).into_response());
     }
@@ -2801,7 +2916,54 @@ pub async fn status_form(
         unread: true,
         back: back(&form.back).into(),
         undo: reason.is_some(),
+        last_call: form.last_call,
     }))
+}
+
+/// Keep all (`action=keep`, a snooze) and Let all go (`action=let_go`) on Last call, for the
+/// items of the page, each an `id`. Only those still expiring this week for me count: what was
+/// archived or kept since the page was loaded stays as it is, and what the page did not show is
+/// not touched.
+pub async fn last_call_form(
+    State(state): State<AppState>,
+    user: User,
+    ctx: Ctx,
+    headers: HeaderMap,
+    Form(fields): Form<Vec<(String, String)>>,
+) -> Result {
+    let field = |name| {
+        let mut values = fields.iter().filter(|(k, _)| k == name);
+        values.next().map_or("", |(_, value)| value.as_str())
+    };
+    if !auth::csrf_ok(&headers, Some(field("csrf"))) {
+        return Ok(StatusCode::FORBIDDEN.into_response());
+    }
+    let (reason, key, link) = match field("action") {
+        "keep" => (None, "last-call-kept", None),
+        "let_go" => (
+            Some(Reason::NotInteresting),
+            "last-call-let-go",
+            Some("/?q=is:archived"),
+        ),
+        _ => return Ok(StatusCode::UNPROCESSABLE_ENTITY.into_response()),
+    };
+    let ids = fields.iter().filter(|(k, _)| k == "id");
+    let ids: HashSet<&str> = ids.map(|(_, id)| id.as_str()).collect();
+    let now = state.clock.now();
+    let mut tx = db::write(&state.db).await?;
+    let mut changed = 0;
+    for (view, _) in items_for(&mut tx, &user.id, None, &search(LAST_CALL), now).await? {
+        if ids.contains(view.item.id.as_str())
+            && set_status(&mut tx, &view.item, &user.id, reason, now).await? == Ok(true)
+        {
+            changed += 1;
+        }
+    }
+    let message = ctx.lang.t_n(key, changed);
+    let link = link.filter(|_| changed > 0);
+    alerts::add(&mut tx, &user.id, &message, link, now).await?;
+    tx.commit().await?;
+    Ok(Redirect::to(back(field("back"))).into_response())
 }
 
 #[derive(Deserialize)]

@@ -250,7 +250,8 @@ impl Tools {
     /// normal, low), `type:paper` (or article, post, video, rss, other), `tag:nlp`,
     /// `is:tagged` (has any tag), `title:rust`, `url:github.com` and `source:arxiv` (contain),
     /// `by:alice` (who added it), `age:<7d` or `age:>2w` (time since added, in `h`, `d` or
-    /// `w`), `length:<20` or `length:>20` (minutes, `read_minutes`). `fits:20` picks what to read
+    /// `w`), `expires:<7d` or `expires:>2w` (unread, and leaves your own queue in less or more than
+    /// that), `length:<20` or `length:>20` (minutes, `read_minutes`). `fits:20` picks what to read
     /// in 20 minutes among what the rest finds, best score first, skipping items too long for the
     /// time left or without a length: `is:unread fits:20` for your own queue.
     ///

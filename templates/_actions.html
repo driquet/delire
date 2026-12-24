@@ -1,4 +1,5 @@
-<form class="actions{% if undo %} undo{% endif %}" method="post" action="/items/{{ id }}/status" hx-post="/items/{{ id }}/status" hx-swap="outerHTML">
+{#- On Last call, Undo gives a fresh deadline: the card goes, as after Keep. -#}
+<form class="actions{% if undo %} undo{% endif %}" method="post" action="/items/{{ id }}/status" hx-post="/items/{{ id }}/status"{% if undo && last_call %} hx-target="closest li" hx-swap="delete"{% else %} hx-swap="outerHTML"{% endif %}>
   <input type="hidden" name="csrf" value="{{ ctx.csrf }}">
   <input type="hidden" name="back" value="{{ back }}">
   {% if undo %}
@@ -7,6 +8,10 @@
   {#- Removes the card after a few seconds. `delete` ignores the answer: any cheap 200 does.
       Undo swaps this form out first, and htmx skips requests from detached elements. #}
   <span hidden hx-get="/healthz" hx-trigger="load delay:5s" hx-target="closest li" hx-swap="delete"></span>
+  {% else if unread && last_call %}
+  <input type="hidden" name="last_call" value="true">
+  <input type="hidden" name="status" value="archived">
+  <button class="done" name="reason" value="not_interesting" title="{{ ctx.t("last-call-let-go-one") }}"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="m6 6 12 12M18 6 6 18"/></svg>{{ ctx.t("last-call-let-go-one") }}</button>
   {% else if unread %}
   <input type="hidden" name="status" value="archived">
   <button class="done" name="reason" value="read" title="{{ ctx.t("item-done") }}"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="m4 12.5 5 5L20 6.5"/></svg>{{ ctx.t("item-done") }}</button>

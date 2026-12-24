@@ -675,7 +675,13 @@ async fn add_entry(state: &AppState, source_id: &str, entry: Waiting) -> anyhow:
         None => items::fill(state, &mut item).await,
     };
     let now = state.clock.now();
-    let expires_at = items::expiry(&state.db, &entry.list_id, entry.importance, now).await?;
+    let expires_at = items::expiry(
+        &mut *state.db.acquire().await?,
+        &entry.list_id,
+        entry.importance,
+        now,
+    )
+    .await?;
     let mut tx = state.db.begin().await?;
     let still = sqlx::query(
         "UPDATE source_entries SET url = NULL, title = NULL \

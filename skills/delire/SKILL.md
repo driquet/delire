@@ -25,7 +25,7 @@ You need the délire MCP tools: `list_lists`, `add_item`, `list_items`, `get_ite
 
 ## Look something up
 
-Call `list_items` with a search in `q`, such as `tag:nlp is:unread "small models"`. It covers archived items too, so narrow it on an old list. `is:` and `reason:` filters are about your own account's status, not other members'. `length:<20` keeps what takes less than 20 minutes, and `is:unread fits:20` picks what to read in 20 minutes from your own queue, best ranked first.
+Call `list_items` with a search in `q`, such as `tag:nlp is:unread "small models"`. It covers archived items too, so narrow it on an old list. `is:` and `reason:` filters are about your own account's status, not other members'. `length:<20` keeps what takes less than 20 minutes, and `is:unread fits:20` picks what to read in 20 minutes from your own queue, best ranked first. `expires:<7d` finds what leaves your own queue within a week.
 
 ## Curate a list
 

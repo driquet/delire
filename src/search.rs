@@ -35,6 +35,10 @@ pub enum Word {
     Newer(SignedDuration),
     /// Added more than this long ago.
     Older(SignedDuration),
+    /// Unread, and expires for me in less than this long.
+    Sooner(SignedDuration),
+    /// Unread, and expires for me in more than this long.
+    Later(SignedDuration),
     /// Takes less than this many minutes.
     Shorter(i64),
     /// Takes more than this many minutes.
@@ -101,11 +105,16 @@ fn length(value: &str) -> Option<Word> {
     Some(word(whole(n)?.into()))
 }
 
-/// `<7d` or `>2w`: `<` or `>`, a whole number, then h (hours), d (days) or w (weeks).
-fn age(value: &str) -> Option<Word> {
-    let (word, value): (fn(SignedDuration) -> Word, _) = match value.strip_prefix('<') {
-        Some(rest) => (Word::Newer, rest),
-        None => (Word::Older, value.strip_prefix('>')?),
+/// `<7d` or `>2w`, as `less` or `more` than that long: `<` or `>`, a whole number, then h (hours),
+/// d (days) or w (weeks).
+fn span(
+    value: &str,
+    less: fn(SignedDuration) -> Word,
+    more: fn(SignedDuration) -> Word,
+) -> Option<Word> {
+    let (word, value) = match value.strip_prefix('<') {
+        Some(rest) => (less, rest),
+        None => (more, value.strip_prefix('>')?),
     };
     let (n, hours) = [('h', 1), ('d', 24), ('w', 7 * 24)]
         .into_iter()
@@ -136,7 +145,8 @@ fn filter(name: &str, value: &str) -> Option<Word> {
         "importance" => Word::Importance(Importance::ALL.into_iter().find(|i| i.code() == value)?),
         "type" => Word::Type(ItemType::ALL.into_iter().find(|t| t.code() == value)?),
         "has" if value == "note" => Word::HasNote,
-        "age" => age(&value)?,
+        "age" => span(&value, Word::Newer, Word::Older)?,
+        "expires" => span(&value, Word::Sooner, Word::Later)?,
         "length" => length(&value)?,
         _ if value.is_empty() => return None,
         "tag" => Word::Tag(value),
@@ -213,7 +223,7 @@ mod tests {
             "is:unread is:archived is:fav is:new reason:read reason:not_interesting \
              reason:expired importance:must tag:NLP source:arXiv by:Alice \
              is:tagged has:note type:Paper title:Rust url:https://x.org age:<36h age:>2w \
-             length:<20 length:>5",
+             length:<20 length:>5 expires:<7d expires:>12h",
         );
         assert_eq!(
             s.terms.into_iter().map(|t| t.word).collect::<Vec<_>>(),
@@ -238,6 +248,8 @@ mod tests {
                 Word::Older(SignedDuration::from_hours(14 * 24)),
                 Word::Shorter(20),
                 Word::Longer(5),
+                Word::Sooner(SignedDuration::from_hours(7 * 24)),
+                Word::Later(SignedDuration::from_hours(12)),
             ]
         );
         assert!(s.unknown.is_empty());
@@ -300,6 +312,8 @@ mod tests {
             "age:<1.5d",
             "age:<7é",
             "age:<99999999999w",
+            "expires:7d",
+            "expires:<7",
             "length:20",
             "length:<",
             "length:<20m",

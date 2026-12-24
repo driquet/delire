@@ -13,7 +13,9 @@
       {% for (tag, href) in card.tags.iter().take(3) %}<li><a href="{{ href }}">{{ tag }}</a></li>{% endfor %}
       {% if card.tags.len() > 3 %}<li class="more-tags">+{{ card.tags.len() - 3 }}</li>{% endif %}
     </ul>
-    {% if card.soon %}{% include "_snooze.html" %}{% endif %}
+    {#- What Keep all and Let all go act on: it goes with the card. -#}
+    {% if last_call %}<input type="hidden" name="id" value="{{ id }}" form="last-call">{% endif %}
+    {% if card.soon || last_call %}{% include "_snooze.html" %}{% endif %}
     {% let favourite = card.favourite %}
     {% include "_star.html" %}
     {% let unread = card.status == Status::Unread %}

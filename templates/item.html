@@ -4,6 +4,7 @@
 {% block content %}
 {% let id = card.item.id.as_str() %}
 {% let detail = true %}
+{% let last_call = false %}
 {% let unread = card.status == Status::Unread %}
 <article class="panel item">
   <div class="item-head">
@@ -14,7 +15,7 @@
       <div><dt>{{ ctx.t("item-added-by") }}</dt> <dd>{{ added_by }}</dd></div>
       <div><dt>{{ ctx.t("item-added-on") }}</dt> <dd>{{ ctx.time(card.item.created_at) }}</dd></div>
       <div><dt>{{ ctx.t("field-list") }}</dt> <dd>{{ list }}</dd></div>
-      {% if let Some(date) = expires_on %}<div><dt>{{ ctx.t("item-expires-on") }}</dt> <dd>{{ date }}</dd></div>{% endif %}
+      {% if let Some(date) = expires_on %}<div><dt>{{ ctx.t("item-expires-on") }}</dt> <dd>{{ date }}{% if let Some(snoozed) = card.snoozed %} · {{ snoozed }}{% endif %}</dd></div>{% endif %}
     </dl>
   </div>
   <div class="item-open">

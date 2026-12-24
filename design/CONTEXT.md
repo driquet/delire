@@ -76,8 +76,12 @@ A member putting an archived item back in their own queue with a fresh deadline.
 _Avoid_: Rescue, restore
 
 **Snooze**:
-A member keeping an unread item in their queue with a fresh deadline: the instance's snooze duration from now if one is set, else a full time to live. It never brings the deadline closer.
+A member keeping an unread item in their queue with a fresh deadline: the instance's snooze duration from now if one is set, else a full time to live. It never brings the deadline closer, and does nothing when it would add less than an hour. Each member's snoozes of an item are counted.
 _Avoid_: Postpone, remind
+
+**Last call**:
+The items of a member's queue that expire in less than 7 days, on one page where they keep each (a snooze) or let it go (archived as not interesting), or all at once.
+_Avoid_: Expiring soon, triage, inbox
 
 **Favourite**:
 A member's star on an item, whatever its status: worth keeping, more than merely read. Visible to every member.

@@ -135,6 +135,25 @@ expires-in-hours = { $n ->
 countdown-days = { $n } d
 countdown-hours = { $n } h
 item-snooze = Snooze
+item-snoozed = snoozed { $n } times
+last-call-title = Last call
+last-call-empty = Nothing expires this week.
+last-call-keep = Keep
+last-call-let-go-one = Let go
+last-call-keep-all = Keep all
+last-call-let-all-go = Let all go
+last-call-ask-title = Let all of these go?
+last-call-ask = The items on this page go to your archive as “Not for me”. You can still unarchive them there, one by one. This only affects you.
+last-call-kept = { $n ->
+    [0] Nothing changed.
+    [one] 1 item kept.
+   *[other] { $n } items kept.
+}
+last-call-let-go = { $n ->
+    [0] Nothing changed.
+    [one] 1 item let go. It is in your archive.
+   *[other] { $n } items let go. They are in your archive.
+}
 error-snooze-must = A must item never expires: there is nothing to snooze.
 summary-unread = { $n } unread
 summary-expiring = { $n ->
@@ -262,6 +281,7 @@ nav-archive = Archive
 favourites-title = Favourites
 archive-title = Archive
 sort-archived = Date archived
+sort-expires = Expires first
 search-unknown = Unknown filters, ignored:
 search-help-title = Search filters
 search-help-words = Words match the title, URL, source or tags; all must match. Quotes keep a phrase.
@@ -280,6 +300,7 @@ search-help-url = URL contains
 search-help-source = Source contains
 search-help-by = Display name of who added it contains
 search-help-age = Added less than 7 days ago, more than 2 weeks ago (h: hours, d: days, w: weeks)
+search-help-expires = Unread, and leaves my queue in less than 7 days, in more than 2 weeks (h: hours, d: days, w: weeks)
 search-help-length = Takes less, or more, than 20 minutes
 search-help-fits = What to read in 20 minutes: the best ranked items that fit together, among those the rest of the search finds
 error-search = Unknown filters:
@@ -418,8 +439,8 @@ member-leave-warning = You lose access to this list. Your statuses, favourites a
 shortcuts-title = Keyboard shortcuts
 shortcuts-move = Next or previous item
 shortcuts-open = Open the item; on its page, the original
-shortcuts-done = Done, Undo or Unarchive, whichever the item shows
-shortcuts-snooze = Snooze, when it is offered
+shortcuts-done = Done, Let go, Undo or Unarchive, whichever the item shows
+shortcuts-snooze = Snooze or Keep, when it is offered
 shortcuts-favourite = Add to my favourites, or remove
 shortcuts-search = Search
 shortcuts-help = These shortcuts

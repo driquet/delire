@@ -23,7 +23,7 @@ From a card:
 
 - **Done** archives the item. **Undo** shows for a few seconds.
 - **★** makes it a favourite: worth keeping, more than merely read. It can be archived and still be a favourite.
-- **Snooze**, in an item's last 3 days, gives it more time. On the item's page you can snooze it earlier.
+- **Snooze**, in an item's last 3 days, gives it more time. On the item's page you can snooze it earlier, once that adds at least an hour. From the third time, the item says how many times you snoozed it; only you see that.
 
 ### Pick for me
 
@@ -31,6 +31,18 @@ The dice, next to the search box, picks what to read:
 
 - **Surprise me** opens a random unread item.
 - **I have** 5, 10, 20 or 40 minutes keeps what you can read in that time.
+
+### Last call
+
+Above your queue, délire says how many items expire this week. Click it to see them, soonest first, and decide:
+
+- **Keep** gives an item more time, like Snooze. It is not there when a snooze would add less than an hour.
+- **Let go** archives it as not for you. **Undo** shows for a few seconds: it puts the item back in your queue with a fresh time to live, so it leaves this page too.
+- **Keep all** and **Let all go**, at the bottom, do it for every item on the page. Keep all is there when at least one item can be kept, and Let all go asks first.
+
+An item of low importance only gets 5 days, so once kept it still expires this week, and stays in Last call.
+
+To mark an item as read, open it and use **Done**.
 
 ### I have 20 minutes
 
@@ -65,8 +77,8 @@ An item gets to your archive because you marked it Done or Not for me, or becaus
 |---|---|
 | `j`, `k` | Next or previous item |
 | `o` | Open the item; on its page, the original |
-| `d` | Done, Undo or Unarchive, whichever the item shows |
-| `s` | Snooze, when it is offered |
+| `d` | Done, Let go, Undo or Unarchive, whichever the item shows |
+| `s` | Snooze or Keep, when it is offered |
 | `f` | Add to favourites, or remove |
 | `/` | Search |
 | `?` | List the shortcuts |

@@ -2714,7 +2714,9 @@ async fn unread_ends_with_a_summary() {
     }
 
     let home = alice.get("/").await.body;
-    assert!(home.contains("3 unread · 1 expires this week · 1 read this week"));
+    assert!(home.contains(
+        r#"3 unread · <a href="/?q=expires%3A%3C7d">1 expires this week</a> · 1 read this week"#
+    ));
     alice
         .add_item(
             &list,
@@ -2722,7 +2724,10 @@ async fn unread_ends_with_a_summary() {
         )
         .await;
     let home = alice.get(&format!("/?list={list}")).await.body;
-    assert!(home.contains("4 unread · 2 expire this week · 1 read this week"));
+    assert!(home.contains(&format!(
+        "4 unread · <a href=\"/?q=expires%3A%3C7d&#38;list={list}\">2 expire this week</a> \
+         · 1 read this week"
+    )));
     for other in ["/?q=", "/?q=is:archived", "/?q=is:fav"] {
         assert!(
             !alice.get(other).await.body.contains("queue-summary"),
@@ -2733,7 +2738,10 @@ async fn unread_ends_with_a_summary() {
         .json(Method::PATCH, "/api/v1/me", json!({"language": "fr"}), true)
         .await;
     let home = alice.get("/").await.body;
-    assert!(home.contains("4 non lus · 2 expirent cette semaine · 1 lu cette semaine"));
+    assert!(
+        home.contains("4 non lus · <a")
+            && home.contains(">2 expirent cette semaine</a> · 1 lu cette semaine")
+    );
 }
 
 #[tokio::test]
@@ -2910,6 +2918,364 @@ async fn items_are_picked_to_fit_a_time() {
     assert_eq!(alice.find(&list, query).await, ["Seven", "Eight"]);
     let query = "q=is:archived+importance:normal+fits:8&sort=archived";
     assert_eq!(alice.find(&list, query).await, ["Eight"]);
+}
+
+/// Adds an item called `title`, and gives its id.
+async fn add(who: &mut Browser, list: &str, title: &str, importance: &str) -> String {
+    let url = format!("https://example.org/{title}");
+    let item = json!({"url": url, "title": title, "importance": importance, "read_minutes": 5});
+    id(&who.add_item(list, item).await.json())
+}
+
+#[tokio::test]
+async fn last_call_shows_what_expires_this_week() {
+    let state = state(Config::default()).await;
+    let app = router(state.clone());
+    let mut alice = setup(&app).await;
+    let list = default_list(&state, "alice").await;
+    let old = add(&mut alice, &list, "Old", "normal").await;
+    add(&mut alice, &list, "Gone", "low").await;
+    let read = add(&mut alice, &list, "Read", "normal").await;
+    alice.set_status(&read, "read").await;
+    state.clock.advance(days(7));
+    // Exactly 7 days left is not less than 7 days, on the summary line as on the page.
+    assert_eq!(alice.search(&list, "expires:<7d").await, [""; 0]);
+    let home = alice.get("/").await.body;
+    assert!(home.contains("1 unread · 0 expire this week · 0 read"));
+    let page = alice.get("/?q=expires:%3C7d").await.body;
+    assert!(page.contains("Nothing expires this week.") && !page.contains("/last-call"));
+
+    state.clock.advance(days(2));
+    let must = add(&mut alice, &list, "Must", "must").await;
+    state.clock.advance(jiff::SignedDuration::from_hours(1));
+    add(&mut alice, &list, "Low", "low").await;
+    add(&mut alice, &list, "High", "high").await;
+    for (q, titles) in [
+        ("expires:<7d", &["Old", "Low"][..]),
+        ("expires:<121h", &["Old", "Low"]),
+        ("expires:<120h", &["Old"]),
+        ("expires:>2w", &["High"]),
+        ("-expires:<7d is:unread", &["High", "Must"]),
+        ("expires:<7d fits:9", &["Low"]),
+    ] {
+        let query = serde_urlencoded::to_string([("q", q), ("sort", "expires")]).unwrap();
+        assert_eq!(alice.find(&list, &query).await, titles, "{q}");
+    }
+    // Soonest first; what does not expire comes last.
+    let query = "q=is:unread&sort=expires";
+    state.clock.advance(days(1));
+    assert_eq!(
+        alice.find(&list, query).await,
+        ["Old", "Low", "High", "Must"]
+    );
+    let res = alice
+        .get(&format!("/api/v1/lists/{list}/items?q=expires:7d"))
+        .await;
+    assert_eq!(res.status, StatusCode::UNPROCESSABLE_ENTITY);
+
+    let page = alice.get("/?q=expires:%3C7d").await.body;
+    assert_eq!(card_titles(&page), ["Old", "Low"]);
+    assert!(page.contains("<h1>Last call</h1>") && page.contains("2 expire this week"));
+    assert!(page.contains(r#"<option value="expires" selected>"#));
+    // Both say when, not only in the last 3 days, and offer Keep and Let go, not Done.
+    assert_eq!(page.matches(">expires in 4 days").count(), 2);
+    assert_eq!(page.matches(">Keep</button>").count(), 2);
+    assert_eq!(
+        page.matches(r#"name="reason" value="not_interesting""#)
+            .count(),
+        2
+    );
+    assert!(!page.contains(r#"value="read""#) && !page.contains(">Snooze<"));
+    let home = alice.get("/").await.body;
+    assert!(home.contains(">2 expire this week</a>") && !home.contains("last-call"));
+
+    // With a snooze shorter than the time left, there is nothing to keep it for yet.
+    alice.patch_settings(json!({"snooze_days": 2})).await;
+    let page = alice.get("/?q=expires:%3C7d").await.body;
+    assert!(!page.contains(">Keep</button>"));
+    // Nor for Keep all; Let all go stays.
+    assert!(!page.contains("Keep all") && page.contains("Let all go"));
+    assert_eq!(page.matches(">expires in 4 days").count(), 2);
+    alice.patch_settings(json!({"snooze_days": null})).await;
+
+    // Let go, then Undo: a fresh deadline, not a snooze, and the card goes, as after Keep.
+    let status = format!("/items/{old}/status");
+    assert!(page.contains(r#"<input type="hidden" name="last_call" value="true">"#));
+    let let_go = [
+        ("status", "archived"),
+        ("reason", "not_interesting"),
+        ("last_call", "true"),
+    ];
+    let undo = [("status", "unread"), ("back", "/?q=expires:%3C7d")];
+    let gone = format!(r#"hx-post="{status}" hx-target="closest li" hx-swap="delete">"#);
+    let res = alice.post_htmx(&status, &let_go).await;
+    assert!(res.body.contains("Undo") && res.body.contains(&gone));
+    assert_eq!(alice.item(&old).await["reason"], "not_interesting");
+    assert_eq!(alice.post_htmx(&status, &undo).await.status, StatusCode::OK);
+    let item = alice.item(&old).await;
+    assert_eq!(
+        (&item["status"], &item["snoozes"]),
+        (&json!("unread"), &json!(0))
+    );
+    assert_eq!(time(&item["deadline"]) - state.clock.now(), days(14));
+    assert_eq!(alice.search(&list, "expires:<7d").await, ["Low"]);
+    // Without JavaScript, back to the page.
+    alice.post(&status, &let_go).await;
+    let res = alice.post(&status, &undo).await;
+    assert_eq!(res.status, StatusCode::SEE_OTHER);
+    assert_eq!(res.location(), "/?q=expires:%3C7d");
+    assert_eq!(alice.item(&old).await["status"], "unread");
+    // Elsewhere, the card stays and gets Done back.
+    let res = alice.post_htmx(&status, &let_go[..2]).await;
+    assert!(res.body.contains("Undo") && !res.body.contains(&gone));
+    let res = alice.post_htmx(&status, &undo[..1]).await;
+    assert!(res.body.contains(r#"value="read""#));
+    // Alone on the page: nothing to do for all at once.
+    let page = alice.get("/?q=expires:%3C7d").await.body;
+    assert!(!page.contains("Let all go") && page.contains("1 expires this week"));
+    // A must item never expires, whatever deadline it had.
+    alice
+        .json(
+            Method::PATCH,
+            &format!("/api/v1/items/{must}"),
+            json!({"importance": "low"}),
+            true,
+        )
+        .await;
+    let query = "q=expires:%3C7d&sort=expires";
+    assert_eq!(alice.find(&list, query).await, ["Must", "Low"]);
+}
+
+#[tokio::test]
+async fn last_call_acts_on_all_the_items_it_showed() {
+    let state = state(Config::default()).await;
+    let app = router(state.clone());
+    let mut alice = setup(&app).await;
+    let list = default_list(&state, "alice").await;
+    let mut bob = bob(&app, &state, &list, "viewer").await;
+    let name = json!({"name": "Mine"});
+    let mine = id(&bob
+        .json(Method::POST, "/api/v1/lists", name, true)
+        .await
+        .json());
+    let mut ids = Vec::new();
+    for title in ["A", "B", "Kept", "Done", "Unseen"] {
+        ids.push(add(&mut alice, &list, title, "normal").await);
+    }
+    let private = add(&mut bob, &mine, "Private", "normal").await;
+    state.clock.advance(days(10));
+    let fresh = add(&mut alice, &list, "Fresh", "normal").await;
+    let [a, b, kept, done, unseen] = &ids[..] else {
+        unreachable!()
+    };
+
+    let uri = format!("/?q=expires:%3C7d&list={list}");
+    let page = bob.get(&uri).await.body;
+    for id in &ids {
+        let field = format!(r#"<input type="hidden" name="id" value="{id}" form="last-call">"#);
+        assert!(page.contains(&field));
+    }
+    assert!(page.contains("Keep all") && page.contains(r#"popovertarget="let-all-go""#));
+
+    // Since then, elsewhere: one kept, one done.
+    bob.set_status(kept, "unread").await;
+    bob.set_status(done, "read").await;
+    let form = |action: &'static str, ids: &[&String]| -> Vec<(String, String)> {
+        let ids = ids.iter().map(|id| ("id".into(), id.to_string()));
+        [("action", action), ("back", &uri)]
+            .map(|(k, v)| (k.to_owned(), v.to_owned()))
+            .into_iter()
+            .chain(ids)
+            .collect()
+    };
+    let sent = form("let_go", &[a, b, kept, done, &fresh, &"nope".into()]);
+    let sent: Vec<(&str, &str)> = sent.iter().map(|(k, v)| (&**k, &**v)).collect();
+    // Without the token, or with another action, nothing happens.
+    let res = bob.post_raw("/last-call", &sent).await;
+    assert_eq!(res.status, StatusCode::FORBIDDEN);
+    let res = bob
+        .post("/last-call", &[("action", "delete"), ("id", a)])
+        .await;
+    assert_eq!(res.status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(bob.item(a).await["status"], "unread");
+
+    let res = bob.post("/last-call", &sent).await;
+    assert_eq!(res.status, StatusCode::SEE_OTHER);
+    assert_eq!(res.location(), uri);
+    let page = bob.get(&uri).await.body;
+    assert_eq!(card_titles(&page), ["Unseen"]);
+    assert!(
+        page.contains(r#"<a href="/?q=is:archived">2 items let go. They are in your archive."#)
+    );
+    for (id, reason) in [
+        (a, json!("not_interesting")),
+        (b, json!("not_interesting")),
+        (done, json!("read")),
+        (kept, Value::Null),
+        (&fresh, Value::Null),
+        (unseen, Value::Null),
+    ] {
+        assert_eq!(bob.item(id).await["reason"], reason);
+        // Hers are as they were.
+        assert_eq!(alice.item(id).await["status"], "unread");
+    }
+
+    // Keep all: a snooze each. An item of a list I am not on is left alone.
+    let sent = form("keep", &[a, unseen, &private]);
+    let sent: Vec<(&str, &str)> = sent.iter().map(|(k, v)| (&**k, &**v)).collect();
+    alice.post("/last-call", &sent).await;
+    assert!(alice.get("/").await.body.contains("2 items kept."));
+    let item = alice.item(a).await;
+    assert_eq!(time(&item["deadline"]) - state.clock.now(), days(14));
+    assert_eq!(item["snoozes"], 1);
+    assert_eq!(alice.item(b).await["snoozes"], 0);
+    let theirs = bob.item(&private).await;
+    assert_eq!(
+        (&theirs["status"], &theirs["snoozes"]),
+        (&json!("unread"), &json!(0))
+    );
+    // Sent again, there is nothing left to do.
+    alice.post("/last-call", &sent).await;
+    assert!(alice.get("/").await.body.contains("Nothing changed."));
+    assert_eq!(alice.item(a).await["snoozes"], 1);
+}
+
+#[tokio::test]
+async fn a_snooze_adds_an_hour_or_does_nothing() {
+    let state = state(Config::default()).await;
+    let app = router(state.clone());
+    let mut alice = setup(&app).await;
+    let list = default_list(&state, "alice").await;
+    let n = add(&mut alice, &list, "N", "normal").await;
+    let page = format!("/items/{n}");
+    let seconds = jiff::SignedDuration::from_secs;
+    let countdown = r#"class="countdown""#;
+
+    // Just under the hour, then at it, for the button as for the API.
+    state.clock.advance(seconds(3599));
+    assert!(!alice.get(&page).await.body.contains(countdown));
+    let before = alice.item(&n).await;
+    let item = alice.set_status(&n, "unread").await;
+    assert_eq!(item.status, StatusCode::OK);
+    assert_eq!(item.json()["deadline"], before["deadline"]);
+    assert_eq!(item.json()["snoozes"], 0);
+    state.clock.advance(seconds(1));
+    assert!(alice.get(&page).await.body.contains(countdown));
+    let item = alice.set_status(&n, "unread").await.json();
+    assert_eq!(time(&item["deadline"]) - state.clock.now(), days(14));
+    assert_eq!(item["snoozes"], 1);
+
+    // A second click seconds later is not a second snooze, nor is one on Undo.
+    state.clock.advance(seconds(5));
+    let again = alice.set_status(&n, "unread").await.json();
+    assert_eq!(again["deadline"], item["deadline"]);
+    assert_eq!(again["snoozes"], 1);
+    alice.set_status(&n, "read").await;
+    let status = format!("/items/{n}/status");
+    alice.post_htmx(&status, &[("status", "unread")]).await;
+    let undone = alice.item(&n).await;
+    // Unarchiving resets the deadline, however little it adds.
+    assert_eq!(time(&undone["deadline"]) - state.clock.now(), days(14));
+    state.clock.advance(seconds(5));
+    alice.post_htmx(&status, &[("status", "unread")]).await;
+    let again = alice.item(&n).await;
+    assert_eq!(again["deadline"], undone["deadline"]);
+    assert_eq!(again["snoozes"], 1);
+    assert!(!alice.get(&page).await.body.contains(countdown));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn snoozes_at_the_same_time_count_once() {
+    // On a file, as in memory there is a single connection.
+    let dir = std::env::temp_dir().join(format!("delire-snoozes-{}", ulid::Ulid::generate()));
+    let mut state = AppState::new(db::open(&dir).await.unwrap(), Config::default());
+    state.fetcher = Fetcher::stub();
+    state.clock = Clock::frozen();
+    let app = router(state.clone());
+    let mut alice = setup(&app).await;
+    let list = default_list(&state, "alice").await;
+    let token = alice.new_token(json!({"name": "T"})).await;
+    let n = add(&mut alice, &list, "N", "normal").await;
+    for round in 1..=5 {
+        state.clock.advance(days(1));
+        let snoozes = (0..8).map(|_| {
+            let req = Request::put(format!("/api/v1/items/{n}/status"))
+                .header(header::AUTHORIZATION, format!("Bearer {token}"))
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(r#"{"status": "unread"}"#))
+                .unwrap();
+            tokio::spawn(send(app.clone(), req))
+        });
+        for snooze in snoozes.collect::<Vec<_>>() {
+            assert_eq!(snooze.await.unwrap().status, StatusCode::OK);
+        }
+        assert_eq!(alice.item(&n).await["snoozes"], round);
+    }
+    state.db.close().await;
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[tokio::test]
+async fn an_item_snoozed_three_times_says_so() {
+    let state = state(Config::default()).await;
+    let app = router(state.clone());
+    let mut alice = setup(&app).await;
+    let list = default_list(&state, "alice").await;
+    let mut bob = bob(&app, &state, &list, "viewer").await;
+    let n = add(&mut alice, &list, "N", "normal").await;
+    let page = format!("/items/{n}");
+    for snoozes in 1..=3 {
+        state.clock.advance(days(12));
+        alice.login("alice", PASSWORD).await;
+        assert!(!alice.get("/").await.body.contains("snoozed"));
+        assert!(!alice.get(&page).await.body.contains("snoozed"));
+        let item = alice.set_status(&n, "unread").await.json();
+        assert_eq!(item["snoozes"], snoozes);
+        // Again at once: it pushes nothing, and does not count.
+        let item = alice.set_status(&n, "unread").await.json();
+        assert_eq!(item["snoozes"], snoozes);
+    }
+    // Neither do Done, Undo, a star or a note, and nothing resets it, a move included.
+    alice.set_status(&n, "read").await;
+    assert!(!alice.get(&page).await.body.contains("snoozed"));
+    alice.set_status(&n, "unread").await;
+    alice.favourite(&n, true).await;
+    alice.note(&n, "Later").await;
+    let other = alice
+        .json(
+            Method::POST,
+            "/api/v1/lists",
+            json!({"name": "Other"}),
+            true,
+        )
+        .await;
+    let patch = json!({"list_id": id(&other.json())});
+    alice
+        .json(Method::PATCH, &format!("/api/v1/items/{n}"), patch, true)
+        .await;
+    assert_eq!(alice.item(&n).await["snoozes"], 3);
+    assert!(
+        alice
+            .get(&page)
+            .await
+            .body
+            .contains(" · snoozed 3 times</dd>")
+    );
+    state.clock.advance(days(12));
+    alice.login("alice", PASSWORD).await;
+    for uri in ["/", "/?q=expires:%3C7d"] {
+        let page = alice.get(uri).await.body;
+        assert!(page.contains(r#"expires in 2 days<span class="snoozed"> · snoozed 3 times"#));
+    }
+
+    // Mine alone: other members see neither the count nor a field for it.
+    let m = add(&mut alice, &list, "M", "normal").await;
+    state.clock.advance(days(1));
+    alice.set_status(&m, "unread").await;
+    bob.login("bob", PASSWORD).await;
+    let item = bob.item(&m).await;
+    assert_eq!(item["snoozes"], 0);
+    assert!(item["states"][0]["snoozes"].is_null());
 }
 
 /// The card titles on a page, in order.
@@ -5852,9 +6218,16 @@ async fn admins_set_how_long_a_snooze_lasts() {
 
     // 13 days left of 14: a snooze is not offered, and through the API changes nothing.
     state.clock.advance(days(1));
+    let before = state.clock.now();
     assert!(!alice.get("/").await.body.contains(countdown));
     let item = alice.set_status(&n, "unread").await.json();
     assert_eq!(time(&item["deadline"]) - state.clock.now(), days(13));
+    assert_eq!(item["snoozes"], 0);
+    let since = format!(
+        "updated_since={}",
+        before - jiff::SignedDuration::from_secs(1)
+    );
+    assert_eq!(alice.find(&list, &since).await, [""; 0]);
 
     // 2 days left: it pushes the deadline to 7.
     state.clock.advance(days(11));
@@ -6591,7 +6964,7 @@ async fn an_export_holds_my_side_of_shared_lists_only() {
     assert_eq!(
         fields.join(" "),
         "archived_at created_at deadline expires_at favourite id image_url importance note \
-         read_minutes reason source status summary tags title type updated_at url why"
+         read_minutes reason snoozes source status summary tags title type updated_at url why"
     );
 
     let res = alice.get("/api/v1/export").await;

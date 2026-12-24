@@ -135,6 +135,25 @@ expires-in-hours = { $n ->
 countdown-days = { $n } j
 countdown-hours = { $n } h
 item-snooze = Repousser
+item-snoozed = repoussé { $n } fois
+last-call-title = Dernier appel
+last-call-empty = Rien n’expire cette semaine.
+last-call-keep = Garder
+last-call-let-go-one = Laisser partir
+last-call-keep-all = Tout garder
+last-call-let-all-go = Tout laisser partir
+last-call-ask-title = Laisser partir tous ces éléments ?
+last-call-ask = Les éléments de cette page vont dans vos archives comme « Pas pour moi ». Vous pourrez encore les désarchiver, un par un. Cela ne concerne que vous.
+last-call-kept = { $n ->
+    [0] Rien n’a changé.
+    [one] { $n } élément gardé.
+   *[other] { $n } éléments gardés.
+}
+last-call-let-go = { $n ->
+    [0] Rien n’a changé.
+    [one] { $n } élément est parti dans vos archives.
+   *[other] { $n } éléments sont partis dans vos archives.
+}
 error-snooze-must = Un incontournable n'expire jamais : rien à repousser.
 summary-unread = { $n ->
     [one] { $n } non lu
@@ -268,6 +287,7 @@ nav-archive = Archives
 favourites-title = Favoris
 archive-title = Archives
 sort-archived = Date d’archivage
+sort-expires = Expiration la plus proche
 search-unknown = Filtres inconnus, ignorés :
 search-help-title = Filtres de recherche
 search-help-words = Les mots cherchent dans le titre, l’URL, la source ou les étiquettes ; tous doivent correspondre. Les guillemets gardent une expression.
@@ -286,6 +306,7 @@ search-help-url = L’URL contient
 search-help-source = La source contient
 search-help-by = Le nom affiché de qui l’a ajouté contient
 search-help-age = Ajouté il y a moins de 7 jours, il y a plus de 2 semaines (h : heures, d : jours, w : semaines)
+search-help-expires = Non lu, et quitte ma file dans moins de 7 jours, dans plus de 2 semaines (h : heures, d : jours, w : semaines)
 search-help-length = Prend moins de 20 minutes, ou plus de 20 minutes
 search-help-fits = De quoi lire en 20 minutes : les éléments les mieux classés qui tiennent ensemble, parmi ce que trouve le reste de la recherche
 error-search = Filtres inconnus :
@@ -424,8 +445,8 @@ member-leave-warning = Vous perdez l'accès à la liste. Vos statuts, favoris et
 shortcuts-title = Raccourcis clavier
 shortcuts-move = Élément suivant ou précédent
 shortcuts-open = Ouvrir l’élément ; sur sa page, l’original
-shortcuts-done = Lu, Annuler ou Désarchiver, selon ce que l’élément propose
-shortcuts-snooze = Repousser, quand c’est proposé
+shortcuts-done = Lu, Laisser partir, Annuler ou Désarchiver, selon ce que l’élément propose
+shortcuts-snooze = Repousser ou Garder, quand c’est proposé
 shortcuts-favourite = Ajouter à mes favoris, ou retirer
 shortcuts-search = Rechercher
 shortcuts-help = Ces raccourcis

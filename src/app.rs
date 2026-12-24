@@ -144,6 +144,7 @@ pub fn router(state: AppState) -> Router {
     Router::new()
         .route("/", get(items::home))
         .route("/items", post(items::add_form))
+        .route("/last-call", post(items::last_call_form))
         .route("/lists", get(lists::lists).post(lists::create_form))
         .route(
             "/lists/{id}",

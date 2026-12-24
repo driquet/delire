@@ -58,7 +58,7 @@ impl Nav {
 
 /// The sidebar entry of a page: `unread`, `favourites`, `archive` or `browse` for `/` by its
 /// search (`q` absent is my queue), `list:<id>` for the queue of one list, `lists`, `tags`,
-/// `settings`, `admin`; `about`, `add` and `edit`, which have none; or empty.
+/// `settings`, `admin`; `last-call`, `about`, `add` and `edit`, which have none; or empty.
 fn here(path: &str, q: Option<&str>, list: &str) -> String {
     let under = |p: &str| path == p || path.strip_prefix(p).is_some_and(|r| r.starts_with('/'));
     if path == "/" {
@@ -67,6 +67,7 @@ fn here(path: &str, q: Option<&str>, list: &str) -> String {
             Page::Unread => "unread".into(),
             Page::Favourites => "favourites".into(),
             Page::Archive => "archive".into(),
+            Page::LastCall => "last-call".into(),
             Page::Browse => "browse".into(),
         };
     }
@@ -117,6 +118,7 @@ impl Ctx {
             "unread" => "home-title",
             "favourites" => "favourites-title",
             "archive" => "archive-title",
+            "last-call" => "last-call-title",
             "browse" => "browse-title",
             "lists" => "lists-title",
             "tags" => "tags-title",
@@ -313,6 +315,8 @@ mod tests {
         assert_eq!(here("/", Some(" is:fav "), ""), "favourites");
         assert_eq!(here("/", Some("is:fav"), "L1"), "favourites");
         assert_eq!(here("/", Some("is:archived"), ""), "archive");
+        assert_eq!(here("/", Some("expires:<7d fits:20"), "L1"), "last-call");
+        assert_eq!(here("/", Some("expires:<8d"), ""), "browse");
         assert_eq!(here("/", Some(""), ""), "browse");
         assert_eq!(here("/", Some("tag:nlp"), ""), "browse");
         assert_eq!(here("/lists", None, ""), "lists");
