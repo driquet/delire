@@ -143,6 +143,7 @@ summary-expiring = { $n ->
 }
 summary-read = { $n } read this week
 fits-label = I have
+fits-unit = min
 fits-any = No limit
 fits-taken = { $taken } of { $minutes }{ "\u00A0" }min
 fits-no-length = { $n ->
@@ -300,7 +301,7 @@ tags-items = { $n ->
 }
 pick-title = Pick for me
 random = Surprise me
-random-title = Open a random unread item
+random-title = A random unread item
 search-options = Filters
 nav-admin = Admin
 admin-title = Administration

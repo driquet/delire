@@ -33,7 +33,7 @@
   <button type="button" class="icon-button search-options{% if sort != page.sort() %} active{% endif %}" popovertarget="search-options" aria-label="{{ ctx.t("search-options") }}" title="{{ ctx.t("search-options") }}"><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M4 7h9M19 7h1M4 17h1M11 17h9"/><circle cx="16" cy="7" r="2.5"/><circle cx="8" cy="17" r="2.5"/></svg></button>
   {% if !times.is_empty() %}
   {#- Marked while a time is picked. -#}
-  <button type="button" class="icon-button{% if no_limit.is_some() %} active{% endif %}" popovertarget="pick" aria-label="{{ ctx.t("pick-title") }}" title="{{ ctx.t("pick-title") }}"><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><rect x="3.5" y="3.5" width="17" height="17" rx="4"/><path stroke-width="2.6" d="M8.5 8.5h.01M15.5 8.5h.01M12 12h.01M8.5 15.5h.01M15.5 15.5h.01"/></svg></button>
+  <button type="button" class="icon-button{% if no_limit.is_some() %} active{% endif %}" popovertarget="pick" aria-label="{{ ctx.t("pick-title") }}" title="{{ ctx.t("pick-title") }}">{% call icons::dice(20) %}{% endcall %}</button>
   {% endif %}
   {% for l in lists %}{% if query.list == l.id %}
   <a class="icon-button" href="/lists/{{ l.id }}" aria-label="{{ ctx.t("list-settings-open") }}" title="{{ ctx.t("list-settings-open") }}">{% call icons::gear(20) %}{% endcall %}</a>
@@ -62,12 +62,13 @@
   <div id="pick" class="panel options pick" popover role="dialog" aria-labelledby="pick-title">
     <h2 id="pick-title">{{ ctx.t("pick-title") }}</h2>
     {% if page == Page::Unread %}
-    <a class="button" href="/random{% if !query.list.is_empty() %}?list={{ query.list }}{% endif %}" title="{{ ctx.t("random-title") }}">{{ ctx.t("random") }}</a>
+    <a class="button primary surprise" href="/random{% if !query.list.is_empty() %}?list={{ query.list }}{% endif %}">{% call icons::dice(30) %}{% endcall %}<span>{{ ctx.t("random") }}<small>{{ ctx.t("random-title") }}</small></span></a>
     {% endif %}
     <div class="fits" role="group" aria-labelledby="fits-label">
       <span id="fits-label">{{ ctx.t("fits-label") }}</span>
-      {% for (label, href, picked) in times %}
-      <a class="button" href="{{ href }}"{% if *picked %} aria-current="true"{% endif %}>{{ label }}</a>
+      {% for (n, href, picked) in times %}
+      {#- The ring is that part of an hour. -#}
+      <a href="{{ href }}"{% if *picked %} aria-current="true"{% endif %}><svg viewBox="0 0 56 56" aria-hidden="true" focusable="false"><circle cx="28" cy="28" r="25.5"/><circle cx="28" cy="28" r="25.5" pathLength="60" stroke-dasharray="{{ n }} 60" transform="rotate(-90 28 28)"/></svg><strong>{{ n }}</strong> <small>{{ ctx.t("fits-unit") }}</small></a>
       {% endfor %}
     </div>
   </div>

@@ -2342,9 +2342,9 @@ struct HomePage {
     summary: Option<String>,
     /// With `fits:`, the same search without it.
     no_limit: Option<String>,
-    /// In Pick for me, on my queue or with `fits:`: each of [`TIMES`] in words, the same search
-    /// in that time, and whether it is the one picked.
-    times: Vec<(String, String, bool)>,
+    /// In Pick for me, on my queue or with `fits:`: each of [`TIMES`], the same search in that
+    /// time, and whether it is the one picked.
+    times: Vec<(i64, String, bool)>,
     /// What to say without cards.
     empty: String,
 }
@@ -2510,7 +2510,7 @@ async fn home_page(
         // First, so that a quote left open in the search does not swallow it.
         times.extend(TIMES.map(|n| {
             let href = href(format!("fits:{n} {rest}").trim());
-            (ctx.lang.t_n("read-minutes", n), href, fits == Some(n))
+            (n, href, fits == Some(n))
         }));
     }
     let no_limit = fits.map(|_| href(&rest));

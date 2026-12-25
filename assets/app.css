@@ -745,13 +745,26 @@ body:has(.auth) > footer { margin: var(--space-m) 0; }
 }
 .options .quiet { width: 100%; }
 /* Pick for me: any item, or what fits in 5, 10, 20 or 40 min. */
-.pick { padding-bottom: var(--space-m); }
-.pick > .button { width: 100%; justify-content: center; }
-.fits { display: grid; grid-template-columns: repeat(4, 1fr); gap: .35rem; }
+.pick { padding-bottom: var(--space-l); }
+.pick .surprise { gap: .9rem; width: 100%; min-height: 4.25rem; padding: .6rem 1.1rem; border-radius: var(--radius-m); font-size: 1.1rem; font-weight: 700; line-height: 1.25; text-align: left; }
+.surprise svg { flex: none; transform: rotate(-12deg); }
+.surprise small { display: block; font-size: .78rem; font-weight: 500; }
+.fits { display: grid; grid-template-columns: repeat(4, 3.5rem); justify-content: space-between; row-gap: var(--space-s); }
 .fits > span { grid-column: 1 / -1; font-size: var(--text-sm); font-weight: 600; }
-.pick > .button + .fits { margin-top: var(--space-m); }
-.fits .button { justify-content: center; padding: 0; font-size: var(--text-sm); white-space: nowrap; }
-.fits .button[aria-current] { background: color-mix(in srgb, var(--accent) 12%, var(--surface)); color: var(--accent); }
+.surprise + .fits { margin-top: var(--space-l); }
+.fits a { position: relative; display: grid; place-content: center; justify-items: center; height: 3.5rem; border-radius: 50%; color: var(--fg); line-height: 1; text-decoration: none; }
+.fits strong { font-size: 1.15rem; font-variant-numeric: tabular-nums; }
+.fits small { margin-top: .15rem; color: var(--muted); font-size: .68rem; }
+.fits svg { position: absolute; inset: 0; fill: none; stroke: var(--accent); stroke-width: 3; stroke-linecap: round; }
+.fits circle:first-child { stroke: color-mix(in srgb, var(--accent) 18%, transparent); }
+.fits a:hover { background: color-mix(in srgb, var(--accent) 12%, transparent); }
+.fits a[aria-current], .fits a[aria-current] small { background: var(--accent); color: var(--on-fill); }
+@media (prefers-reduced-motion: no-preference) {
+  .surprise svg { transition: transform .5s cubic-bezier(.3, 1.5, .6, 1); }
+  .surprise:hover svg { transform: rotate(348deg) scale(1.1); }
+  .pick:popover-open { transition: opacity .15s, translate .15s; }
+  @starting-style { .pick:popover-open { opacity: 0; translate: 0 -.4rem; } }
+}
 .account-menu { width: min(14rem, calc(100vw - 2rem)); margin: auto; padding: var(--space-s); color: var(--fg); }
 .account-menu p { margin: 0; padding: .35rem .8rem var(--space-s); font-weight: 650; overflow-wrap: anywhere; }
 .account-menu small { display: block; color: var(--muted); font-size: .8rem; font-weight: 400; }

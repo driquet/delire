@@ -2854,6 +2854,7 @@ async fn items_are_picked_to_fit_a_time() {
     let home = alice.get("/").await.body;
     assert!(home.contains(r#"href="/?q=fits%3A40+is%3Aunread""#));
     assert!(home.contains(r#"class="icon-button" popovertarget="pick""#));
+    assert!(home.contains(r#"stroke-dasharray="40 60""#) && home.contains("<strong>40</strong>"));
     assert!(!home.contains("No limit"));
     assert!(
         !alice
@@ -2869,7 +2870,7 @@ async fn items_are_picked_to_fit_a_time() {
         .await
         .body;
     let same = format!("+is%3Aunread+type%3Avideo&#38;list={list}&#38;sort=date\"");
-    assert!(page.contains(&format!("{same} aria-current=\"true\">20\u{a0}min")));
+    assert!(page.contains(&format!("{same} aria-current=\"true\"><svg")));
     assert!(page.contains(&format!(
         "href=\"/?q=is%3Aunread+type%3Avideo&#38;list={list}&#38;sort=date\">No limit"
     )));

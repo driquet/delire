@@ -149,6 +149,7 @@ summary-read = { $n ->
    *[other] { $n } lus cette semaine
 }
 fits-label = J’ai
+fits-unit = min
 fits-any = Sans limite
 fits-taken = { $taken }{ "\u00A0" }min sur { $minutes }
 fits-no-length = { $n ->
@@ -304,9 +305,9 @@ tags-items = { $n ->
     [one] { $n } élément
    *[other] { $n } éléments
 }
-pick-title = Choisir pour moi
-random = Surprenez-moi
-random-title = Ouvrir un élément non lu au hasard
+pick-title = Choisis pour moi
+random = Surprends-moi
+random-title = Un élément non lu au hasard
 search-options = Filtres
 nav-admin = Administration
 admin-title = Administration
