@@ -1129,7 +1129,9 @@ dd { margin: 0 0 .75rem; }
     .card:has(.countdown) > :is(.why, .excerpt) { display: none; }
   }
   @media (min-width: 68rem) {
-    .card { grid-template: "thumb title title snooze tags star done" auto "thumb meta why snooze tags star done" auto / var(--thumb) fit-content(65%) minmax(0, 1fr) auto auto auto auto; }
+    /* As soon as one row has Snooze, all keep its place: the tags stay on one edge. */
+    .queue:has(.countdown) { --snooze: 6.25rem; }
+    .card { grid-template: "thumb title title tags snooze star done" auto "thumb meta why tags snooze star done" auto / var(--thumb) fit-content(65%) minmax(0, 1fr) auto var(--snooze, auto) auto auto; }
     .card-foot .tags { display: flex; grid-area: tags; justify-content: flex-end; width: 12rem; margin-inline: var(--space-s); font-size: .8rem; }
     .card-foot:has(.undo) .tags { visibility: hidden; }
   }
