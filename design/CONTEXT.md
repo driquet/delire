@@ -80,7 +80,7 @@ A member keeping an unread item in their queue with a fresh deadline: the instan
 _Avoid_: Postpone, remind
 
 **Last call**:
-The items of a member's queue that expire in less than 7 days, on one page where they keep each (a snooze) or let it go (archived as not interesting), or all at once.
+The items of a member's queue that expire in less than 3 days, on one page where they snooze each or archive it as not interesting, or all at once.
 _Avoid_: Expiring soon, triage, inbox
 
 **Favourite**:

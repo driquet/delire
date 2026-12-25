@@ -1090,12 +1090,12 @@ dd { margin: 0 0 .75rem; }
   .card h2 { display: -webkit-box; grid-area: title; align-self: end; overflow: hidden; line-height: 1.3; -webkit-box-orient: vertical; -webkit-line-clamp: 2; }
   .card > .meta { grid-area: meta; align-self: start; overflow: hidden; margin: 0; text-overflow: ellipsis; white-space: nowrap; }
   /* The time left is never cut: the source gives way. */
-  .card:has(.countdown) > .meta { display: flex; }
-  .card:has(.countdown) > .meta > * { flex: none; white-space: pre; }
-  .card:has(.countdown) > .meta > .source { flex: 0 1 auto; overflow: hidden; min-width: 0; text-overflow: ellipsis; }
-  .card:has(.countdown) > .meta > :not(:last-child, .source)::after { content: "\a0·\a0"; }
-  .card:has(.countdown) > .meta > .source::after { content: none; }
-  .card:has(.countdown) > .meta > .left::before { content: "\a0·\a0"; color: var(--muted); font-weight: 400; }
+  .card:has(.left) > .meta { display: flex; }
+  .card:has(.left) > .meta > * { flex: none; white-space: pre; }
+  .card:has(.left) > .meta > .source { flex: 0 1 auto; overflow: hidden; min-width: 0; text-overflow: ellipsis; }
+  .card:has(.left) > .meta > :not(:last-child, .source)::after { content: "\a0·\a0"; }
+  .card:has(.left) > .meta > .source::after { content: none; }
+  .card:has(.left) > .meta > .left::before { content: "\a0·\a0"; color: var(--muted); font-weight: 400; }
   .card > :is(.why, .excerpt) { display: block; grid-area: why; margin: 0; padding-right: var(--space-s); font-size: .8rem; text-overflow: ellipsis; white-space: nowrap; }
   .card > .thumb { grid-area: thumb; width: 36px; height: 36px; margin: 0; }
   .card-foot { display: contents; }

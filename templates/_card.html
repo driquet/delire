@@ -15,7 +15,7 @@
     </ul>
     {#- What Snooze all and Archive all act on: it goes with the card. -#}
     {% if last_call %}<input type="hidden" name="id" value="{{ id }}" form="last-call">{% endif %}
-    {% if card.soon || last_call %}{% include "_snooze.html" %}{% endif %}
+    {% if card.soon %}{% include "_snooze.html" %}{% endif %}
     {% let favourite = card.favourite %}
     {% include "_star.html" %}
     {% let unread = card.status == Status::Unread %}

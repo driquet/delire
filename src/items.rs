@@ -1062,15 +1062,9 @@ async fn create_item(
         return Ok(Err(status));
     }
     let now = state.clock.now();
-    let expires_at = expiry(
-        &mut *state.db.acquire().await?,
-        list_id,
-        item.importance,
-        now,
-    )
-    .await?;
+    let mut tx = db::write(&state.db).await?;
+    let expires_at = expiry(&mut tx, list_id, item.importance, now).await?;
     let expires_at = expires_at.as_deref();
-    let mut tx = state.db.begin().await?;
     let by = Some(user_id);
     let created = insert(&mut tx, list_id, by, &item, thumbnail, expires_at, now).await?;
     tx.commit().await?;
@@ -1253,7 +1247,8 @@ fn search_href(key: &str, value: &str) -> String {
 }
 
 /// The least a snooze has to add to a deadline. Under it, it is a second click or a retry, right
-/// after the deadline was reset.
+/// after the deadline was reset. A retried unarchive is still a snooze where those last longer than
+/// the TTL.
 const WORTH: SignedDuration = SignedDuration::from_hours(1);
 
 /// Whether a snooze to `fresh` would push `deadline` enough to count.
@@ -1267,7 +1262,8 @@ fn worth(fresh: Option<Timestamp>, deadline: Option<Timestamp>) -> bool {
 /// [`wanted`] checks. Archiving keeps the deadline; unarchiving an archived item, or snoozing
 /// an unread one, resets it to now + TTL. A snooze uses the instance's snooze duration if set.
 /// Snoozes are counted; one that would not push the deadline by [`WORTH`] changes nothing, as does
-/// archiving with the reason it already has. Says whether anything changed. The error is the
+/// archiving with the reason it already has. `undo`, without a reason, takes back an archiving: the
+/// deadline it kept holds, unless it has passed, and an unread item is not snoozed. Says whether anything changed. The error is the
 /// translation key of a refusal: snoozing a must item. Reads, then writes: call it in a
 /// [`db::write`], or two at once would both count.
 async fn set_status(
@@ -1275,6 +1271,7 @@ async fn set_status(
     item: &Item,
     user_id: &str,
     reason: Option<Reason>,
+    undo: bool,
     now: Timestamp,
 ) -> anyhow::Result<std::result::Result<bool, &'static str>> {
     let row: Option<(Status, Option<Reason>, Option<String>)> = sqlx::query_as(
@@ -1296,6 +1293,7 @@ async fn set_status(
         (Some(_), _) if reason != current_reason => {
             (Status::Archived, stored_deadline, Some(now.to_string()))
         }
+        (None, Status::Unread) if undo => return Ok(Ok(false)),
         (None, Status::Unread) if item.importance == Importance::Must => {
             return Ok(Err("error-snooze-must"));
         }
@@ -1311,6 +1309,9 @@ async fn set_status(
                 return Ok(Ok(false));
             }
             (Status::Unread, fresh.map(|d| d.to_string()), None)
+        }
+        (None, _) if undo && current_deadline.is_none_or(|d| d > now) => {
+            (Status::Unread, stored_deadline, None)
         }
         (None, _) => (
             Status::Unread,
@@ -1339,44 +1340,6 @@ async fn set_status(
     .await?;
     tracing::debug!(item = item.id, ?status, ?reason, "status set");
     Ok(Ok(true))
-}
-
-/// Takes back Done or Not for me: unread again, with the deadline archiving kept, or a fresh one if
-/// it has passed since. Changes nothing on an item that is unread, where it is a second click.
-async fn undo(
-    conn: &mut SqliteConnection,
-    item: &Item,
-    user_id: &str,
-    now: Timestamp,
-) -> anyhow::Result<()> {
-    let row: Option<Option<String>> = sqlx::query_scalar(
-        "SELECT deadline FROM statuses \
-         WHERE item_id = ? AND user_id = ? AND status = 'archived'",
-    )
-    .bind(&item.id)
-    .bind(user_id)
-    .fetch_optional(&mut *conn)
-    .await?;
-    let Some(deadline) = row else {
-        return Ok(());
-    };
-    let row = (Status::Unread, None, deadline.as_deref().map(parse_time));
-    let (status, ..) = effective(item.importance, item.expires(), Some(row), now);
-    if status == Status::Archived {
-        let _ = set_status(conn, item, user_id, None, now).await?;
-        return Ok(());
-    }
-    sqlx::query(
-        "UPDATE statuses SET status = 'unread', reason = NULL, archived_at = NULL, \
-         changed_at = ? WHERE item_id = ? AND user_id = ?",
-    )
-    .bind(now.to_string())
-    .bind(&item.id)
-    .bind(user_id)
-    .execute(conn)
-    .await?;
-    tracing::debug!(item = item.id, "status undone");
-    Ok(())
 }
 
 /// Applies `user_id`'s `patch` to `item` and stores it. The error is the status to answer and
@@ -2034,7 +1997,7 @@ pub async fn put_status(
     };
     let now = state.clock.now();
     let mut tx = db::write(&state.db).await?;
-    if let Err(key) = set_status(&mut tx, &item, &user.id, reason, now).await? {
+    if let Err(key) = set_status(&mut tx, &item, &user.id, reason, false, now).await? {
         return Ok(api_error(StatusCode::UNPROCESSABLE_ENTITY, key));
     }
     tx.commit().await?;
@@ -2940,12 +2903,8 @@ pub async fn status_form(
     };
     let now = state.clock.now();
     let mut tx = db::write(&state.db).await?;
-    if form.undo && reason.is_none() {
-        undo(&mut tx, &item, &user.id, now).await?;
-    } else if set_status(&mut tx, &item, &user.id, reason, now)
-        .await?
-        .is_err()
-    {
+    let set = set_status(&mut tx, &item, &user.id, reason, form.undo, now).await?;
+    if set.is_err() {
         return Ok(StatusCode::UNPROCESSABLE_ENTITY.into_response());
     }
     if let Some(note) = new_note {
@@ -2999,7 +2958,7 @@ pub async fn last_call_form(
     let mut changed = 0;
     for (view, _) in items_for(&mut tx, &user.id, None, &search(LAST_CALL), now).await? {
         if ids.contains(view.item.id.as_str())
-            && set_status(&mut tx, &view.item, &user.id, reason, now).await? == Ok(true)
+            && set_status(&mut tx, &view.item, &user.id, reason, false, now).await? == Ok(true)
         {
             changed += 1;
         }

@@ -3057,7 +3057,19 @@ async fn last_call_shows_what_expires_soon() {
     // Snoozed, even the shortest-lived item leaves the page.
     alice.set_status(&low, "unread").await;
     assert_eq!(alice.search(&list, "expires:<3d").await, [""; 0]);
-    // A must item never expires, whatever deadline it had.
+    // A must item never expires, whatever deadline it had; one that no longer is one does.
+    let must_now = json!({"importance": "must"});
+    alice
+        .json(
+            Method::PATCH,
+            &format!("/api/v1/items/{old}"),
+            must_now,
+            true,
+        )
+        .await;
+    assert!(!alice.item(&old).await["expires_at"].is_string());
+    assert_eq!(alice.search(&list, "expires:<4w").await, ["High", "Low"]);
+    assert_eq!(alice.search(&list, "expires:>1h").await, ["High", "Low"]);
     alice
         .json(
             Method::PATCH,
@@ -3260,7 +3272,8 @@ async fn an_item_snoozed_three_times_says_so() {
     // Neither do Done, Undo, a star or a note, and nothing resets it, a move included.
     alice.set_status(&n, "read").await;
     assert!(!alice.get(&page).await.body.contains("snoozed"));
-    alice.set_status(&n, "unread").await;
+    let undo = [("status", "unread"), ("undo", "true")];
+    alice.post_htmx(&format!("{page}/status"), &undo).await;
     alice.favourite(&n, true).await;
     alice.note(&n, "Later").await;
     let other = alice
