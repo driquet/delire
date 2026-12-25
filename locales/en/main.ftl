@@ -298,7 +298,8 @@ tags-items = { $n ->
     [one] 1 item
    *[other] { $n } items
 }
-random = Random
+pick-title = Pick for me
+random = Surprise me
 random-title = Open a random unread item
 search-options = Filters
 nav-admin = Admin

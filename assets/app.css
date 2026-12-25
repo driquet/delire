@@ -382,10 +382,6 @@ button.danger:hover { background: color-mix(in srgb, var(--imp-must) 10%, transp
 .empty::before { content: "📚" / ""; display: block; margin-bottom: .75rem; font-size: 2.5rem; line-height: 1; }
 /* On Unread, by the search box: how much is unread, expiring and read. */
 .queue-summary { margin: calc(-1 * var(--space-s)) .25rem var(--space-m); color: var(--muted); font-size: var(--text-sm); }
-/* "I have 5, 10, 20 or 40 min": the same search in that time. */
-.fits { display: flex; flex-wrap: wrap; align-items: center; gap: .35rem; margin: 0 .25rem var(--space-m); color: var(--muted); font-size: var(--text-sm); }
-.fits .button { padding: 0 .7rem; font-size: inherit; }
-.fits .button[aria-current] { background: color-mix(in srgb, var(--accent) 12%, var(--surface)); color: var(--accent); }
 
 /* ---------- Form fields ---------- */
 label { display: block; margin: 0 0 var(--space-m); font-size: var(--text-sm); font-weight: 600; }
@@ -531,9 +527,8 @@ label > textarea.line { min-height: var(--tap); resize: none; }
   .page-head > .add[open] { grid-area: 3 / 1 / auto / -1; margin: 0 0 var(--space-m); }
   main > .page-head:has(> .add[open]) ~ .filters { grid-column: 1 / -1; }
   main > .page-head ~ .queue-summary { grid-row: 4; }
-  main > .filters ~ .fits { grid-row: 5; }
-  main > .filters ~ .error { grid-row: 6; }
-  main > .filters ~ :is(.queue, .empty) { grid-row: 7; }
+  main > .filters ~ .error { grid-row: 5; }
+  main > .filters ~ :is(.queue, .empty) { grid-row: 6; }
 }
 .add { position: relative; }
 /* Open, the panel takes its own row under the title and the other buttons. */
@@ -734,7 +729,7 @@ body:has(.auth) > footer { margin: var(--space-m) 0; }
 .auth-other { margin: 0; font-size: .92rem; text-align: center; }
 .auth-other a { display: inline-block; padding: 0 .25rem; line-height: var(--tap); font-weight: 600; }
 
-/* One row: the search box with its button inside, then Filters and Random. */
+/* One row: the search box with its button inside, then Filters and Pick for me. */
 .filters { display: flex; align-items: center; gap: .25rem; margin: 0 0 var(--space-m); }
 .filters .search { position: relative; flex: 1; min-width: 0; }
 .filters .search input { margin: 0; padding-right: var(--tap); background: var(--surface); border-color: var(--edge); }
@@ -749,6 +744,14 @@ body:has(.auth) > footer { margin: var(--space-m) 0; }
   .options { position-area: bottom span-left; margin: .35rem 0 0; box-shadow: var(--shadow-lift); }
 }
 .options .quiet { width: 100%; }
+/* Pick for me: any item, or what fits in 5, 10, 20 or 40 min. */
+.pick { padding-bottom: var(--space-m); }
+.pick > .button { width: 100%; justify-content: center; }
+.fits { display: grid; grid-template-columns: repeat(4, 1fr); gap: .35rem; }
+.fits > span { grid-column: 1 / -1; font-size: var(--text-sm); font-weight: 600; }
+.pick > .button + .fits { margin-top: var(--space-m); }
+.fits .button { justify-content: center; padding: 0; font-size: var(--text-sm); white-space: nowrap; }
+.fits .button[aria-current] { background: color-mix(in srgb, var(--accent) 12%, var(--surface)); color: var(--accent); }
 .account-menu { width: min(14rem, calc(100vw - 2rem)); margin: auto; padding: var(--space-s); color: var(--fg); }
 .account-menu p { margin: 0; padding: .35rem .8rem var(--space-s); font-weight: 650; overflow-wrap: anywhere; }
 .account-menu small { display: block; color: var(--muted); font-size: .8rem; font-weight: 400; }

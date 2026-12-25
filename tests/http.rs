@@ -2853,8 +2853,15 @@ async fn items_are_picked_to_fit_a_time() {
     // The page: the queue offers the times, and what is picked is still the queue.
     let home = alice.get("/").await.body;
     assert!(home.contains(r#"href="/?q=fits%3A40+is%3Aunread""#));
+    assert!(home.contains(r#"class="icon-button" popovertarget="pick""#));
     assert!(!home.contains("No limit"));
-    assert!(!alice.get("/?q=").await.body.contains(r#"class="fits""#));
+    assert!(
+        !alice
+            .get("/?q=")
+            .await
+            .body
+            .contains(r#"popovertarget="pick""#)
+    );
     let page = alice
         .get(&format!(
             "/?q=fits:20+is:unread+type:video&list={list}&sort=date"
@@ -2867,7 +2874,8 @@ async fn items_are_picked_to_fit_a_time() {
         "href=\"/?q=is%3Aunread+type%3Avideo&#38;list={list}&#38;sort=date\">No limit"
     )));
     let page = alice.get("/?q=fits:20+is:unread").await.body;
-    assert!(page.contains("<h1>Unread</h1>") && !page.contains("/random"));
+    assert!(page.contains("<h1>Unread</h1>") && page.contains(r#"href="/random""#));
+    assert!(page.contains(r#"class="icon-button active" popovertarget="pick""#));
     assert!(page.contains("19 of 20\u{a0}min · 1 item without a length left out"));
 
     // Once one is done, the next load picks anew from what is left.

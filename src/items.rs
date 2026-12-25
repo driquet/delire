@@ -2340,10 +2340,10 @@ struct HomePage {
     /// On Unread: "N unread · N expire this week · N read this week". With `fits:`, on any page:
     /// "N of N min", and how many items have no length.
     summary: Option<String>,
-    /// The minutes of `fits:`.
-    fits: Option<i64>,
-    /// On my queue, or with `fits:`: each of [`TIMES`] in words, the same search in that time,
-    /// and whether it is the one picked. With `fits:`, the last one takes it out.
+    /// With `fits:`, the same search without it.
+    no_limit: Option<String>,
+    /// In Pick for me, on my queue or with `fits:`: each of [`TIMES`] in words, the same search
+    /// in that time, and whether it is the one picked.
     times: Vec<(String, String, bool)>,
     /// What to say without cards.
     empty: String,
@@ -2512,10 +2512,8 @@ async fn home_page(
             let href = href(format!("fits:{n} {rest}").trim());
             (ctx.lang.t_n("read-minutes", n), href, fits == Some(n))
         }));
-        if fits.is_some() {
-            times.push((ctx.t("fits-any"), href(&rest), false));
-        }
     }
+    let no_limit = fits.map(|_| href(&rest));
     let heading = lists
         .iter()
         .find(|l| page == Page::Unread && Some(l.id.as_str()) == picked)
@@ -2537,7 +2535,7 @@ async fn home_page(
         error,
         welcome,
         summary,
-        fits,
+        no_limit,
         times,
         empty,
     };
