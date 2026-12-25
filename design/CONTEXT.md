@@ -72,7 +72,7 @@ The moment an item expires for one member. It starts as the item's expiry and is
 _Avoid_: Due date, TTL (the TTL is the duration, the deadline is the moment)
 
 **Unarchive**:
-A member putting an archived item back in their own queue with a fresh deadline. Undo after a misclick is an unarchive.
+A member putting an archived item back in their own queue with a fresh deadline. Undo, after a misclick, is not one: the item goes back as it was.
 _Avoid_: Rescue, restore
 
 **Snooze**:

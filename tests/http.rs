@@ -3006,7 +3006,8 @@ async fn last_call_shows_what_expires_soon() {
     assert_eq!(page.matches(">expires in 3 days").count(), 2);
     alice.patch_settings(json!({"snooze_days": null})).await;
 
-    // Not for me, then Undo: a fresh deadline, not a snooze, and the card goes, as after Snooze.
+    // Not for me, then Undo: the item is as before, and so is the card.
+    let before = alice.item(&old).await;
     let status = format!("/items/{old}/status");
     assert!(page.contains(r#"<input type="hidden" name="last_call" value="true">"#));
     let archive = [
@@ -3014,30 +3015,42 @@ async fn last_call_shows_what_expires_soon() {
         ("reason", "not_interesting"),
         ("last_call", "true"),
     ];
-    let undo = [("status", "unread"), ("back", "/?q=expires:%3C3d")];
-    let gone = format!(r#"hx-post="{status}" hx-target="closest li" hx-swap="delete">"#);
+    let undo = [
+        ("status", "unread"),
+        ("undo", "true"),
+        ("back", "/?q=expires:%3C3d"),
+        ("last_call", "true"),
+    ];
     let res = alice.post_htmx(&status, &archive).await;
-    assert!(res.body.contains("Undo") && res.body.contains(&gone));
+    assert!(res.body.contains("Undo"));
+    for name in ["undo", "last_call"] {
+        let field = format!(r#"<input type="hidden" name="{name}" value="true">"#);
+        assert!(res.body.contains(&field), "{name}");
+    }
     assert_eq!(alice.item(&old).await["reason"], "not_interesting");
-    assert_eq!(alice.post_htmx(&status, &undo).await.status, StatusCode::OK);
-    let item = alice.item(&old).await;
-    assert_eq!(
-        (&item["status"], &item["snoozes"]),
-        (&json!("unread"), &json!(0))
-    );
-    assert_eq!(time(&item["deadline"]) - state.clock.now(), days(14));
-    assert_eq!(alice.search(&list, "expires:<3d").await, ["Low"]);
+    // A second click changes nothing: it is no snooze.
+    for _ in 0..2 {
+        let res = alice.post_htmx(&status, &undo).await;
+        assert!(res.body.contains(r#"value="not_interesting""#));
+        let item = alice.item(&old).await;
+        for field in ["status", "reason", "deadline", "snoozes"] {
+            assert_eq!(item[field], before[field], "{field}");
+        }
+    }
+    let query = "q=expires:%3C3d&sort=expires";
+    assert_eq!(alice.find(&list, query).await, ["Old", "Low"]);
     // Without JavaScript, back to the page.
     alice.post(&status, &archive).await;
     let res = alice.post(&status, &undo).await;
     assert_eq!(res.status, StatusCode::SEE_OTHER);
     assert_eq!(res.location(), "/?q=expires:%3C3d");
     assert_eq!(alice.item(&old).await["status"], "unread");
-    // Elsewhere, the card stays and gets Done back.
+    // Elsewhere, the card gets Done back.
     let res = alice.post_htmx(&status, &archive[..2]).await;
-    assert!(res.body.contains("Undo") && !res.body.contains(&gone));
-    let res = alice.post_htmx(&status, &undo[..1]).await;
+    assert!(res.body.contains("Undo") && !res.body.contains("last_call"));
+    let res = alice.post_htmx(&status, &undo[..2]).await;
     assert!(res.body.contains(r#"value="read""#));
+    alice.set_status(&old, "unread").await;
     // Alone on the page: nothing to do for all at once.
     let page = alice.get("/?q=expires:%3C3d").await.body;
     assert!(!page.contains("Archive all") && page.contains("1 expires soon"));
@@ -3174,7 +3187,7 @@ async fn a_snooze_adds_an_hour_or_does_nothing() {
     assert_eq!(time(&item["deadline"]) - state.clock.now(), days(14));
     assert_eq!(item["snoozes"], 1);
 
-    // A second click seconds later is not a second snooze, nor is one on Undo.
+    // A second click seconds later is not a second snooze, nor is one on Unarchive.
     state.clock.advance(seconds(5));
     let again = alice.set_status(&n, "unread").await.json();
     assert_eq!(again["deadline"], item["deadline"]);
@@ -3658,8 +3671,9 @@ async fn queue_and_browse_pages_set_statuses() {
     assert!(!alice.get("/").await.body.contains(">X<"));
     alice.post(&status, &[("status", "unread")]).await;
 
-    // From htmx, Done answers "Archived" with Undo; Undo answers Done again, with a fresh
-    // deadline.
+    // From htmx, Done answers "Archived" with Undo; Undo answers Done again, with the
+    // deadline it had.
+    let deadline = alice.item(&x).await["deadline"].clone();
     let res = alice.post_htmx(&status, &done).await;
     assert_eq!(res.status, StatusCode::OK);
     assert!(res.body.contains("Archived") && res.body.contains(">Undo<"));
@@ -3673,10 +3687,17 @@ async fn queue_and_browse_pages_set_statuses() {
     assert!(!res.body.contains("<html"));
     assert_eq!(alice.item(&x).await["status"], "archived");
     state.clock.advance(days(2));
-    let undo = [("status", "unread"), ("back", "/")];
+    let undo = [("status", "unread"), ("undo", "true"), ("back", "/")];
     let res = alice.post_htmx(&status, &undo).await;
     assert_eq!(res.status, StatusCode::OK);
     assert!(res.body.contains(r#"name="reason" value="read""#));
+    let item = alice.item(&x).await;
+    assert_eq!(item["status"], "unread");
+    assert_eq!(item["deadline"], deadline);
+    // Past that deadline, a fresh one: it would go straight back to the archive.
+    alice.post_htmx(&status, &done).await;
+    state.clock.advance(days(13));
+    alice.post_htmx(&status, &undo).await;
     let item = alice.item(&x).await;
     assert_eq!(item["status"], "unread");
     assert_eq!(time(&item["deadline"]) - state.clock.now(), days(14));

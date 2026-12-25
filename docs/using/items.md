@@ -21,7 +21,7 @@ An expired item leaves your queue for your archive. Nothing is deleted on its ow
 
 From a card:
 
-- **Done** archives the item. **Undo** shows for a few seconds.
+- **Done** archives the item. **Undo** shows for a few seconds and puts it back as it was.
 - **★** makes it a favourite: worth keeping, more than merely read. It can be archived and still be a favourite.
 - **Snooze**, in an item's last 3 days, gives it more time. On the item's page you can snooze it earlier, once that adds at least an hour. From the third time, the item says how many times you snoozed it; only you see that.
 
@@ -37,7 +37,7 @@ The dice, next to the search box, picks what to read:
 Above your queue, délire says how many items expire in the next 3 days: "4 expire soon". Click it to see them, soonest first, and decide:
 
 - **Snooze** gives an item more time. It is not there when a snooze would add less than an hour.
-- **Not for me** archives it. **Undo** shows for a few seconds: it puts the item back in your queue with a fresh time to live, so it leaves this page too.
+- **Not for me** archives it. **Undo** shows for a few seconds.
 - **Snooze all** and **Archive all**, at the bottom, do it for every item on the page. Snooze all is there when at least one item can be snoozed, and Archive all asks first.
 
 For a longer view, search `expires:<7d`.

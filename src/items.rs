@@ -1341,6 +1341,44 @@ async fn set_status(
     Ok(Ok(true))
 }
 
+/// Takes back Done or Not for me: unread again, with the deadline archiving kept, or a fresh one if
+/// it has passed since. Changes nothing on an item that is unread, where it is a second click.
+async fn undo(
+    conn: &mut SqliteConnection,
+    item: &Item,
+    user_id: &str,
+    now: Timestamp,
+) -> anyhow::Result<()> {
+    let row: Option<Option<String>> = sqlx::query_scalar(
+        "SELECT deadline FROM statuses \
+         WHERE item_id = ? AND user_id = ? AND status = 'archived'",
+    )
+    .bind(&item.id)
+    .bind(user_id)
+    .fetch_optional(&mut *conn)
+    .await?;
+    let Some(deadline) = row else {
+        return Ok(());
+    };
+    let row = (Status::Unread, None, deadline.as_deref().map(parse_time));
+    let (status, ..) = effective(item.importance, item.expires(), Some(row), now);
+    if status == Status::Archived {
+        let _ = set_status(conn, item, user_id, None, now).await?;
+        return Ok(());
+    }
+    sqlx::query(
+        "UPDATE statuses SET status = 'unread', reason = NULL, archived_at = NULL, \
+         changed_at = ? WHERE item_id = ? AND user_id = ?",
+    )
+    .bind(now.to_string())
+    .bind(&item.id)
+    .bind(user_id)
+    .execute(conn)
+    .await?;
+    tracing::debug!(item = item.id, "status undone");
+    Ok(())
+}
+
 /// Applies `user_id`'s `patch` to `item` and stores it. The error is the status to answer and
 /// the translation key of what was refused.
 async fn update_item(
@@ -2855,9 +2893,12 @@ pub struct StatusForm {
     back: String,
     /// From the item page, whose buttons share a form with my note: saved along.
     note: Option<String>,
-    /// From Not for me on Last call: its Undo removes the card.
+    /// From Last call, whose cards have Not for me in the place of Done.
     #[serde(default)]
     last_call: bool,
+    /// From Undo, with `status=unread`: the item goes back as it was.
+    #[serde(default)]
+    undo: bool,
 }
 
 /// A card's status buttons, alone: what htmx swaps in after one of them.
@@ -2871,7 +2912,7 @@ struct Actions {
     back: String,
     /// Just archived: "Archived" with Undo.
     undo: bool,
-    /// Not for me in the place of Done, and an Undo that removes the card.
+    /// Not for me in the place of Done.
     last_call: bool,
 }
 
@@ -2899,8 +2940,12 @@ pub async fn status_form(
     };
     let now = state.clock.now();
     let mut tx = db::write(&state.db).await?;
-    let set = set_status(&mut tx, &item, &user.id, reason, now).await?;
-    if set.is_err() {
+    if form.undo && reason.is_none() {
+        undo(&mut tx, &item, &user.id, now).await?;
+    } else if set_status(&mut tx, &item, &user.id, reason, now)
+        .await?
+        .is_err()
+    {
         return Ok(StatusCode::UNPROCESSABLE_ENTITY.into_response());
     }
     if let Some(note) = new_note {
