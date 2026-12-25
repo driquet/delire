@@ -3321,15 +3321,7 @@ async fn show_item(state: &AppState, user: &User, ctx: Ctx, id: &str, refreshed:
         return Ok(StatusCode::NOT_FOUND.into_response());
     };
     let now = state.clock.now();
-    let states = states(
-        &mut *state.db.acquire().await?,
-        &item.list_id,
-        Some(&item.id),
-        now,
-    )
-    .await?
-    .remove(&item.id)
-    .unwrap_or_default();
+    let ItemDetail { view, states } = detail(&state.db, &item, &user.id, now).await?;
     let resume = Breaks::of(&state.db, &user.id).await?.resume(now);
     let (list, added_by): (String, Option<String>) = sqlx::query_as(
         "SELECT l.name, u.display_name FROM items JOIN lists l ON l.id = items.list_id \
@@ -3338,7 +3330,6 @@ async fn show_item(state: &AppState, user: &User, ctx: Ctx, id: &str, refreshed:
     .bind(&item.id)
     .fetch_one(&state.db)
     .await?;
-    let view = view(&state.db, &item.id, &user.id, now).await?;
     let expires_on = view
         .deadline
         .as_deref()

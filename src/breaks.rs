@@ -21,6 +21,7 @@ use crate::{
     db,
     i18n::Lang,
     items::{api_error, parse_time},
+    lists::CsrfForm,
     web::{Ctx, Result},
 };
 
@@ -285,18 +286,12 @@ pub async fn start_form(
     }
 }
 
-#[derive(Deserialize)]
-pub struct EndForm {
-    #[serde(default)]
-    csrf: String,
-}
-
 /// End the break, in Settings.
 pub async fn end_form(
     State(state): State<AppState>,
     user: User,
     headers: HeaderMap,
-    Form(form): Form<EndForm>,
+    Form(form): Form<CsrfForm>,
 ) -> Result {
     if !auth::csrf_ok(&headers, Some(&form.csrf)) {
         return Ok(StatusCode::FORBIDDEN.into_response());
