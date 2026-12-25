@@ -141,7 +141,7 @@ last-call-empty = Rien n’expire bientôt.
 last-call-snooze-all = Tout repousser
 last-call-archive-all = Tout archiver
 last-call-ask-title = Archiver tous ces éléments ?
-last-call-ask = Les éléments de cette page vont dans vos archives comme « Pas pour moi ». Vous pourrez encore les désarchiver, un par un. Cela ne concerne que vous.
+last-call-ask = Les éléments de cette page vont dans vos archives comme « Pas pour moi », dans toutes vos listes où ils se trouvent. Vous pourrez encore les désarchiver, un par un. Cela ne concerne que vous.
 last-call-snoozed = { $n ->
     [0] Rien n’a changé.
     [one] { $n } élément repoussé.
@@ -214,6 +214,10 @@ item-done = Lu
 item-not-interesting = Pas pour moi
 item-unarchive = Désarchiver
 item-archived = Archivé
+item-archived-in = Archivé dans { $n } listes
+item-also-in = aussi dans { $lists }
+item-copies = Aussi dans
+item-copies-hint = Lu, Pas pour moi, Désarchiver, Repousser et ★ comptent dans toutes vos listes où ce lien se trouve. Votre note reste sur cet élément.
 item-undo = Annuler
 filter-q = Rechercher
 filter-submit = Rechercher

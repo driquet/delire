@@ -4,7 +4,7 @@
   {% if last_call %}<input type="hidden" name="last_call" value="true">{% endif %}
   {% if undo %}
   <input type="hidden" name="undo" value="true">
-  <span class="archived">{{ ctx.t("item-archived") }}</span>
+  <span class="archived">{{ archived }}</span>
   <button class="done" name="status" value="unread">{{ ctx.t("item-undo") }}</button>
   {#- Removes the card after a few seconds. `delete` ignores the answer: any cheap 200 does.
       Undo swaps this form out first, and htmx skips requests from detached elements. #}

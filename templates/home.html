@@ -119,6 +119,7 @@
 {% if last_call && cards.len() > 1 %}
 <form class="form-actions" id="last-call" method="post" action="/last-call">
   <input type="hidden" name="csrf" value="{{ ctx.csrf }}">
+  <input type="hidden" name="list" value="{{ query.list }}">
   <input type="hidden" name="back" value="{{ back }}">
   {% if snooze_all %}<button name="action" value="snooze">{{ ctx.t("last-call-snooze-all") }}</button>{% endif %}
   <button type="button" popovertarget="archive-all">{{ ctx.t("last-call-archive-all") }}</button>

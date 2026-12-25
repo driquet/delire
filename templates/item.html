@@ -15,6 +15,7 @@
       <div><dt>{{ ctx.t("item-added-by") }}</dt> <dd>{{ added_by }}</dd></div>
       <div><dt>{{ ctx.t("item-added-on") }}</dt> <dd>{{ ctx.time(card.item.created_at) }}</dd></div>
       <div><dt>{{ ctx.t("field-list") }}</dt> <dd>{{ list }}</dd></div>
+      {% if !copies.is_empty() %}<div><dt>{{ ctx.t("item-copies") }}</dt> <dd>{% for (list, id) in copies %}{% if !loop.first %}, {% endif %}<a href="/items/{{ id }}">{{ list }}</a>{% endfor %}</dd></div>{% endif %}
       {% if let Some(date) = expires_on %}<div><dt>{{ ctx.t("item-expires-on") }}</dt> <dd>{{ date }}{% if let Some(snoozed) = card.snoozed %} · {{ snoozed }}{% endif %}</dd></div>{% endif %}
     </dl>
   </div>
@@ -62,6 +63,7 @@
       <button formaction="/items/{{ id }}/status" name="status" value="unread">{{ ctx.t("item-unarchive") }}</button>
       {% endif %}
     </div>
+    {% if !copies.is_empty() %}<p class="hint">{{ ctx.t("item-copies-hint") }}</p>{% endif %}
   </form>
 </section>
 {#- Alone on the list, the members' states are only mine, shown above. -#}

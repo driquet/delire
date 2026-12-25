@@ -21,6 +21,8 @@ You need the délire MCP tools: `list_lists`, `add_item`, `list_items`, `get_ite
    - `low`: nice to have.
 5. Reuse tags the list already has.
 
+The same link can go in several lists if it fits each. Someone who is on them sees it once, and marks it read or stars it in all of them at once.
+
 `created: false` means the list already has the item. Do not retry. If it matters more now, raise its importance with `update_item`.
 
 ## Look something up

@@ -337,6 +337,70 @@ impl ItemView {
     }
 }
 
+/// What a search gives: each item, or each link once.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Per {
+    /// The API, which works within one list, and whatever counts items.
+    Item,
+    /// The pages. A link in several of my lists is one item in each: its copies. Over all lists
+    /// they make one card.
+    Link,
+}
+
+/// An item that a search found.
+struct Found {
+    view: ItemView,
+    /// The adder's display name.
+    adder: Option<String>,
+    /// How long until it leaves my queue, with its last copy if it is a link; None for must, or once
+    /// archived.
+    left: Option<SignedDuration>,
+    /// Its rank ([`ItemView::score`]).
+    score: f64,
+}
+
+/// Gives the copies of each link what is the link's, over all my lists: it is starred if a copy is,
+/// and leaves my queue with the last of its unread copies, never if one is must.
+fn share(found: &mut [Found]) {
+    const NEVER: SignedDuration = SignedDuration::MAX;
+    let mut links: HashMap<String, (bool, SignedDuration)> = HashMap::new();
+    for f in found.iter() {
+        let url = f.view.item.canonical_url.clone();
+        let (favourite, left) = links.entry(url).or_insert((false, SignedDuration::MIN));
+        *favourite |= f.view.favourite;
+        if f.view.status == Status::Unread {
+            *left = f.left.unwrap_or(NEVER).max(*left);
+        }
+    }
+    for f in found {
+        let (favourite, left) = links[&f.view.item.canonical_url];
+        f.view.favourite = favourite;
+        if f.view.status == Status::Unread {
+            f.left = Some(left).filter(|left| *left != NEVER);
+        }
+    }
+}
+
+/// Keeps one copy of each link, where the first one is: that one, or an unread one if it is
+/// archived. It has the best score of all.
+fn merge(found: Vec<Found>) -> Vec<Found> {
+    let mut places: HashMap<String, usize> = HashMap::new();
+    let mut links: Vec<Found> = Vec::new();
+    for copy in found {
+        let Some(&i) = places.get(&copy.view.item.canonical_url) else {
+            places.insert(copy.view.item.canonical_url.clone(), links.len());
+            links.push(copy);
+            continue;
+        };
+        let score = links[i].score.max(copy.score);
+        if (links[i].view.status, copy.view.status) == (Status::Archived, Status::Unread) {
+            links[i] = copy;
+        }
+        links[i].score = score;
+    }
+    links
+}
+
 /// An item row joined with one user's membership of its list and status row.
 #[derive(sqlx::FromRow)]
 struct ItemRow {
@@ -568,16 +632,12 @@ fn is_new(item: &Item, seen: Option<&str>, me: &str) -> bool {
 }
 
 impl Filter {
-    /// Whether every term holds for `view`, added by someone named `adder`, as `me` sees it with my
-    /// previous visit `seen`, at `now`.
-    fn keeps(
-        &self,
-        view: &ItemView,
-        adder: Option<&str>,
-        seen: Option<&str>,
-        me: &str,
-        now: Timestamp,
-    ) -> bool {
+    /// Whether every term holds for `found`, as `me` sees it with my previous visit `seen`, at
+    /// `now`.
+    fn keeps(&self, found: &Found, seen: Option<&str>, me: &str, now: Timestamp) -> bool {
+        let Found {
+            view, adder, left, ..
+        } = found;
         let item = &view.item;
         let age = || now.duration_since(parse_time(&item.created_at));
         let contains = |field: &str, s: &str| field.to_lowercase().contains(s);
@@ -596,11 +656,11 @@ impl Filter {
                 Word::Title(s) => contains(&item.title, s),
                 Word::Url(s) => contains(&item.url, s),
                 Word::Source(s) => item.source.as_deref().is_some_and(|f| contains(f, s)),
-                Word::By(s) => adder.is_some_and(|a| contains(a, s)),
+                Word::By(s) => adder.as_deref().is_some_and(|a| contains(a, s)),
                 Word::Newer(d) => age() < *d,
                 Word::Older(d) => age() > *d,
-                Word::Sooner(d) => view.left(now).is_some_and(|left| left < *d),
-                Word::Later(d) => view.left(now).is_some_and(|left| left > *d),
+                Word::Sooner(d) => left.is_some_and(|left| left < *d),
+                Word::Later(d) => left.is_some_and(|left| left > *d),
                 Word::Shorter(n) => item.read_minutes.is_some_and(|m| m < *n),
                 Word::Longer(n) => item.read_minutes.is_some_and(|m| m > *n),
                 Word::Text(s) => [&item.title, &item.url]
@@ -1104,17 +1164,19 @@ async fn previous_visit(
         .await
 }
 
-/// The items of `list_id`, or of all `user_id`'s lists, as they see them, filtered and sorted,
-/// each with its list's name.
+/// The items of `list_id`, or of all `user_id`'s lists, as they see them, filtered and sorted. Over
+/// all lists with [`Per::Link`], a link is there once if one of its copies passes the filter: the
+/// copy that comes first in the sort, so that the best one gives it its place.
 // Loads the whole lists and filters and sorts them in memory; move the filters to
 // SQL and page if lists reach thousands of items.
 async fn items_for(
     conn: &mut SqliteConnection,
     user_id: &str,
     list_id: Option<&str>,
+    per: Per,
     filter: &Filter,
     now: Timestamp,
-) -> sqlx::Result<Vec<(ItemView, String)>> {
+) -> sqlx::Result<Vec<Found>> {
     // Whole seconds, like stored timestamps, so the text comparison holds.
     let since = filter
         .updated_since
@@ -1139,54 +1201,65 @@ async fn items_for(
     .bind(SqlJson(expired))
     .fetch_all(&mut *conn)
     .await?;
-    let mut views: Vec<(ItemView, String)> = rows
+    let mut found: Vec<Found> = rows
         .into_iter()
-        .filter_map(|row| {
-            let (name, adder) = (row.list_name.clone(), row.adder.clone());
+        .map(|mut row| {
+            let adder = row.adder.take();
             let view = row.view(&breaks, now);
-            let keep = filter.keeps(&view, adder.as_deref(), seen.as_deref(), user_id, now);
-            keep.then_some((view, name))
+            Found {
+                left: view.left(now),
+                score: view.score(resume),
+                view,
+                adder,
+            }
         })
         .collect();
+    let links = per == Per::Link && list_id.is_none();
+    if links {
+        share(&mut found);
+    }
+    found.retain(|f| filter.keeps(f, seen.as_deref(), user_id, now));
     // Stable, so ties stay newest first.
     match filter.sort {
-        Sort::Score => views.sort_by(|(a, _), (b, _)| b.score(resume).total_cmp(&a.score(resume))),
-        Sort::Importance => views.sort_by(|(a, _), (b, _)| {
-            let key = |v: &ItemView| (v.item.importance.weight(), v.score(resume));
+        Sort::Score => found.sort_by(|a, b| b.score.total_cmp(&a.score)),
+        Sort::Importance => found.sort_by(|a, b| {
+            let key = |f: &Found| (f.view.item.importance.weight(), f.score);
             key(b).partial_cmp(&key(a)).expect("finite")
         }),
         Sort::Date => {}
         // RFC 3339 in UTC to the second, so the text sorts by time; None sorts last.
-        Sort::Archived => views.sort_by(|(a, _), (b, _)| b.archived_at.cmp(&a.archived_at)),
-        Sort::Expires => views.sort_by_key(|(v, _)| v.left(now).unwrap_or(SignedDuration::MAX)),
+        Sort::Archived => found.sort_by(|a, b| b.view.archived_at.cmp(&a.view.archived_at)),
+        Sort::Expires => found.sort_by_key(|f| f.left.unwrap_or(SignedDuration::MAX)),
+    }
+    if links {
+        found = merge(found);
     }
     if let Some(minutes) = filter.fits {
-        fit(&mut views, minutes, resume);
+        fit(&mut found, minutes);
     }
-    Ok(views)
+    Ok(found)
 }
 
 /// Keeps what to read in `minutes`, in the order given: from the best score down, whatever fits
-/// in the time left. Items without a length go. `resume` is as in [`ItemView::score`].
-fn fit(views: &mut Vec<(ItemView, String)>, minutes: i64, resume: Timestamp) {
-    let mut ranked: Vec<usize> = (0..views.len()).collect();
+/// in the time left. Items without a length go.
+fn fit(found: &mut Vec<Found>, minutes: i64) {
+    let mut ranked: Vec<usize> = (0..found.len()).collect();
     ranked.sort_by(|&a, &b| {
-        let (a, b) = (&views[a].0, &views[b].0);
-        let newest = || (&b.item.created_at, &b.item.id).cmp(&(&a.item.created_at, &a.item.id));
-        b.score(resume)
-            .total_cmp(&a.score(resume))
-            .then_with(newest)
+        let (a, b) = (&found[a], &found[b]);
+        let (x, y) = (&a.view.item, &b.view.item);
+        let newest = || (&y.created_at, &y.id).cmp(&(&x.created_at, &x.id));
+        b.score.total_cmp(&a.score).then_with(newest)
     });
     let mut left = minutes;
-    let mut fits = vec![false; views.len()];
+    let mut fits = vec![false; found.len()];
     for i in ranked {
-        if let Some(m) = views[i].0.item.read_minutes.filter(|m| *m <= left) {
+        if let Some(m) = found[i].view.item.read_minutes.filter(|m| *m <= left) {
             left -= m;
             fits[i] = true;
         }
     }
     let mut fits = fits.into_iter();
-    views.retain(|_| fits.next().expect("one for each"));
+    found.retain(|_| fits.next().expect("one for each"));
 }
 
 /// The items of `list_id` that expired for one of its members after `since`.
@@ -1221,23 +1294,26 @@ pub(crate) async fn all(
     user_id: &str,
     now: Timestamp,
 ) -> sqlx::Result<Vec<ItemView>> {
-    let items = items_for(&mut *db.acquire().await?, user_id, None, &search(""), now).await?;
-    Ok(items.into_iter().map(|(view, _)| view).collect())
+    let mut conn = db.acquire().await?;
+    let items = items_for(&mut conn, user_id, None, Per::Item, &search(""), now).await?;
+    Ok(items.into_iter().map(|f| f.view).collect())
 }
 
-/// The sidebar of `user_id`: their lists, each with its unread count.
+/// The sidebar of `user_id`: their lists, each with its unread count. A link in two lists counts in
+/// each.
 pub async fn nav(state: &AppState, user_id: &str, here: String) -> sqlx::Result<Nav> {
     let mut counts: HashMap<String, usize> = HashMap::new();
-    for (view, _) in items_for(
+    for found in items_for(
         &mut *state.db.acquire().await?,
         user_id,
         None,
+        Per::Item,
         &search("is:unread"),
         state.clock.now(),
     )
     .await?
     {
-        *counts.entry(view.item.list_id).or_default() += 1;
+        *counts.entry(found.view.item.list_id).or_default() += 1;
     }
     let lists = my_lists(&state.db, user_id)
         .await?
@@ -1250,7 +1326,7 @@ pub async fn nav(state: &AppState, user_id: &str, here: String) -> sqlx::Result<
     Ok(Nav { lists, here })
 }
 
-/// A tag on items in my lists, and on how many.
+/// A tag on items in my lists, and on how many: a URL that several lists have counts once.
 #[derive(Debug, Serialize, ToSchema, sqlx::FromRow)]
 pub struct TagCount {
     pub tag: String,
@@ -1260,7 +1336,7 @@ pub struct TagCount {
 /// Every tag on items in `user_id`'s lists, most used first.
 async fn my_tags(db: &SqlitePool, user_id: &str) -> sqlx::Result<Vec<TagCount>> {
     sqlx::query_as(
-        "SELECT j.value AS tag, COUNT(*) AS count FROM items \
+        "SELECT j.value AS tag, COUNT(DISTINCT items.canonical_url) AS count FROM items \
          JOIN memberships m ON m.list_id = items.list_id AND m.user_id = ? \
          JOIN json_each(items.tags) j GROUP BY j.value ORDER BY count DESC, tag",
     )
@@ -1393,6 +1469,69 @@ async fn set_status(
     .await?;
     tracing::debug!(item = item.id, ?status, ?reason, "status set");
     Ok(Ok(true))
+}
+
+/// The items with this canonical URL in `user_id`'s lists, as they see them, each with its list's
+/// name, by name.
+async fn copies(
+    conn: &mut SqliteConnection,
+    user_id: &str,
+    canonical_url: &str,
+    now: Timestamp,
+) -> sqlx::Result<Vec<(ItemView, String)>> {
+    let breaks = Breaks::of(&mut *conn, user_id).await?;
+    let rows: Vec<ItemRow> = sqlx::query_as(select_rows!(
+        "WHERE items.canonical_url = ?2 ORDER BY l.name, items.id"
+    ))
+    .bind(user_id)
+    .bind(canonical_url)
+    .fetch_all(conn)
+    .await?;
+    let copies = rows.into_iter().map(|mut row| {
+        let list = std::mem::take(&mut row.list_name);
+        (row.view(&breaks, now), list)
+    });
+    Ok(copies.collect())
+}
+
+/// [`set_status`] on `item` and on its copies in `user_id`'s other lists, so that a link is answered
+/// once. Archiving and snoozing take along the copies still in my queue: one archived before keeps
+/// its reason and date. Unarchiving, or `undo`, takes those archived with the item, by the same
+/// click, or for an expired item those expired as well. Gives the ids of what changed. A refusal is about `item`:
+/// a must copy ignores a snooze.
+async fn answer(
+    conn: &mut SqliteConnection,
+    item: &Item,
+    user_id: &str,
+    reason: Option<Reason>,
+    undo: bool,
+    now: Timestamp,
+) -> anyhow::Result<std::result::Result<Vec<String>, &'static str>> {
+    let copies = copies(&mut *conn, user_id, &item.canonical_url, now).await?;
+    let mut changed = Vec::new();
+    // None if I just lost its list.
+    let Some((asked, _)) = copies.iter().find(|(v, _)| v.item.id == item.id) else {
+        return Ok(Ok(changed));
+    };
+    for (copy, _) in &copies {
+        let itself = copy.item.id == item.id;
+        let along = match (reason, asked.reason) {
+            (None, Some(Reason::Expired)) => copy.reason == asked.reason,
+            (None, Some(_)) => {
+                (copy.reason, &copy.archived_at) == (asked.reason, &asked.archived_at)
+            }
+            _ => copy.status == Status::Unread,
+        };
+        if !itself && !along {
+            continue;
+        }
+        match set_status(&mut *conn, &copy.item, user_id, reason, undo, now).await? {
+            Ok(true) => changed.push(copy.item.id.clone()),
+            Err(key) if itself => return Ok(Err(key)),
+            _ => {}
+        }
+    }
+    Ok(Ok(changed))
 }
 
 /// Applies `user_id`'s `patch` to `item` and stores it. The error is the status to answer and
@@ -1704,7 +1843,7 @@ async fn states(
 
 /// Stars or unstars `item_id` for `user_id`. An unchanged value changes nothing.
 async fn set_favourite(
-    db: &SqlitePool,
+    db: impl SqliteExecutor<'_>,
     item_id: &str,
     user_id: &str,
     favourite: bool,
@@ -1804,12 +1943,13 @@ pub async fn list_items(
         &mut *state.db.acquire().await?,
         &user.id,
         Some(&list_id),
+        Per::Item,
         &filter,
         now,
     )
     .await?
     .into_iter()
-    .map(|(view, _)| view);
+    .map(|f| f.view);
     if !filter.states {
         return Ok((as_of, Json(items.collect::<Vec<_>>())).into_response());
     }
@@ -1953,7 +2093,8 @@ pub struct FavouriteChange {
     pub favourite: bool,
 }
 
-/// Star or unstar an item for me, whatever its status. Every member sees it.
+/// Star or unstar an item for me, whatever its status. Every member sees it. Only this item: the web
+/// pages do it in each of my lists that has the URL.
 #[utoipa::path(put, path = "/api/v1/items/{id}/favourite", tag = "items",
     params(("id" = String, Path, description = "Item id")),
     request_body = FavouriteChange,
@@ -2033,7 +2174,7 @@ pub struct StatusChange {
 /// Set my status on an item. Archiving takes it out of my queue; `unread` puts an archived item
 /// back (unarchive), or keeps an unread one (snooze), with a fresh deadline. A snooze that would
 /// push the deadline by less than an hour changes nothing. Must items have no deadline: snoozing
-/// one is refused.
+/// one is refused. Only this item changes: the web pages do it in each of my lists that has the URL.
 #[utoipa::path(put, path = "/api/v1/items/{id}/status", tag = "items",
     params(("id" = String, Path, description = "Item id")),
     request_body = StatusChange,
@@ -2275,7 +2416,7 @@ struct Card {
     /// Mine.
     status: Status,
     reason: Option<Reason>,
-    /// Source, and reading time or a video's length.
+    /// Source, reading time or a video's length, and lists.
     meta: String,
     /// The time left, short ("3 d") and long ("expires in 3 days"), while it can expire.
     countdown: Option<(String, String)>,
@@ -2325,19 +2466,19 @@ const OFTEN: i64 = 3;
 const EXCERPT: usize = 140;
 
 impl Card {
-    /// `list` is the list's name, shown when cards from several lists are mixed; `resume` is when
-    /// my times to live run again ([`Breaks::resume`]).
+    /// `left` is the time left ([`Found`]); `lists` names the lists, when cards from several are
+    /// mixed, or the others that have the link; `new` is as in [`is_new`]; `resume` is when my
+    /// times to live run again ([`Breaks::resume`]).
     fn new(
         view: ItemView,
-        list: Option<String>,
+        left: Option<SignedDuration>,
+        lists: Option<String>,
+        new: bool,
         ctx: &Ctx,
         now: Timestamp,
         resume: Timestamp,
-        seen: Option<&str>,
-        me: &str,
     ) -> Self {
         let lang = ctx.lang;
-        let left = view.left(now);
         let ItemView {
             item,
             status,
@@ -2347,7 +2488,7 @@ impl Card {
             snoozes,
             ..
         } = view;
-        let mut meta: Vec<String> = list.into_iter().chain(item.source.clone()).collect();
+        let mut meta: Vec<String> = item.source.iter().cloned().collect();
         if let Some(m) = item.read_minutes {
             let key = match is_video(item.kind, &item.canonical_url) {
                 true => "video-minutes",
@@ -2355,6 +2496,8 @@ impl Card {
             };
             meta.push(lang.t_n(key, m));
         }
+        // Last, as they can be long and a row of the dense list cuts the end.
+        meta.extend(lists);
         let gives = match ctx.instance.snooze_days {
             Some(days) => Some(SignedDuration::from_hours(24 * days)),
             None => item.ttl(),
@@ -2372,7 +2515,6 @@ impl Card {
             let (short, long, n) = countdown(left);
             (lang.t_n(short, n), lang.t_n(long, n))
         });
-        let new = is_new(&item, seen, me);
         let tags = item
             .tags
             .iter()
@@ -2513,13 +2655,13 @@ struct HomePage {
 /// The minutes offered to read in; the search takes any number.
 const TIMES: [i64; 4] = [5, 10, 20, 40];
 
-/// The Unread summary of `queue`, my unread items (in `list_id` if picked): how many, how many
-/// expire soon, and how many I archived as read in the last 7.
+/// The Unread summary of `queue`, my unread links (or items, in `list_id` if picked): how many,
+/// how many expire soon, and how many I archived as read in the last 7.
 async fn summary(
     state: &AppState,
     user_id: &str,
     list_id: Option<&str>,
-    queue: &[(ItemView, String)],
+    queue: &[Found],
     lang: Lang,
     now: Timestamp,
 ) -> sqlx::Result<Vec<(String, Option<String>)>> {
@@ -2528,7 +2670,7 @@ async fn summary(
     let last_call = search(LAST_CALL);
     let expiring = queue
         .iter()
-        .filter(|(v, _)| last_call.keeps(v, None, None, user_id, now))
+        .filter(|f| last_call.keeps(f, None, user_id, now))
         .count();
     let href = (expiring > 0).then(|| {
         let list = list_id.map(|l| format!("&list={}", encode(l)));
@@ -2539,17 +2681,20 @@ async fn summary(
         &mut *state.db.acquire().await?,
         user_id,
         list_id,
-        &search("reason:read"),
+        Per::Link,
+        // So that a link counts by the copy I read last.
+        &Filter {
+            sort: Sort::Archived,
+            ..search("reason:read")
+        },
         now,
     )
-    .await?
-    .iter()
-    .filter(|(v, _)| {
-        v.archived_at
-            .as_deref()
-            .is_some_and(|a| parse_time(a) > now - week)
-    })
-    .count();
+    .await?;
+    let this_week = |at: &str| parse_time(at) > now - week;
+    let read = read
+        .iter()
+        .filter(|f| f.view.archived_at.as_deref().is_some_and(this_week))
+        .count();
     Ok(vec![
         (lang.t_n("summary-unread", queue.len() as i64), None),
         (lang.t_n("summary-expiring", expiring as i64), href),
@@ -2566,6 +2711,27 @@ struct EditPage {
     /// The lists it can move to, its own included.
     writable: Vec<ListView>,
     error: Option<&'static str>,
+}
+
+/// Lists, each with its id and name.
+type Lists = Vec<(String, String)>;
+
+/// The canonical URLs in `user_id`'s lists, each with the ids and names of the lists that have it,
+/// by name.
+async fn links(db: &SqlitePool, user_id: &str) -> sqlx::Result<HashMap<String, Lists>> {
+    let rows: Vec<(String, SqlJson<Lists>)> = sqlx::query_as(
+        "SELECT items.canonical_url, json_group_array(json_array(l.id, l.name) ORDER BY l.name) FROM items \
+         JOIN memberships m ON m.list_id = items.list_id AND m.user_id = ? \
+         JOIN lists l ON l.id = items.list_id \
+         GROUP BY items.canonical_url",
+    )
+    .bind(user_id)
+    .fetch_all(db)
+    .await?;
+    Ok(rows
+        .into_iter()
+        .map(|(url, lists)| (url, lists.0))
+        .collect())
 }
 
 /// The lists `user_id` can add items to, the default one first.
@@ -2612,6 +2778,7 @@ async fn home_page(
         &mut *state.db.acquire().await?,
         &user.id,
         picked,
+        Per::Link,
         &filter,
         now,
     )
@@ -2624,10 +2791,11 @@ async fn home_page(
     };
     let summary = match page {
         _ if let Some(minutes) = fits => {
-            let unknown = views.iter().filter(|(v, _)| v.item.read_minutes.is_none());
+            let unknown = views.iter().filter(|f| f.view.item.read_minutes.is_none());
             let unknown = unknown.count() as i64;
-            fit(&mut views, minutes, resume);
-            let taken: i64 = views.iter().filter_map(|(v, _)| v.item.read_minutes).sum();
+            fit(&mut views, minutes);
+            let taken = views.iter().filter_map(|f| f.view.item.read_minutes);
+            let taken: i64 = taken.sum();
             let (taken, minutes) = (taken.to_string(), minutes.to_string());
             let args = [("taken", taken.as_str()), ("minutes", minutes.as_str())];
             let mut parts = vec![(ctx.lang.t_args("fits-taken", &args), None)];
@@ -2642,11 +2810,26 @@ async fn home_page(
         }
         _ => Vec::new(),
     };
+    let links = links(&state.db, &user.id).await?;
     let cards = views
         .into_iter()
-        .map(|(view, name)| {
-            let list = named.then_some(name);
-            Card::new(view, list, &ctx, now, resume, seen.as_deref(), &user.id)
+        .map(|found| {
+            let Found { view, left, .. } = found;
+            let names: Vec<&str> = links
+                .get(&view.item.canonical_url)
+                .into_iter()
+                .flatten()
+                .filter(|(id, _)| Some(id.as_str()) != picked)
+                .map(|(_, name)| name.as_str())
+                .collect();
+            let names = names.join(", ");
+            let lists = match picked {
+                None => named.then_some(names),
+                Some(_) => (!names.is_empty())
+                    .then(|| ctx.lang.t_args("item-also-in", &[("lists", &*names)])),
+            };
+            let new = is_new(&view.item, seen.as_deref(), &user.id);
+            Card::new(view, left, lists, new, &ctx, now, resume)
         })
         .collect::<Vec<_>>();
     // Items are only removed by hand (ADR 0004): none in my lists means none added yet.
@@ -2767,7 +2950,7 @@ pub struct RandomQuery {
     list: String,
 }
 
-/// A random item of my queue, of one list if picked; back to that queue if it is empty.
+/// A random link of my queue, of one list if picked; back to that queue if it is empty.
 pub async fn random(
     State(state): State<AppState>,
     user: User,
@@ -2778,6 +2961,7 @@ pub async fn random(
         &mut *state.db.acquire().await?,
         &user.id,
         picked,
+        Per::Link,
         &search("is:unread"),
         state.clock.now(),
     )
@@ -2788,11 +2972,12 @@ pub async fn random(
         ));
     }
     let pick = getrandom::u64().expect("the OS random source is available") % queue.len() as u64;
-    let (view, _) = &queue[pick as usize];
-    Ok(Redirect::to(&format!("/items/{}", view.item.id)))
+    let id = &queue[pick as usize].view.item.id;
+    Ok(Redirect::to(&format!("/items/{id}")))
 }
 
-/// Every tag on items in my lists, with how many items have it, most used first.
+/// Every tag on items in my lists, with how many items have it, most used first. A URL that several
+/// of my lists have counts once.
 #[utoipa::path(get, path = "/api/v1/tags", tag = "items",
     responses(
         (status = OK, body = Vec<TagCount>),
@@ -2953,14 +3138,17 @@ struct Actions {
     /// Done, or else Unarchive.
     unread: bool,
     back: String,
-    /// Just archived: "Archived" with Undo.
+    /// Just archived: `archived` with Undo.
     undo: bool,
+    /// "Archived", or "Archived in 2 lists".
+    archived: String,
     /// Not for me in the place of Done.
     last_call: bool,
 }
 
-/// The Done, Not for me, Unarchive, Undo and Snooze buttons, with the note next to them. From htmx, answers the buttons in their
-/// new state; otherwise goes back.
+/// The Done, Not for me, Unarchive, Undo and Snooze buttons, with the note next to them. They act on
+/// the link, in every list of mine that has it ([`answer`]), the note on this item. From htmx,
+/// answers the buttons in their new state; otherwise goes back.
 pub async fn status_form(
     State(state): State<AppState>,
     user: User,
@@ -2983,10 +3171,9 @@ pub async fn status_form(
     };
     let now = state.clock.now();
     let mut tx = db::write(&state.db).await?;
-    let set = set_status(&mut tx, &item, &user.id, reason, form.undo, now).await?;
-    if set.is_err() {
+    let Ok(changed) = answer(&mut tx, &item, &user.id, reason, form.undo, now).await? else {
         return Ok(StatusCode::UNPROCESSABLE_ENTITY.into_response());
-    }
+    };
     if let Some(note) = new_note {
         set_note(&mut *tx, &item.id, &user.id, note, now).await?;
     }
@@ -2994,9 +3181,16 @@ pub async fn status_form(
     if !headers.contains_key("hx-request") {
         return Ok(Redirect::to(back(&form.back)).into_response());
     }
+    let archived = match changed.len() {
+        0 | 1 => ctx.t("item-archived"),
+        n => ctx.lang.t_n("item-archived-in", n as i64),
+    };
     Ok(render(Actions {
         ctx,
-        id: item.id,
+        archived,
+        // One that this click archived, for Undo to find the others by: on a page left open, the
+        // item itself may have been archived before.
+        id: changed.into_iter().next().unwrap_or(item.id),
         unread: true,
         back: back(&form.back).into(),
         undo: reason.is_some(),
@@ -3004,10 +3198,10 @@ pub async fn status_form(
     }))
 }
 
-/// Snooze all (`action=snooze`) and Archive all (`action=archive`) on Last call, for the
-/// items of the page, each an `id`. Only those still expiring soon for me count: what was
-/// archived or snoozed since the page was loaded stays as it is, and what the page did not show is
-/// not touched.
+/// Snooze all (`action=snooze`) and Archive all (`action=archive`) on Last call, for the links of
+/// the page ([`answer`]), each a canonical `url`, on the `list` picked if any. Only links still on
+/// that page count: what was archived or snoozed since it was loaded stays as it is, and what it
+/// did not show is not touched.
 pub async fn last_call_form(
     State(state): State<AppState>,
     user: User,
@@ -3031,14 +3225,21 @@ pub async fn last_call_form(
         ),
         _ => return Ok(StatusCode::UNPROCESSABLE_ENTITY.into_response()),
     };
-    let ids = fields.iter().filter(|(k, _)| k == "id");
-    let ids: HashSet<&str> = ids.map(|(_, id)| id.as_str()).collect();
+    // Not the items' ids: the copy that the page showed may have left my queue since.
+    let shown = fields.iter().filter(|(k, _)| k == "url");
+    let shown: HashSet<&str> = shown.map(|(_, url)| url.as_str()).collect();
     let now = state.clock.now();
     let mut tx = db::write(&state.db).await?;
     let mut changed = 0;
-    for (view, _) in items_for(&mut tx, &user.id, None, &search(LAST_CALL), now).await? {
-        if ids.contains(view.item.id.as_str())
-            && set_status(&mut tx, &view.item, &user.id, reason, false, now).await? == Ok(true)
+    // Only my lists are searched, whatever was sent.
+    let picked = Some(field("list")).filter(|l| !l.is_empty());
+    let last_call = search(LAST_CALL);
+    for Found { view, .. } in
+        items_for(&mut tx, &user.id, picked, Per::Link, &last_call, now).await?
+    {
+        if shown.contains(view.item.canonical_url.as_str())
+            && let Ok(copies) = answer(&mut tx, &view.item, &user.id, reason, false, now).await?
+            && !copies.is_empty()
         {
             changed += 1;
         }
@@ -3070,7 +3271,8 @@ struct Star {
     detail: bool,
 }
 
-/// The star. From htmx, answers the star in its new state; otherwise goes back.
+/// The star, of the link: in every list of mine that has it. From htmx, answers the star in its new
+/// state; otherwise goes back.
 pub async fn favourite_form(
     State(state): State<AppState>,
     user: User,
@@ -3086,7 +3288,11 @@ pub async fn favourite_form(
         return Ok(StatusCode::NOT_FOUND.into_response());
     };
     let now = state.clock.now();
-    set_favourite(&state.db, &item.id, &user.id, form.favourite, now).await?;
+    let mut tx = db::write(&state.db).await?;
+    for (copy, _) in copies(&mut tx, &user.id, &item.canonical_url, now).await? {
+        set_favourite(&mut *tx, &copy.item.id, &user.id, form.favourite, now).await?;
+    }
+    tx.commit().await?;
     if !headers.contains_key("hx-request") {
         return Ok(Redirect::to(back(&form.back)).into_response());
     }
@@ -3296,6 +3502,8 @@ struct ItemPage {
     back: String,
     /// Its list's name.
     list: String,
+    /// My other lists that have the link, each with the id of its item there.
+    copies: Vec<(String, String)>,
     /// The adder's display name, or "a deleted user".
     added_by: String,
     /// My deadline's date, while it is in my queue.
@@ -3330,6 +3538,18 @@ async fn show_item(state: &AppState, user: &User, ctx: Ctx, id: &str, refreshed:
     .bind(&item.id)
     .fetch_one(&state.db)
     .await?;
+    let copies = copies(
+        &mut *state.db.acquire().await?,
+        &user.id,
+        &item.canonical_url,
+        now,
+    )
+    .await?
+    .into_iter()
+    .filter(|(copy, _)| copy.item.id != item.id)
+    .map(|(copy, list)| (list, copy.item.id))
+    .collect();
+    let left = view.left(now);
     let expires_on = view
         .deadline
         .as_deref()
@@ -3344,7 +3564,8 @@ async fn show_item(state: &AppState, user: &User, ctx: Ctx, id: &str, refreshed:
     let page = ItemPage {
         why_by,
         back: format!("/items/{}", view.item.id),
-        card: Card::new(view, None, &ctx, now, resume, None, &user.id),
+        card: Card::new(view, left, None, false, &ctx, now, resume),
+        copies,
         editor: member.permission >= Permission::Editor,
         refreshed,
         writable: writable_lists(&state.db, &user.id).await?,

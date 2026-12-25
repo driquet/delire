@@ -3110,30 +3110,36 @@ async fn last_call_acts_on_all_the_items_it_showed() {
 
     let uri = format!("/?q=expires:%3C3d&list={list}");
     let page = bob.get(&uri).await.body;
-    for id in &ids {
-        let field = format!(r#"<input type="hidden" name="id" value="{id}" form="last-call">"#);
-        assert!(page.contains(&field));
-    }
+    assert_eq!(
+        last_call_urls(&page).len(),
+        ids.len(),
+        "each card sends its link"
+    );
     assert!(page.contains("Snooze all") && page.contains(r#"popovertarget="archive-all""#));
 
     // Since then, elsewhere: one snoozed, one done.
     bob.set_status(snoozed, "unread").await;
     bob.set_status(done, "read").await;
-    let form = |action: &'static str, ids: &[&String]| -> Vec<(String, String)> {
-        let ids = ids.iter().map(|id| ("id".into(), id.to_string()));
+    let form = |action: &'static str, titles: &[&str]| -> Vec<(String, String)> {
+        let urls = titles
+            .iter()
+            .map(|t| ("url".into(), format!("https://example.org/{t}")));
         [("action", action), ("back", &uri)]
             .map(|(k, v)| (k.to_owned(), v.to_owned()))
             .into_iter()
-            .chain(ids)
+            .chain(urls)
             .collect()
     };
-    let sent = form("archive", &[a, b, snoozed, done, &fresh, &"nope".into()]);
+    let sent = form("archive", &["A", "B", "Snoozed", "Done", "Fresh", "nope"]);
     let sent: Vec<(&str, &str)> = sent.iter().map(|(k, v)| (&**k, &**v)).collect();
     // Without the token, or with another action, nothing happens.
     let res = bob.post_raw("/last-call", &sent).await;
     assert_eq!(res.status, StatusCode::FORBIDDEN);
     let res = bob
-        .post("/last-call", &[("action", "delete"), ("id", a)])
+        .post(
+            "/last-call",
+            &[("action", "delete"), ("url", "https://example.org/A")],
+        )
         .await;
     assert_eq!(res.status, StatusCode::UNPROCESSABLE_ENTITY);
     assert_eq!(bob.item(a).await["status"], "unread");
@@ -3158,7 +3164,7 @@ async fn last_call_acts_on_all_the_items_it_showed() {
     }
 
     // Snooze all. An item of a list I am not on is left alone.
-    let sent = form("snooze", &[a, unseen, &private]);
+    let sent = form("snooze", &["A", "Unseen", "Private"]);
     let sent: Vec<(&str, &str)> = sent.iter().map(|(k, v)| (&**k, &**v)).collect();
     alice.post("/last-call", &sent).await;
     assert!(alice.get("/").await.body.contains("2 items snoozed."));
@@ -3175,6 +3181,481 @@ async fn last_call_acts_on_all_the_items_it_showed() {
     alice.post("/last-call", &sent).await;
     assert!(alice.get("/").await.body.contains("Nothing changed."));
     assert_eq!(alice.item(a).await["snoozes"], 1);
+}
+
+/// The links that Snooze all and Archive all send, as a browser reads them on the page.
+fn last_call_urls(page: &str) -> Vec<String> {
+    page.split(r#"<input type="hidden" name="url" value=""#)
+        .skip(1)
+        .map(|rest| {
+            let (value, rest) = rest.split_once('"').unwrap();
+            assert!(rest.starts_with(r#" form="last-call">"#));
+            value
+                .replace("&#39;", "'")
+                .replace("&#34;", "\"")
+                .replace("&#38;", "&")
+        })
+        .collect()
+}
+
+const SAME: &str = "https://example.org/same";
+
+/// Adds to `list` an item with the same URL each time, unless `item` has one, and gives its id.
+async fn copy(who: &mut Browser, list: &str, title: &str, item: Value) -> String {
+    let mut new = json!({"url": SAME, "title": title, "read_minutes": 5});
+    new.as_object_mut()
+        .unwrap()
+        .extend(item.as_object().unwrap().clone());
+    let res = who.add_item(list, new).await;
+    assert_eq!(res.status, StatusCode::CREATED);
+    id(&res.json())
+}
+
+/// Alice with the lists Reading, Work and Papers, and their ids.
+async fn three_lists(app: &Router, state: &AppState) -> (Browser, [String; 3]) {
+    let mut alice = setup(app).await;
+    let reading = default_list(state, "alice").await;
+    let work = alice.create_list(json!({"name": "Work"})).await;
+    let papers = alice.create_list(json!({"name": "Papers"})).await;
+    (alice, [reading, work, papers])
+}
+
+#[tokio::test]
+async fn a_link_in_several_lists_shows_once() {
+    let state = state(Config::default()).await;
+    let app = router(state.clone());
+    let (mut alice, [reading, work, papers]) = three_lists(&app, &state).await;
+    copy(
+        &mut alice,
+        &reading,
+        "Low",
+        json!({"importance": "low", "tags": ["x"]}),
+    )
+    .await;
+    add(&mut alice, &reading, "Other", "normal").await;
+    // Tracking parameters aside, the same address.
+    let url = "https://example.org/same?utm_source=x";
+    let high = json!({"importance": "high", "url": url, "tags": ["x", "y"]});
+    let high = copy(&mut alice, &work, "High", high).await;
+    copy(&mut alice, &papers, "Third", json!({"importance": "low"})).await;
+    // Not one of her lists: neither shown nor named.
+    let mut bob = bob(&app, &state, "L3", "owner").await;
+    copy(&mut bob, "L3", "Hidden", json!({"importance": "must"})).await;
+    sqlx::query("UPDATE lists SET name = 'Secret' WHERE id = 'L3'")
+        .execute(&state.db)
+        .await
+        .unwrap();
+
+    // The most important copy gives the rank, and the card names every list.
+    let home = alice.get("/").await.body;
+    assert_eq!(card_titles(&home), ["High", "Other"]);
+    assert!(home.contains("5\u{a0}min\u{a0}· Papers, Reading, Work<"));
+    assert!(home.contains("2 unread · 0 expire"));
+    assert!(!home.contains("Secret"));
+    // The sidebar counts each list's own.
+    assert!(home.contains(r#"<span>Reading</span> <span class="count">2</span>"#));
+    assert!(home.contains(r#"<span>Work</span> <span class="count">1</span>"#));
+    for (query, titles) in [
+        ("sort=importance", &["High", "Other"][..]),
+        // The last added.
+        ("sort=date", &["Third", "Other"]),
+        // Found by the copies that match the whole search.
+        ("q=importance:low", &["Third"]),
+        ("q=importance:low+tag:x", &["Low"]),
+        ("q=importance:low+tag:y", &[]),
+        ("q=-tag:x", &["Other", "Third"]),
+        // Counted once: 5 minutes, not 15.
+        ("q=is:unread+fits:10", &["High", "Other"]),
+        ("q=is:unread+fits:10&sort=date", &["Third", "Other"]),
+        ("q=is:unread+fits:5&sort=date", &["Third"]),
+    ] {
+        let page = alice.get(&format!("/?{query}")).await.body;
+        assert_eq!(card_titles(&page), titles, "{query}");
+    }
+    let page = alice.get("/?q=importance:low").await.body;
+    assert!(page.contains("5\u{a0}min\u{a0}· Papers, Reading, Work<"));
+    let page = alice.get("/?q=fits:10").await.body;
+    assert!(page.contains("10 of 10\u{a0}min"));
+
+    // On one list, its own items, which say where else the link is.
+    let page = alice.get(&format!("/?list={reading}")).await.body;
+    assert_eq!(card_titles(&page), ["Other", "Low"]);
+    assert_eq!(page.matches("also in Papers, Work").count(), 1);
+    // Its page leads to the others.
+    let page = alice.get(&format!("/items/{high}")).await.body;
+    assert!(page.contains("<dt>Also in</dt>") && page.contains("in every list of yours"));
+    assert_eq!(page.matches(r#"<a href="/items/"#).count(), 2);
+    // Bob, on one of them, is told nothing.
+    add_membership(&state, &work, "bob", "viewer").await;
+    let page = bob.get(&format!("/items/{high}")).await.body;
+    assert!(page.contains(">Secret</a>") && !page.contains("Papers"));
+
+    // Tags count what Browse shows.
+    let tags = alice.get("/api/v1/tags").await.json();
+    assert_eq!(
+        tags,
+        json!([{"tag": "x", "count": 1}, {"tag": "y", "count": 1}])
+    );
+    // The API works list by list.
+    assert_eq!(alice.titles(&reading, "score").await, ["Other", "Low"]);
+    let export = alice.get("/api/v1/export").await.json();
+    let lists = export["lists"].as_array().unwrap();
+    let items = lists.iter().map(|l| l["items"].as_array().unwrap().len());
+    assert_eq!(items.sum::<usize>(), 4);
+
+    // Random opens one copy of a link.
+    let gone = add(&mut alice, &reading, "Gone", "low").await;
+    alice.set_status(&gone, "read").await;
+    for _ in 0..10 {
+        let at = alice.get("/random").await.location().to_owned();
+        assert!(!at.is_empty());
+        let title = alice.item(at.strip_prefix("/items/").unwrap()).await["title"].clone();
+        assert!(title == "Third" || title == "Other", "{title}");
+    }
+}
+
+#[tokio::test]
+async fn done_archives_every_copy_and_undo_brings_back_those() {
+    let state = state(Config::default()).await;
+    let app = router(state.clone());
+    let (mut alice, [reading, work, papers]) = three_lists(&app, &state).await;
+    let minute = jiff::SignedDuration::from_secs(60);
+    let before = copy(&mut alice, &reading, "A", json!({})).await;
+    alice.set_status(&before, "read").await;
+    state.clock.advance(minute);
+    let b = copy(&mut alice, &work, "B", json!({"importance": "high"})).await;
+    let c = copy(&mut alice, &papers, "C", json!({"importance": "must"})).await;
+    let mut bob = bob(&app, &state, &work, "owner").await;
+    let theirs = id(&bob
+        .json(Method::POST, "/api/v1/lists", json!({"name": "Mine"}), true)
+        .await
+        .json());
+    let hers = copy(&mut bob, &theirs, "Hers", json!({})).await;
+    let read = alice.item(&before).await;
+
+    // From the queue, one click.
+    assert_eq!(card_titles(&alice.get("/").await.body), ["C"]);
+    let status = |id: &str| format!("/items/{id}/status");
+    let done = [("status", "archived"), ("reason", "read")];
+    let unarchive = [("status", "unread")];
+    let undo = [("status", "unread"), ("undo", "true")];
+    let deadline = alice.deadline(&b).await;
+    let res = alice.post_htmx(&status(&c), &done).await;
+    assert!(res.body.contains("Archived in 2 lists") && res.body.contains("Undo"));
+    for id in [&b, &c] {
+        assert_eq!(alice.item(id).await["reason"], "read");
+    }
+    let page = alice.get("/").await.body;
+    assert!(card_titles(&page).is_empty() && page.contains("1 read this week"));
+    // Only hers, and only in her lists.
+    assert_eq!(bob.item(&b).await["status"], "unread");
+    assert_eq!(bob.item(&hers).await["status"], "unread");
+    assert_eq!(bob.item(&b).await["states"][0]["reason"], "read");
+    // What was read before did not change, neither now nor with Undo.
+    assert_eq!(alice.item(&before).await, read);
+    let at = res.body.split(r#"action=""#).nth(1).unwrap();
+    let at = at[..at.find('"').unwrap()].to_owned();
+    state.clock.advance(minute);
+    alice.post_htmx(&at, &undo).await;
+    for id in [&b, &c] {
+        assert_eq!(alice.item(id).await["status"], "unread");
+    }
+    assert_eq!(alice.deadline(&b).await, deadline);
+    assert_eq!(alice.item(&before).await, read);
+    // Read in one list and unread in others: in both the queue and the archive.
+    assert_eq!(card_titles(&alice.get("/?q=is:archived").await.body), ["A"]);
+    // A search that finds both shows what is left to do, even if what is archived sorts first.
+    for query in ["q=", "q=&sort=archived"] {
+        let page = alice.get(&format!("/?{query}")).await.body;
+        assert_eq!(card_titles(&page), ["C"], "{query}");
+        assert!(page.contains(r#"value="read""#));
+    }
+
+    // Not for me, from the page of one list, without JavaScript; then Unarchive, days later.
+    let back = format!("/?list={work}");
+    let not = [
+        ("status", "archived"),
+        ("reason", "not_interesting"),
+        ("back", &back),
+    ];
+    assert_eq!(alice.post(&status(&b), &not).await.location(), back);
+    assert_eq!(alice.item(&c).await["reason"], "not_interesting");
+    state.clock.advance(days(3));
+    let page = alice.get("/?q=is:archived").await.body;
+    assert_eq!(card_titles(&page).len(), 1);
+    alice.post(&status(&c), &unarchive).await;
+    assert_eq!(alice.item(&b).await["status"], "unread");
+    assert_eq!(alice.item(&before).await, read);
+
+    // On a page left open, whose item was archived elsewhere: Undo is about this click.
+    alice.set_status(&c, "read").await;
+    let read = alice.item(&c).await;
+    state.clock.advance(minute);
+    let res = alice.post_htmx(&status(&c), &done).await;
+    assert!(res.body.contains(&format!(r#"action="{}""#, status(&b))));
+    alice.post_htmx(&status(&b), &undo).await;
+    assert_eq!(alice.item(&b).await["status"], "unread");
+    assert_eq!(alice.item(&c).await, read);
+
+    // Archived in the same second, but not by the same click: each has its reason.
+    alice.set_status(&b, "not_interesting").await;
+    alice.set_status(&c, "unread").await;
+    alice.set_status(&c, "read").await;
+    alice.post_htmx(&status(&c), &undo).await;
+    assert_eq!(alice.item(&c).await["status"], "unread");
+    assert_eq!(alice.item(&b).await["reason"], "not_interesting");
+
+    // Once off a list, its copy is out of reach.
+    alice.set_status(&b, "unread").await;
+    sqlx::query("DELETE FROM memberships WHERE list_id = ? AND user_id != 'bob'")
+        .bind(&work)
+        .execute(&state.db)
+        .await
+        .unwrap();
+    alice.post(&status(&c), &done).await;
+    let kept: String =
+        sqlx::query_scalar("SELECT status FROM statuses WHERE item_id = ? AND user_id != 'bob'")
+            .bind(&b)
+            .fetch_one(&state.db)
+            .await
+            .unwrap();
+    assert_eq!(kept, "unread");
+}
+
+#[tokio::test]
+async fn the_star_is_on_every_copy_and_the_note_on_one() {
+    let state = state(Config::default()).await;
+    let app = router(state.clone());
+    let (mut alice, [reading, work, _]) = three_lists(&app, &state).await;
+    let a = copy(&mut alice, &reading, "A", json!({"tags": ["x"]})).await;
+    let b = copy(&mut alice, &work, "B", json!({"importance": "high"})).await;
+    let star = |id: &str| format!("/items/{id}/favourite");
+    let favourites = async |alice: &mut Browser| {
+        let (a, b) = (alice.item(&a).await, alice.item(&b).await);
+        (a["favourite"] == true, b["favourite"] == true)
+    };
+    // By the API, one: the link is starred, whichever copy shows.
+    let uri = format!("/api/v1/items/{a}/favourite");
+    alice
+        .json(Method::PUT, &uri, json!({"favourite": true}), true)
+        .await;
+    assert_eq!(favourites(&mut alice).await, (true, false));
+    for q in ["is:unread", "is:fav", "is:fav importance:high"] {
+        let query = serde_urlencoded::to_string([("q", q)]).unwrap();
+        let page = alice.get(&format!("/?{query}")).await.body;
+        assert_eq!(card_titles(&page), ["B"], "{q}");
+        assert!(page.contains(r#"aria-pressed="true""#));
+    }
+    assert!(card_titles(&alice.get("/?q=-is:fav").await.body).is_empty());
+    // On one list, its own.
+    let page = alice.get(&format!("/?q=is:fav&list={work}")).await.body;
+    assert!(card_titles(&page).is_empty());
+
+    alice.post_htmx(&star(&b), &[("favourite", "false")]).await;
+    assert_eq!(favourites(&mut alice).await, (false, false));
+    alice.post(&star(&b), &[("favourite", "true")]).await;
+    assert_eq!(favourites(&mut alice).await, (true, true));
+
+    let done = [("status", "archived"), ("reason", "read"), ("note", "Good")];
+    alice.post(&format!("/items/{a}/status"), &done).await;
+    assert_eq!(alice.item(&a).await["note"], "Good");
+    let other = alice.item(&b).await;
+    assert_eq!(
+        (&other["note"], &other["reason"]),
+        (&Value::Null, &json!("read"))
+    );
+}
+
+#[tokio::test]
+async fn a_link_leaves_the_queue_with_its_last_copy() {
+    let state = state(Config::default()).await;
+    let app = router(state.clone());
+    let (mut alice, [reading, work, papers]) = three_lists(&app, &state).await;
+    let low = copy(&mut alice, &reading, "Low", json!({"importance": "low"})).await;
+    let normal = copy(&mut alice, &work, "Normal", json!({})).await;
+    let last_call = "/?q=expires:%3C3d";
+    state.clock.advance(days(3));
+    // 2 and 11 days left: nothing to decide yet, except on the list where it expires.
+    assert!(card_titles(&alice.get(last_call).await.body).is_empty());
+    assert!(alice.get("/").await.body.contains("0 expire soon"));
+    let one = format!("{last_call}&list={reading}");
+    assert_eq!(card_titles(&alice.get(&one).await.body), ["Low"]);
+
+    // 1 and 10 days left, then 2 days left of the second alone.
+    state.clock.advance(days(1));
+    assert!(!alice.get("/").await.body.contains("expires in"));
+    state.clock.advance(days(8));
+    let page = alice.get("/").await.body;
+    assert!(page.contains("1 expires soon"));
+    assert_eq!(alice.item(&low).await["reason"], "expired");
+    // Snooze: what expired stays so.
+    let page = alice.get(last_call).await.body;
+    assert_eq!(card_titles(&page), ["Normal"]);
+    assert!(page.contains("expires in 2 days") && page.contains(">Snooze</button>"));
+    alice
+        .post(&format!("/items/{normal}/status"), &[("status", "unread")])
+        .await;
+    assert_eq!(alice.item(&low).await["reason"], "expired");
+    let left = |item: &Value| time(&item["deadline"]) - state.clock.now();
+    assert_eq!(left(&alice.item(&normal).await), days(14));
+
+    // A must copy keeps the link: no countdown, no Snooze. From the other list, it is left alone.
+    let must = copy(&mut alice, &papers, "Must", json!({"importance": "must"})).await;
+    state.clock.advance(days(12));
+    assert!(card_titles(&alice.get(last_call).await.body).is_empty());
+    let page = alice.get("/").await.body;
+    assert_eq!(card_titles(&page), ["Must"]);
+    assert!(!page.contains("expires in 2 days") && !page.contains(">Snooze<"));
+    let page = alice.get(&format!("/?list={work}")).await.body;
+    assert!(page.contains("expires in 2 days") && page.contains(">Snooze<"));
+    let snooze = [("status", "unread")];
+    let res = alice
+        .post_htmx(&format!("/items/{normal}/status"), &snooze)
+        .await;
+    assert_eq!(res.status, StatusCode::OK);
+    assert_eq!(left(&alice.item(&normal).await), days(14));
+    assert_eq!(alice.item(&must).await["snoozes"], 0);
+    let res = alice
+        .post_htmx(&format!("/items/{must}/status"), &snooze)
+        .await;
+    assert_eq!(res.status, StatusCode::UNPROCESSABLE_ENTITY);
+
+    // Unarchived, an expired item takes along the others expired.
+    alice.set_status(&must, "read").await;
+    state.clock.advance(days(20));
+    // Her session is over.
+    alice.login("alice", PASSWORD).await;
+    assert_eq!(
+        card_titles(&alice.get("/?q=reason:expired").await.body).len(),
+        1
+    );
+    alice.post(&format!("/items/{low}/status"), &snooze).await;
+    for id in [&low, &normal] {
+        assert_eq!(alice.item(id).await["status"], "unread");
+    }
+    assert_eq!(alice.item(&must).await["reason"], "read");
+}
+
+#[tokio::test]
+async fn last_call_answers_links() {
+    let state = state(Config::default()).await;
+    let app = router(state.clone());
+    let (mut alice, [reading, work, _]) = three_lists(&app, &state).await;
+    let a = copy(&mut alice, &reading, "A", json!({})).await;
+    let b = copy(&mut alice, &work, "B", json!({})).await;
+    let other = add(&mut alice, &reading, "Other", "normal").await;
+    state.clock.advance(days(12));
+    let page = alice.get("/?q=expires:%3C3d").await.body;
+    assert_eq!(card_titles(&page).len(), 2);
+    assert!(page.contains("2 expire soon"));
+    let urls = last_call_urls(&page);
+    assert_eq!(urls.len(), 2);
+
+    let send = |action| [("action", action), ("url", &*urls[0]), ("url", &*urls[1])];
+    alice.post("/last-call", &send("snooze")).await;
+    assert!(alice.get("/").await.body.contains("2 items snoozed."));
+    for id in [&a, &b, &other] {
+        let item = alice.item(id).await;
+        assert_eq!(time(&item["deadline"]) - state.clock.now(), days(14));
+        assert_eq!(item["snoozes"], 1);
+    }
+    state.clock.advance(days(12));
+    alice.post("/last-call", &send("archive")).await;
+    assert!(alice.get("/").await.body.contains("2 items archived."));
+    for id in [&a, &b, &other] {
+        assert_eq!(alice.item(id).await["reason"], "not_interesting");
+    }
+}
+
+#[tokio::test]
+async fn last_call_sends_any_url_unharmed() {
+    let state = state(Config::default()).await;
+    let app = router(state.clone());
+    let (mut alice, [reading, ..]) = three_lists(&app, &state).await;
+    let mut ids = Vec::new();
+    for url in [
+        r#"https://example.org/l'été "x"?b='2'&a="é"&amp=1&c=%26+%2B"#,
+        "https://日本.example/café?q=a&lt=<b>",
+    ] {
+        ids.push(copy(&mut alice, &reading, "A", json!({"url": url})).await);
+    }
+    state.clock.advance(days(12));
+    let page = alice.get("/?q=expires:%3C3d").await.body;
+    let urls = last_call_urls(&page);
+    let mut stored = Vec::new();
+    for id in &ids {
+        let item = alice.item(id).await;
+        stored.push(item["canonical_url"].as_str().unwrap().to_owned());
+    }
+    assert!(stored[0].contains('\'') && stored[0].contains('&'));
+    // Raw, it would mean something else in the page.
+    assert!(!page.contains(&stored[0]));
+    assert!(stored.iter().all(|url| urls.contains(url)));
+    let form = [("action", "snooze"), ("url", &*urls[0]), ("url", &*urls[1])];
+    alice.post("/last-call", &form).await;
+    assert!(alice.get("/").await.body.contains("2 items snoozed."));
+    for id in &ids {
+        assert_eq!(alice.item(id).await["snoozes"], 1);
+    }
+}
+
+#[tokio::test]
+async fn last_call_goes_by_what_the_link_became() {
+    let state = state(Config::default()).await;
+    let app = router(state.clone());
+    let (mut alice, [reading, work, papers]) = three_lists(&app, &state).await;
+    let mut bob = bob(&app, &state, "L3", "owner").await;
+    let hers = add(&mut bob, "L3", "Hers", "normal").await;
+    let first = copy(&mut alice, &reading, "First", json!({})).await;
+    state.clock.advance(days(1));
+    let second = copy(&mut alice, &work, "Second", json!({})).await;
+    state.clock.advance(days(12));
+    let reason = async |alice: &mut Browser, id: &str| alice.item(id).await["reason"].clone();
+    let page = alice
+        .get(&format!("/?q=expires:%3C3d&list={reading}"))
+        .await
+        .body;
+    assert_eq!(card_titles(&page), ["First"]);
+
+    // One copy snoozed since: the link stays for longer, so it is off the page over all lists.
+    alice.set_status(&second, "unread").await;
+    let archive = [("action", "archive"), ("list", ""), ("url", SAME)];
+    let nothing = async |alice: &mut Browser, form: &[(&str, &str)]| {
+        alice.post("/last-call", form).await;
+        assert!(alice.get("/").await.body.contains("Nothing changed."));
+        for id in [&first, &second] {
+            assert_eq!(alice.item(id).await["status"], "unread");
+        }
+    };
+    nothing(&mut alice, &archive).await;
+    // So does a must copy added since.
+    let must = copy(&mut alice, &papers, "Must", json!({"importance": "must"})).await;
+    nothing(&mut alice, &archive).await;
+    // Forged: a list I am not on, then a link that only such a list has.
+    let forged = [("action", "archive"), ("list", "L3"), ("url", SAME)];
+    nothing(&mut alice, &forged).await;
+    for list in ["", "L3", &*reading] {
+        let hers = "https://example.org/Hers";
+        let forged = [("action", "archive"), ("list", list), ("url", hers)];
+        nothing(&mut alice, &forged).await;
+    }
+    assert_eq!(bob.item(&hers).await["status"], "unread");
+
+    // The page of one list goes by its own deadlines.
+    let one = [("action", "snooze"), ("list", &*reading), ("url", SAME)];
+    alice.post("/last-call", &one).await;
+    assert!(alice.get("/").await.body.contains("1 item snoozed."));
+    assert_eq!(alice.item(&first).await["snoozes"], 1);
+
+    // The copy shown has left the queue, and another still expires: the link is answered.
+    alice.set_status(&must, "read").await;
+    alice.set_status(&first, "read").await;
+    state.clock.advance(days(12));
+    alice.post("/last-call", &archive).await;
+    assert!(alice.get("/").await.body.contains("1 item archived."));
+    assert_eq!(reason(&mut alice, &second).await, "not_interesting");
+    assert_eq!(reason(&mut alice, &first).await, "read");
+    assert_eq!(reason(&mut alice, &must).await, "read");
 }
 
 #[tokio::test]
