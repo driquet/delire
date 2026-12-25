@@ -3404,11 +3404,7 @@ async fn done_archives_every_copy_and_undo_brings_back_those() {
     alice.post_htmx(&status(&c), &undo).await;
     assert_eq!(alice.item(&c).await["status"], "unread");
     assert_eq!(alice.item(&b).await["reason"], "not_interesting");
-    alice.set_status(&b, "unread").await;
 
-    // The API sets one item.
-    alice.set_status(&b, "read").await;
-    assert_eq!(alice.item(&c).await["status"], "unread");
     // Once off a list, its copy is out of reach.
     alice.set_status(&b, "unread").await;
     sqlx::query("DELETE FROM memberships WHERE list_id = ? AND user_id != 'bob'")

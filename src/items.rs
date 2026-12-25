@@ -350,8 +350,6 @@ enum Per {
 /// An item that a search found.
 struct Found {
     view: ItemView,
-    /// Its list's name.
-    list: String,
     /// The adder's display name.
     adder: Option<String>,
     /// How long until it leaves my queue, with its last copy if it is a link; None for must, or once
@@ -1206,13 +1204,12 @@ async fn items_for(
     let mut found: Vec<Found> = rows
         .into_iter()
         .map(|mut row| {
-            let (list, adder) = (std::mem::take(&mut row.list_name), row.adder.take());
+            let adder = row.adder.take();
             let view = row.view(&breaks, now);
             Found {
                 left: view.left(now),
                 score: view.score(resume),
                 view,
-                list,
                 adder,
             }
         })
@@ -2684,22 +2681,24 @@ async fn summary(
         &mut *state.db.acquire().await?,
         user_id,
         list_id,
-        Per::Item,
-        &search("reason:read"),
+        Per::Link,
+        // So that a link counts by the copy I read last.
+        &Filter {
+            sort: Sort::Archived,
+            ..search("reason:read")
+        },
         now,
     )
     .await?;
     let this_week = |at: &str| parse_time(at) > now - week;
-    let read: HashSet<&str> = read
+    let read = read
         .iter()
-        .map(|f| &f.view)
-        .filter(|v| v.archived_at.as_deref().is_some_and(this_week))
-        .map(|v| v.item.canonical_url.as_str())
-        .collect();
+        .filter(|f| f.view.archived_at.as_deref().is_some_and(this_week))
+        .count();
     Ok(vec![
         (lang.t_n("summary-unread", queue.len() as i64), None),
         (lang.t_n("summary-expiring", expiring as i64), href),
-        (lang.t_n("summary-read", read.len() as i64), None),
+        (lang.t_n("summary-read", read as i64), None),
     ])
 }
 
@@ -2717,23 +2716,22 @@ struct EditPage {
 /// Lists, each with its id and name.
 type Lists = Vec<(String, String)>;
 
-/// The canonical URLs that several of `user_id`'s lists have, each with the ids and names of those
-/// lists, by name.
-async fn shared_links(db: &SqlitePool, user_id: &str) -> sqlx::Result<HashMap<String, Lists>> {
+/// The canonical URLs in `user_id`'s lists, each with the ids and names of the lists that have it,
+/// by name.
+async fn links(db: &SqlitePool, user_id: &str) -> sqlx::Result<HashMap<String, Lists>> {
     let rows: Vec<(String, SqlJson<Lists>)> = sqlx::query_as(
-        "SELECT items.canonical_url, json_group_array(json_array(l.id, l.name)) FROM items \
+        "SELECT items.canonical_url, json_group_array(json_array(l.id, l.name) ORDER BY l.name) FROM items \
          JOIN memberships m ON m.list_id = items.list_id AND m.user_id = ? \
          JOIN lists l ON l.id = items.list_id \
-         GROUP BY items.canonical_url HAVING COUNT(*) > 1",
+         GROUP BY items.canonical_url",
     )
     .bind(user_id)
     .fetch_all(db)
     .await?;
-    let links = rows.into_iter().map(|(url, SqlJson(mut lists))| {
-        lists.sort_by(|a, b| a.1.cmp(&b.1));
-        (url, lists)
-    });
-    Ok(links.collect())
+    Ok(rows
+        .into_iter()
+        .map(|(url, lists)| (url, lists.0))
+        .collect())
 }
 
 /// The lists `user_id` can add items to, the default one first.
@@ -2812,27 +2810,23 @@ async fn home_page(
         }
         _ => Vec::new(),
     };
-    let shared = shared_links(&state.db, &user.id).await?;
+    let links = links(&state.db, &user.id).await?;
     let cards = views
         .into_iter()
         .map(|found| {
-            let Found {
-                view, list, left, ..
-            } = found;
-            let copies = shared.get(&view.item.canonical_url);
-            let others: Vec<&str> = copies
+            let Found { view, left, .. } = found;
+            let names: Vec<&str> = links
+                .get(&view.item.canonical_url)
                 .into_iter()
                 .flatten()
                 .filter(|(id, _)| Some(id.as_str()) != picked)
                 .map(|(_, name)| name.as_str())
                 .collect();
-            let lists = match others.is_empty() {
-                true => named.then_some(list),
-                false if named => Some(others.join(", ")),
-                false => {
-                    let args = [("lists", &*others.join(", "))];
-                    Some(ctx.lang.t_args("item-also-in", &args))
-                }
+            let names = names.join(", ");
+            let lists = match picked {
+                None => named.then_some(names),
+                Some(_) => (!names.is_empty())
+                    .then(|| ctx.lang.t_args("item-also-in", &[("lists", &*names)])),
             };
             let new = is_new(&view.item, seen.as_deref(), &user.id);
             Card::new(view, left, lists, new, &ctx, now, resume)

@@ -154,7 +154,7 @@ Every member of a list sees every member's status, favourite and note on that li
 An item belongs to one list, so a link in three of my lists is three items, with a status, a star and a note each. Its **copies** are those with the same canonical URL in lists I am on now; the others are neither shown, named nor touched. They are grouped when read, and nothing is stored about it.
 
 - **Over all lists** (Unread, Favourites, Archive, Last call, Browse, Random), a link is there once.
-  - It is found when one copy matches the whole search. The copy that comes first in the sort stands for it, with its title, importance and why, and gives it its place: in the ranking, the one with the best score, so the most important when their ages are alike. An unread copy is shown rather than an archived one.
+  - It is found when one copy matches the whole search. The copy that comes first in the sort stands for it, with its title, length (so also in `fits:`), importance and why, and gives it its place: in the ranking, the one with the best score, so the most important when their ages are alike. An unread copy is shown rather than an archived one.
   - The card names every list of mine that has the link, whether or not that copy matches.
   - Two things are the link's, not the copy's, for the card and for filters: it is a favourite if a copy is; and it leaves my queue with the last of its unread copies, never while one is `must`. So `expires:<7d` and the countdown tell when I would really lose it.
   - It counts once in the summary line, in `fits:`, in the alerts of Last call and on the Tags page.
