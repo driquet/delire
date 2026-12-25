@@ -2713,9 +2713,10 @@ async fn unread_ends_with_a_summary() {
         }
     }
 
+    state.clock.advance(days(3));
     let home = alice.get("/").await.body;
     assert!(home.contains(
-        r#"3 unread · <a href="/?q=expires%3A%3C7d">1 expires this week</a> · 1 read this week"#
+        r#"3 unread · <a href="/?q=expires%3A%3C3d">1 expires soon</a> · 1 read this week"#
     ));
     alice
         .add_item(
@@ -2725,7 +2726,7 @@ async fn unread_ends_with_a_summary() {
         .await;
     let home = alice.get(&format!("/?list={list}")).await.body;
     assert!(home.contains(&format!(
-        "4 unread · <a href=\"/?q=expires%3A%3C7d&#38;list={list}\">2 expire this week</a> \
+        "4 unread · <a href=\"/?q=expires%3A%3C3d&#38;list={list}\">1 expires soon</a> \
          · 1 read this week"
     )));
     for other in ["/?q=", "/?q=is:archived", "/?q=is:fav"] {
@@ -2740,7 +2741,7 @@ async fn unread_ends_with_a_summary() {
     let home = alice.get("/").await.body;
     assert!(
         home.contains("4 non lus · <a")
-            && home.contains(">2 expirent cette semaine</a> · 1 lu cette semaine")
+            && home.contains(">1 expire bientôt</a> · 1 lu cette semaine")
     );
 }
 
@@ -2928,7 +2929,7 @@ async fn add(who: &mut Browser, list: &str, title: &str, importance: &str) -> St
 }
 
 #[tokio::test]
-async fn last_call_shows_what_expires_this_week() {
+async fn last_call_shows_what_expires_soon() {
     let state = state(Config::default()).await;
     let app = router(state.clone());
     let mut alice = setup(&app).await;
@@ -2938,17 +2939,17 @@ async fn last_call_shows_what_expires_this_week() {
     let read = add(&mut alice, &list, "Read", "normal").await;
     alice.set_status(&read, "read").await;
     state.clock.advance(days(7));
-    // Exactly 7 days left is not less than 7 days, on the summary line as on the page.
+    // Exactly 7 days left is not less than 7 days.
     assert_eq!(alice.search(&list, "expires:<7d").await, [""; 0]);
     let home = alice.get("/").await.body;
-    assert!(home.contains("1 unread · 0 expire this week · 0 read"));
-    let page = alice.get("/?q=expires:%3C7d").await.body;
-    assert!(page.contains("Nothing expires this week.") && !page.contains("/last-call"));
+    assert!(home.contains("1 unread · 0 expire soon · 0 read"));
+    let page = alice.get("/?q=expires:%3C3d").await.body;
+    assert!(page.contains("Nothing expires soon.") && !page.contains("/last-call"));
 
     state.clock.advance(days(2));
     let must = add(&mut alice, &list, "Must", "must").await;
     state.clock.advance(jiff::SignedDuration::from_hours(1));
-    add(&mut alice, &list, "Low", "low").await;
+    let low = add(&mut alice, &list, "Low", "low").await;
     add(&mut alice, &list, "High", "high").await;
     for (q, titles) in [
         ("expires:<7d", &["Old", "Low"][..]),
@@ -2973,42 +2974,49 @@ async fn last_call_shows_what_expires_this_week() {
         .await;
     assert_eq!(res.status, StatusCode::UNPROCESSABLE_ENTITY);
 
-    let page = alice.get("/?q=expires:%3C7d").await.body;
+    // Exactly 3 days left is not soon, on the summary line as on the page.
+    state.clock.advance(days(1));
+    assert!(alice.get("/").await.body.contains(">1 expires soon</a>"));
+    let page = alice.get("/?q=expires:%3C3d").await.body;
+    assert_eq!(card_titles(&page), ["Old"]);
+    state.clock.advance(jiff::SignedDuration::from_hours(1));
+    let page = alice.get("/?q=expires:%3C3d").await.body;
     assert_eq!(card_titles(&page), ["Old", "Low"]);
-    assert!(page.contains("<h1>Last call</h1>") && page.contains("2 expire this week"));
+    assert!(page.contains("<h1>Last call</h1>") && page.contains("2 expire soon"));
     assert!(page.contains(r#"<option value="expires" selected>"#));
-    // Both say when, not only in the last 3 days, and offer Keep and Let go, not Done.
-    assert_eq!(page.matches(">expires in 4 days").count(), 2);
-    assert_eq!(page.matches(">Keep</button>").count(), 2);
+    // Both say when, and offer Snooze and Not for me, not Done.
+    assert_eq!(page.matches(">expires in 3 days").count(), 2);
+    assert_eq!(page.matches(">Snooze</button>").count(), 2);
     assert_eq!(
         page.matches(r#"name="reason" value="not_interesting""#)
             .count(),
         2
     );
-    assert!(!page.contains(r#"value="read""#) && !page.contains(">Snooze<"));
+    assert!(!page.contains(r#"value="read""#));
     let home = alice.get("/").await.body;
-    assert!(home.contains(">2 expire this week</a>") && !home.contains("last-call"));
+    assert!(home.contains(">2 expire soon</a>") && !home.contains("last-call"));
 
-    // With a snooze shorter than the time left, there is nothing to keep it for yet.
+    // With a snooze shorter than the time left, there is nothing to snooze yet, though the card
+    // still says when.
     alice.patch_settings(json!({"snooze_days": 2})).await;
-    let page = alice.get("/?q=expires:%3C7d").await.body;
-    assert!(!page.contains(">Keep</button>"));
-    // Nor for Keep all; Let all go stays.
-    assert!(!page.contains("Keep all") && page.contains("Let all go"));
-    assert_eq!(page.matches(">expires in 4 days").count(), 2);
+    let page = alice.get("/?q=expires:%3C3d").await.body;
+    assert!(!page.contains(">Snooze</button>"));
+    // Nor for Snooze all; Archive all stays.
+    assert!(!page.contains("Snooze all") && page.contains("Archive all"));
+    assert_eq!(page.matches(">expires in 3 days").count(), 2);
     alice.patch_settings(json!({"snooze_days": null})).await;
 
-    // Let go, then Undo: a fresh deadline, not a snooze, and the card goes, as after Keep.
+    // Not for me, then Undo: a fresh deadline, not a snooze, and the card goes, as after Snooze.
     let status = format!("/items/{old}/status");
     assert!(page.contains(r#"<input type="hidden" name="last_call" value="true">"#));
-    let let_go = [
+    let archive = [
         ("status", "archived"),
         ("reason", "not_interesting"),
         ("last_call", "true"),
     ];
-    let undo = [("status", "unread"), ("back", "/?q=expires:%3C7d")];
+    let undo = [("status", "unread"), ("back", "/?q=expires:%3C3d")];
     let gone = format!(r#"hx-post="{status}" hx-target="closest li" hx-swap="delete">"#);
-    let res = alice.post_htmx(&status, &let_go).await;
+    let res = alice.post_htmx(&status, &archive).await;
     assert!(res.body.contains("Undo") && res.body.contains(&gone));
     assert_eq!(alice.item(&old).await["reason"], "not_interesting");
     assert_eq!(alice.post_htmx(&status, &undo).await.status, StatusCode::OK);
@@ -3018,21 +3026,24 @@ async fn last_call_shows_what_expires_this_week() {
         (&json!("unread"), &json!(0))
     );
     assert_eq!(time(&item["deadline"]) - state.clock.now(), days(14));
-    assert_eq!(alice.search(&list, "expires:<7d").await, ["Low"]);
+    assert_eq!(alice.search(&list, "expires:<3d").await, ["Low"]);
     // Without JavaScript, back to the page.
-    alice.post(&status, &let_go).await;
+    alice.post(&status, &archive).await;
     let res = alice.post(&status, &undo).await;
     assert_eq!(res.status, StatusCode::SEE_OTHER);
-    assert_eq!(res.location(), "/?q=expires:%3C7d");
+    assert_eq!(res.location(), "/?q=expires:%3C3d");
     assert_eq!(alice.item(&old).await["status"], "unread");
     // Elsewhere, the card stays and gets Done back.
-    let res = alice.post_htmx(&status, &let_go[..2]).await;
+    let res = alice.post_htmx(&status, &archive[..2]).await;
     assert!(res.body.contains("Undo") && !res.body.contains(&gone));
     let res = alice.post_htmx(&status, &undo[..1]).await;
     assert!(res.body.contains(r#"value="read""#));
     // Alone on the page: nothing to do for all at once.
-    let page = alice.get("/?q=expires:%3C7d").await.body;
-    assert!(!page.contains("Let all go") && page.contains("1 expires this week"));
+    let page = alice.get("/?q=expires:%3C3d").await.body;
+    assert!(!page.contains("Archive all") && page.contains("1 expires soon"));
+    // Snoozed, even the shortest-lived item leaves the page.
+    alice.set_status(&low, "unread").await;
+    assert_eq!(alice.search(&list, "expires:<3d").await, [""; 0]);
     // A must item never expires, whatever deadline it had.
     alice
         .json(
@@ -3059,26 +3070,26 @@ async fn last_call_acts_on_all_the_items_it_showed() {
         .await
         .json());
     let mut ids = Vec::new();
-    for title in ["A", "B", "Kept", "Done", "Unseen"] {
+    for title in ["A", "B", "Snoozed", "Done", "Unseen"] {
         ids.push(add(&mut alice, &list, title, "normal").await);
     }
     let private = add(&mut bob, &mine, "Private", "normal").await;
-    state.clock.advance(days(10));
+    state.clock.advance(days(12));
     let fresh = add(&mut alice, &list, "Fresh", "normal").await;
-    let [a, b, kept, done, unseen] = &ids[..] else {
+    let [a, b, snoozed, done, unseen] = &ids[..] else {
         unreachable!()
     };
 
-    let uri = format!("/?q=expires:%3C7d&list={list}");
+    let uri = format!("/?q=expires:%3C3d&list={list}");
     let page = bob.get(&uri).await.body;
     for id in &ids {
         let field = format!(r#"<input type="hidden" name="id" value="{id}" form="last-call">"#);
         assert!(page.contains(&field));
     }
-    assert!(page.contains("Keep all") && page.contains(r#"popovertarget="let-all-go""#));
+    assert!(page.contains("Snooze all") && page.contains(r#"popovertarget="archive-all""#));
 
-    // Since then, elsewhere: one kept, one done.
-    bob.set_status(kept, "unread").await;
+    // Since then, elsewhere: one snoozed, one done.
+    bob.set_status(snoozed, "unread").await;
     bob.set_status(done, "read").await;
     let form = |action: &'static str, ids: &[&String]| -> Vec<(String, String)> {
         let ids = ids.iter().map(|id| ("id".into(), id.to_string()));
@@ -3088,7 +3099,7 @@ async fn last_call_acts_on_all_the_items_it_showed() {
             .chain(ids)
             .collect()
     };
-    let sent = form("let_go", &[a, b, kept, done, &fresh, &"nope".into()]);
+    let sent = form("archive", &[a, b, snoozed, done, &fresh, &"nope".into()]);
     let sent: Vec<(&str, &str)> = sent.iter().map(|(k, v)| (&**k, &**v)).collect();
     // Without the token, or with another action, nothing happens.
     let res = bob.post_raw("/last-call", &sent).await;
@@ -3104,14 +3115,12 @@ async fn last_call_acts_on_all_the_items_it_showed() {
     assert_eq!(res.location(), uri);
     let page = bob.get(&uri).await.body;
     assert_eq!(card_titles(&page), ["Unseen"]);
-    assert!(
-        page.contains(r#"<a href="/?q=is:archived">2 items let go. They are in your archive."#)
-    );
+    assert!(page.contains(r#"<a href="/?q=is:archived">2 items archived."#));
     for (id, reason) in [
         (a, json!("not_interesting")),
         (b, json!("not_interesting")),
         (done, json!("read")),
-        (kept, Value::Null),
+        (snoozed, Value::Null),
         (&fresh, Value::Null),
         (unseen, Value::Null),
     ] {
@@ -3120,11 +3129,11 @@ async fn last_call_acts_on_all_the_items_it_showed() {
         assert_eq!(alice.item(id).await["status"], "unread");
     }
 
-    // Keep all: a snooze each. An item of a list I am not on is left alone.
-    let sent = form("keep", &[a, unseen, &private]);
+    // Snooze all. An item of a list I am not on is left alone.
+    let sent = form("snooze", &[a, unseen, &private]);
     let sent: Vec<(&str, &str)> = sent.iter().map(|(k, v)| (&**k, &**v)).collect();
     alice.post("/last-call", &sent).await;
-    assert!(alice.get("/").await.body.contains("2 items kept."));
+    assert!(alice.get("/").await.body.contains("2 items snoozed."));
     let item = alice.item(a).await;
     assert_eq!(time(&item["deadline"]) - state.clock.now(), days(14));
     assert_eq!(item["snoozes"], 1);
@@ -3263,7 +3272,7 @@ async fn an_item_snoozed_three_times_says_so() {
     );
     state.clock.advance(days(12));
     alice.login("alice", PASSWORD).await;
-    for uri in ["/", "/?q=expires:%3C7d"] {
+    for uri in ["/", "/?q=expires:%3C3d"] {
         let page = alice.get(uri).await.body;
         assert!(page.contains(r#"expires in 2 days<span class="snoozed"> · snoozed 3 times"#));
     }

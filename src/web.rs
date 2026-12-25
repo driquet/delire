@@ -315,7 +315,7 @@ mod tests {
         assert_eq!(here("/", Some(" is:fav "), ""), "favourites");
         assert_eq!(here("/", Some("is:fav"), "L1"), "favourites");
         assert_eq!(here("/", Some("is:archived"), ""), "archive");
-        assert_eq!(here("/", Some("expires:<7d fits:20"), "L1"), "last-call");
+        assert_eq!(here("/", Some("expires:<3d fits:20"), "L1"), "last-call");
         assert_eq!(here("/", Some("expires:<8d"), ""), "browse");
         assert_eq!(here("/", Some(""), ""), "browse");
         assert_eq!(here("/", Some("tag:nlp"), ""), "browse");

@@ -34,13 +34,13 @@ The dice, next to the search box, picks what to read:
 
 ### Last call
 
-Above your queue, délire says how many items expire this week. Click it to see them, soonest first, and decide:
+Above your queue, délire says how many items expire in the next 3 days: "4 expire soon". Click it to see them, soonest first, and decide:
 
-- **Keep** gives an item more time, like Snooze. It is not there when a snooze would add less than an hour.
-- **Let go** archives it as not for you. **Undo** shows for a few seconds: it puts the item back in your queue with a fresh time to live, so it leaves this page too.
-- **Keep all** and **Let all go**, at the bottom, do it for every item on the page. Keep all is there when at least one item can be kept, and Let all go asks first.
+- **Snooze** gives an item more time. It is not there when a snooze would add less than an hour.
+- **Not for me** archives it. **Undo** shows for a few seconds: it puts the item back in your queue with a fresh time to live, so it leaves this page too.
+- **Snooze all** and **Archive all**, at the bottom, do it for every item on the page. Snooze all is there when at least one item can be snoozed, and Archive all asks first.
 
-An item of low importance only gets 5 days, so once kept it still expires this week, and stays in Last call.
+For a longer view, search `expires:<7d`.
 
 To mark an item as read, open it and use **Done**.
 
@@ -77,8 +77,8 @@ An item gets to your archive because you marked it Done or Not for me, or becaus
 |---|---|
 | `j`, `k` | Next or previous item |
 | `o` | Open the item; on its page, the original |
-| `d` | Done, Let go, Undo or Unarchive, whichever the item shows |
-| `s` | Snooze or Keep, when it is offered |
+| `d` | Done, Not for me, Undo or Unarchive, whichever the item shows |
+| `s` | Snooze, when it is offered |
 | `f` | Add to favourites, or remove |
 | `/` | Search |
 | `?` | List the shortcuts |

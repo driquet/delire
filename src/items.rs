@@ -2335,8 +2335,8 @@ impl Card {
     }
 }
 
-/// The search of Last call: what of my queue expires this week.
-const LAST_CALL: &str = "expires:<7d";
+/// The search of Last call: what of my queue expires within [`SOON`].
+const LAST_CALL: &str = "expires:<3d";
 
 /// What a search on `/` is, by its words: Unread, Favourites, Archive and Last call are the search
 /// of their filter alone, with or without `fits:`; anything else is Browse. It names the page and
@@ -2411,8 +2411,8 @@ struct HomePage {
     /// All my lists, for the list select.
     lists: Vec<ListView>,
     cards: Vec<Card>,
-    /// On Last call, whether a card offers Keep.
-    keep_all: bool,
+    /// On Last call, whether a card offers Snooze.
+    snooze_all: bool,
     /// Where the card buttons come back to.
     back: String,
     /// The lists I can add to, the one picked in the add form first.
@@ -2423,8 +2423,8 @@ struct HomePage {
     error: Option<&'static str>,
     /// My queue is empty and none of my lists has ever had an item.
     welcome: bool,
-    /// Its parts, each with where it leads, if anywhere. On Unread: "N unread", "N expire this
-    /// week", which leads to Last call, and "N read this week". On Last call, the second alone. With
+    /// Its parts, each with where it leads, if anywhere. On Unread: "N unread", "N expire
+    /// soon", which leads to Last call, and "N read this week". On Last call, the second alone. With
     /// `fits:`, on any page: "N of N min", and how many items have no length.
     summary: Vec<(String, Option<String>)>,
     /// With `fits:`, the same search without it.
@@ -2440,7 +2440,7 @@ struct HomePage {
 const TIMES: [i64; 4] = [5, 10, 20, 40];
 
 /// The Unread summary of `queue`, my unread items (in `list_id` if picked): how many, how many
-/// expire in the next 7 days, and how many I archived as read in the last 7.
+/// expire soon, and how many I archived as read in the last 7.
 async fn summary(
     state: &AppState,
     user_id: &str,
@@ -2632,7 +2632,7 @@ async fn home_page(
         q,
         unknown,
         lists,
-        keep_all: cards.iter().any(|card| card.snooze),
+        snooze_all: cards.iter().any(|card| card.snooze),
         cards,
         back,
         writable,
@@ -2855,7 +2855,7 @@ pub struct StatusForm {
     back: String,
     /// From the item page, whose buttons share a form with my note: saved along.
     note: Option<String>,
-    /// From Let go on Last call: its Undo removes the card.
+    /// From Not for me on Last call: its Undo removes the card.
     #[serde(default)]
     last_call: bool,
 }
@@ -2871,7 +2871,7 @@ struct Actions {
     back: String,
     /// Just archived: "Archived" with Undo.
     undo: bool,
-    /// Let go in the place of Done, and an Undo that removes the card.
+    /// Not for me in the place of Done, and an Undo that removes the card.
     last_call: bool,
 }
 
@@ -2920,9 +2920,9 @@ pub async fn status_form(
     }))
 }
 
-/// Keep all (`action=keep`, a snooze) and Let all go (`action=let_go`) on Last call, for the
-/// items of the page, each an `id`. Only those still expiring this week for me count: what was
-/// archived or kept since the page was loaded stays as it is, and what the page did not show is
+/// Snooze all (`action=snooze`) and Archive all (`action=archive`) on Last call, for the
+/// items of the page, each an `id`. Only those still expiring soon for me count: what was
+/// archived or snoozed since the page was loaded stays as it is, and what the page did not show is
 /// not touched.
 pub async fn last_call_form(
     State(state): State<AppState>,
@@ -2939,10 +2939,10 @@ pub async fn last_call_form(
         return Ok(StatusCode::FORBIDDEN.into_response());
     }
     let (reason, key, link) = match field("action") {
-        "keep" => (None, "last-call-kept", None),
-        "let_go" => (
+        "snooze" => (None, "last-call-snoozed", None),
+        "archive" => (
             Some(Reason::NotInteresting),
-            "last-call-let-go",
+            "last-call-archived",
             Some("/?q=is:archived"),
         ),
         _ => return Ok(StatusCode::UNPROCESSABLE_ENTITY.into_response()),

@@ -120,14 +120,14 @@
 <form class="form-actions" id="last-call" method="post" action="/last-call">
   <input type="hidden" name="csrf" value="{{ ctx.csrf }}">
   <input type="hidden" name="back" value="{{ back }}">
-  {% if keep_all %}<button name="action" value="keep">{{ ctx.t("last-call-keep-all") }}</button>{% endif %}
-  <button type="button" popovertarget="let-all-go">{{ ctx.t("last-call-let-all-go") }}</button>
-  <div class="panel ask" id="let-all-go" popover role="dialog" aria-labelledby="let-all-go-title">
-    <h2 id="let-all-go-title">{{ ctx.t("last-call-ask-title") }}</h2>
+  {% if snooze_all %}<button name="action" value="snooze">{{ ctx.t("last-call-snooze-all") }}</button>{% endif %}
+  <button type="button" popovertarget="archive-all">{{ ctx.t("last-call-archive-all") }}</button>
+  <div class="panel ask" id="archive-all" popover role="dialog" aria-labelledby="archive-all-title">
+    <h2 id="archive-all-title">{{ ctx.t("last-call-ask-title") }}</h2>
     <p>{{ ctx.t("last-call-ask") }}</p>
     <div class="form-actions">
-      <button type="button" popovertarget="let-all-go" popovertargetaction="hide">{{ ctx.t("cancel") }}</button>
-      <button class="primary" name="action" value="let_go">{{ ctx.t("last-call-let-all-go") }}</button>
+      <button type="button" popovertarget="archive-all" popovertargetaction="hide">{{ ctx.t("cancel") }}</button>
+      <button class="primary" name="action" value="archive">{{ ctx.t("last-call-archive-all") }}</button>
     </div>
   </div>
 </form>

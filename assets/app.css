@@ -382,7 +382,7 @@ button.danger:hover { background: color-mix(in srgb, var(--imp-must) 10%, transp
 .empty::before { content: "📚" / ""; display: block; margin-bottom: .75rem; font-size: 2.5rem; line-height: 1; }
 /* On Unread, by the search box: how much is unread, expiring and read. */
 .queue-summary { margin: calc(-1 * var(--space-s)) .25rem var(--space-m); color: var(--muted); font-size: var(--text-sm); }
-/* Keep all and Let all go, under the cards while there are any. */
+/* Snooze all and Archive all, under the cards while there are any. */
 #last-call { margin-top: var(--space-m); }
 .queue:not(:has(.card)) ~ #last-call { display: none; }
 

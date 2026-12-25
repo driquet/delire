@@ -137,22 +137,20 @@ countdown-hours = { $n } h
 item-snooze = Repousser
 item-snoozed = repoussé { $n } fois
 last-call-title = Dernier appel
-last-call-empty = Rien n’expire cette semaine.
-last-call-keep = Garder
-last-call-let-go-one = Laisser partir
-last-call-keep-all = Tout garder
-last-call-let-all-go = Tout laisser partir
-last-call-ask-title = Laisser partir tous ces éléments ?
+last-call-empty = Rien n’expire bientôt.
+last-call-snooze-all = Tout repousser
+last-call-archive-all = Tout archiver
+last-call-ask-title = Archiver tous ces éléments ?
 last-call-ask = Les éléments de cette page vont dans vos archives comme « Pas pour moi ». Vous pourrez encore les désarchiver, un par un. Cela ne concerne que vous.
-last-call-kept = { $n ->
+last-call-snoozed = { $n ->
     [0] Rien n’a changé.
-    [one] { $n } élément gardé.
-   *[other] { $n } éléments gardés.
+    [one] { $n } élément repoussé.
+   *[other] { $n } éléments repoussés.
 }
-last-call-let-go = { $n ->
+last-call-archived = { $n ->
     [0] Rien n’a changé.
-    [one] { $n } élément est parti dans vos archives.
-   *[other] { $n } éléments sont partis dans vos archives.
+    [one] { $n } élément archivé.
+   *[other] { $n } éléments archivés.
 }
 error-snooze-must = Un incontournable n'expire jamais : rien à repousser.
 summary-unread = { $n ->
@@ -160,8 +158,8 @@ summary-unread = { $n ->
    *[other] { $n } non lus
 }
 summary-expiring = { $n ->
-    [one] { $n } expire cette semaine
-   *[other] { $n } expirent cette semaine
+    [one] { $n } expire bientôt
+   *[other] { $n } expirent bientôt
 }
 summary-read = { $n ->
     [one] { $n } lu cette semaine
@@ -445,8 +443,8 @@ member-leave-warning = Vous perdez l'accès à la liste. Vos statuts, favoris et
 shortcuts-title = Raccourcis clavier
 shortcuts-move = Élément suivant ou précédent
 shortcuts-open = Ouvrir l’élément ; sur sa page, l’original
-shortcuts-done = Lu, Laisser partir, Annuler ou Désarchiver, selon ce que l’élément propose
-shortcuts-snooze = Repousser ou Garder, quand c’est proposé
+shortcuts-done = Lu, Pas pour moi, Annuler ou Désarchiver, selon ce que l’élément propose
+shortcuts-snooze = Repousser, quand c’est proposé
 shortcuts-favourite = Ajouter à mes favoris, ou retirer
 shortcuts-search = Rechercher
 shortcuts-help = Ces raccourcis

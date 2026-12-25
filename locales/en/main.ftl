@@ -137,28 +137,26 @@ countdown-hours = { $n } h
 item-snooze = Snooze
 item-snoozed = snoozed { $n } times
 last-call-title = Last call
-last-call-empty = Nothing expires this week.
-last-call-keep = Keep
-last-call-let-go-one = Let go
-last-call-keep-all = Keep all
-last-call-let-all-go = Let all go
-last-call-ask-title = Let all of these go?
+last-call-empty = Nothing expires soon.
+last-call-snooze-all = Snooze all
+last-call-archive-all = Archive all
+last-call-ask-title = Archive all of these?
 last-call-ask = The items on this page go to your archive as “Not for me”. You can still unarchive them there, one by one. This only affects you.
-last-call-kept = { $n ->
+last-call-snoozed = { $n ->
     [0] Nothing changed.
-    [one] 1 item kept.
-   *[other] { $n } items kept.
+    [one] 1 item snoozed.
+   *[other] { $n } items snoozed.
 }
-last-call-let-go = { $n ->
+last-call-archived = { $n ->
     [0] Nothing changed.
-    [one] 1 item let go. It is in your archive.
-   *[other] { $n } items let go. They are in your archive.
+    [one] 1 item archived.
+   *[other] { $n } items archived.
 }
 error-snooze-must = A must item never expires: there is nothing to snooze.
 summary-unread = { $n } unread
 summary-expiring = { $n ->
-    [one] 1 expires this week
-   *[other] { $n } expire this week
+    [one] 1 expires soon
+   *[other] { $n } expire soon
 }
 summary-read = { $n } read this week
 fits-label = I have
@@ -439,8 +437,8 @@ member-leave-warning = You lose access to this list. Your statuses, favourites a
 shortcuts-title = Keyboard shortcuts
 shortcuts-move = Next or previous item
 shortcuts-open = Open the item; on its page, the original
-shortcuts-done = Done, Let go, Undo or Unarchive, whichever the item shows
-shortcuts-snooze = Snooze or Keep, when it is offered
+shortcuts-done = Done, Not for me, Undo or Unarchive, whichever the item shows
+shortcuts-snooze = Snooze, when it is offered
 shortcuts-favourite = Add to my favourites, or remove
 shortcuts-search = Search
 shortcuts-help = These shortcuts
