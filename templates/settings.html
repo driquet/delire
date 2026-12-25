@@ -60,6 +60,27 @@
   </form>
 </section>
 
+<section class="panel" id="break">
+  <h2>{{ ctx.t("break-title") }}</h2>
+  {% if let Some(b) = on_break %}<p>{{ b.notice(ctx.lang) }}</p>{% endif %}
+  <p class="hint" id="break-hint">{{ ctx.t("break-hint") }}</p>
+  <form method="post" action="/settings/break">
+    <input type="hidden" name="csrf" value="{{ ctx.csrf }}">
+    <label>{{ ctx.t("break-back-on") }}
+      <input name="back_on" type="date" min="{{ break_days.0 }}" max="{{ break_days.1 }}"{% if let Some(b) = on_break %} value="{{ b.back_on }}"{% endif %} placeholder="YYYY-MM-DD" required aria-describedby="break-hint">
+    </label>
+    <div class="form-actions">
+      {% if on_break.is_some() %}<button type="submit" form="break-end">{{ ctx.t("break-end") }}</button>{% endif %}
+      <button class="primary" type="submit">{% if on_break.is_some() %}{{ ctx.t("break-change") }}{% else %}{{ ctx.t("break-start") }}{% endif %}</button>
+    </div>
+  </form>
+  {% if on_break.is_some() %}
+  <form id="break-end" method="post" action="/settings/break/end" hidden>
+    <input type="hidden" name="csrf" value="{{ ctx.csrf }}">
+  </form>
+  {% endif %}
+</section>
+
 <section class="panel">
   <h2>{{ ctx.t("settings-export") }}</h2>
   <p class="hint" id="export-hint">{{ ctx.t("export-hint") }}</p>

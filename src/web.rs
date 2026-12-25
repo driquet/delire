@@ -156,8 +156,7 @@ impl Ctx {
         let tz = self
             .user
             .as_ref()
-            .and_then(|u| jiff::tz::TimeZone::get(&u.timezone).ok())
-            .unwrap_or(jiff::tz::TimeZone::UTC);
+            .map_or(jiff::tz::TimeZone::UTC, User::zone);
         at.to_zoned_datetime(tz)
             .strftime("%Y-%m-%d %H:%M")
             .to_string()

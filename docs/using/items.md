@@ -44,6 +44,22 @@ For a longer view, search `expires:<7d`.
 
 To mark an item as read, open it and use **Done**.
 
+### Taking a break
+
+Before a holiday, go to Settings, Preferences, and under **Reading break** give the day you are back. Until that day starts, in your time zone:
+
+- Your items wait instead of expiring. Every one gets as much more time as the break lasts.
+- What is added meanwhile, by others or by a feed, waits too: its time starts when you are back.
+- Your queue keeps its order, and says until when the break is on.
+
+What had already expired stays in your archive. The break ends on its own. You can also change the day, or **End the break** early: your items then get only the time it really lasted. A break lasts up to a year.
+
+If you change your time zone, you are still back on the same day.
+
+One exception: when an editor lowers an item's importance, its new, shorter time counts from the day it was added. If that was over before your break, the item expires, even while you are away.
+
+Only your own queue waits. Other members see your items as unread, and are not told that you are away.
+
 ### I have 20 minutes
 
 Once you pick a time, délire goes down your queue and takes what fits, skipping what is too long for the time left. It picks from the list and search you are on; **No limit**, above the items, goes back to all of it. Items without a length are left out, and the page says how many: give them one in **Edit**.

@@ -24,8 +24,8 @@ use utoipa::OpenApi;
 use utoipa_axum::{router::OpenApiRouter, routes};
 
 use crate::{
-    account, admin, atom, auth, config::Config, export, fetch::Fetcher, items, lists, mcp, oidc,
-    sources, tokens, web,
+    account, admin, atom, auth, breaks, config::Config, export, fetch::Fetcher, items, lists, mcp,
+    oidc, sources, tokens, web,
 };
 
 #[derive(Clone)]
@@ -99,6 +99,11 @@ pub fn router(state: AppState) -> Router {
         .routes(routes!(healthz))
         .routes(routes!(readyz))
         .routes(routes!(account::get_me, account::patch_me))
+        .routes(routes!(
+            breaks::get_break,
+            breaks::put_break,
+            breaks::delete_break
+        ))
         .routes(routes!(tokens::list_tokens, tokens::create_token))
         .routes(routes!(tokens::revoke_token))
         .routes(routes!(lists::list_lists, lists::create_list))
@@ -204,6 +209,8 @@ pub fn router(state: AppState) -> Router {
             "/settings",
             get(account::settings).post(account::save_preferences),
         )
+        .route("/settings/break", post(breaks::start_form))
+        .route("/settings/break/end", post(breaks::end_form))
         .route("/settings/security", get(account::security))
         .route("/settings/password", post(account::change_password))
         .route(

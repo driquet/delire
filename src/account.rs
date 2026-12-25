@@ -7,6 +7,7 @@ use axum::{
     http::{HeaderMap, StatusCode, header},
     response::{IntoResponse, Redirect, Response},
 };
+use jiff::civil::Date;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use sqlx::SqlitePool;
@@ -17,6 +18,8 @@ use crate::{
     admin,
     app::AppState,
     auth::{self, ClientIp, Layout, MIN_PASSWORD_LEN, Role, Theme, User},
+    breaks::{self, Break, Breaks},
+    db,
     i18n::Lang,
     mcp,
     palette::Palette,
@@ -75,6 +78,10 @@ struct SettingsPage {
     bookmarklet: Option<String>,
     /// The timezones to pick from: name and current UTC offset.
     timezones: Vec<(String, String)>,
+    /// My reading break, while it is on.
+    on_break: Option<Break>,
+    /// The first and last days I can be back on.
+    break_days: (Date, Date),
 }
 
 #[derive(sqlx::FromRow)]
@@ -526,14 +533,17 @@ pub(crate) async fn settings_page(
         Some("error-current-password") => StatusCode::FORBIDDEN,
         Some(_) => StatusCode::UNPROCESSABLE_ENTITY,
     };
+    let now = state.clock.now();
     let page = SettingsPage {
+        on_break: Breaks::of(&state.db, &user.id).await?.current(&user, now),
+        break_days: breaks::days(&user, now),
         bookmarklet: bookmarklet(state, headers),
         mcp_config: new_token
             .as_deref()
             .and_then(|token| Some(mcp_config(&origin(state, headers)?, token))),
         agents_docs_url: AGENTS_DOCS_URL,
         timezones: if tab == "preferences" {
-            timezones(&user.timezone, state.clock.now())
+            timezones(&user.timezone, now)
         } else {
             Vec::new()
         },
@@ -597,7 +607,7 @@ pub async fn save_preferences(
         timezone: Some(form.timezone),
         ..MePatch::default()
     };
-    match update_me(&state.db, &user, patch).await? {
+    match update_me(&state, &user, patch).await? {
         Ok(()) => Ok(Redirect::to("/settings?saved").into_response()),
         Err(error) => {
             settings_page(
@@ -641,7 +651,7 @@ pub async fn change_password(
         ..MePatch::default()
     };
     let changed = if repeated {
-        update_me(&state.db, &user, patch).await?
+        update_me(&state, &user, patch).await?
     } else {
         Err("error-password-repeat")
     };
@@ -711,7 +721,7 @@ pub struct ApiError {
 
 /// Applies `patch` to `user`. The inner error is the translation key of what was refused.
 async fn update_me(
-    db: &SqlitePool,
+    state: &AppState,
     user: &User,
     patch: MePatch,
 ) -> Result<std::result::Result<(), &'static str>> {
@@ -736,7 +746,7 @@ async fn update_me(
             let current: Option<String> =
                 sqlx::query_scalar("SELECT password_hash FROM users WHERE id = ?")
                     .bind(&user.id)
-                    .fetch_one(db)
+                    .fetch_one(&state.db)
                     .await?;
             let given = patch.current_password.unwrap_or_default();
             if !auth::verify_password(given, current).await {
@@ -746,7 +756,10 @@ async fn update_me(
         }
     };
 
-    let mut tx = db.begin().await?;
+    let mut tx = db::write(&state.db).await?;
+    if let Some(zone) = &timezone {
+        breaks::change_zone(&mut tx, &user.id, zone, state.clock.now()).await?;
+    }
     sqlx::query(
         "UPDATE users SET display_name = COALESCE(?, display_name), language = COALESCE(?, language), \
          layout = COALESCE(?, layout), theme = COALESCE(?, theme), palette = COALESCE(?, palette), timezone = COALESCE(?, timezone), \
@@ -811,7 +824,7 @@ pub async fn patch_me(
     if !auth::api_csrf_ok(&user, &headers) {
         return Ok(StatusCode::FORBIDDEN.into_response());
     }
-    match update_me(&state.db, &user, patch).await? {
+    match update_me(&state, &user, patch).await? {
         Ok(()) => Ok(Json(load_me(&state.db, &user.id).await?).into_response()),
         Err(key) => {
             let status = if key == "error-current-password" {
