@@ -17,13 +17,13 @@ Open <http://127.0.0.1:8080> and create the first account. Data goes to `./data`
 
 ## Documentation
 
-- **Install**: [Docker](docs/installation/docker.md), [binary](docs/installation/binary.md), [reverse proxy](docs/installation/reverse-proxy.md)
-- **Configure**: [every setting](docs/configuration/reference.md), [single sign-on](docs/configuration/sso.md)
-- **Use**: [lists and sharing](docs/using/lists.md), [items and expiry](docs/using/items.md), [adding links](docs/using/adding.md), [search](docs/using/search.md), [feeds](docs/using/feeds.md)
-- **Integrate**: [REST API](docs/integrations/api.md), [agents over MCP](docs/integrations/agents.md), [command line](docs/integrations/cli.md)
-- **Administer**: [users and settings](docs/administration/users.md), [backup and upgrade](docs/administration/backup.md), [logs](docs/administration/logs.md), [security](docs/administration/security.md), [troubleshooting](docs/administration/troubleshooting.md)
+- **Install**: [Docker](https://driquet.github.io/delire/installation/docker/), [binary](https://driquet.github.io/delire/installation/binary/), [reverse proxy](https://driquet.github.io/delire/installation/reverse-proxy/)
+- **Configure**: [every setting](https://driquet.github.io/delire/configuration/reference/), [single sign-on](https://driquet.github.io/delire/configuration/sso/)
+- **Use**: [lists and sharing](https://driquet.github.io/delire/using/lists/), [items and expiry](https://driquet.github.io/delire/using/items/), [adding links](https://driquet.github.io/delire/using/adding/), [search](https://driquet.github.io/delire/using/search/), [feeds](https://driquet.github.io/delire/using/feeds/)
+- **Integrate**: [REST API](https://driquet.github.io/delire/integrations/api/), [agents over MCP](https://driquet.github.io/delire/integrations/agents/), [command line](https://driquet.github.io/delire/integrations/cli/)
+- **Administer**: [users and settings](https://driquet.github.io/delire/administration/users/), [backup and upgrade](https://driquet.github.io/delire/administration/backup/), [logs](https://driquet.github.io/delire/administration/logs/), [security](https://driquet.github.io/delire/administration/security/), [troubleshooting](https://driquet.github.io/delire/administration/troubleshooting/)
 
-The same pages are on [driquet.github.io/delire](https://driquet.github.io/delire/). To read them as a site from a checkout, run `make docs-serve` (it needs [uv](https://docs.astral.sh/uv/)) and open <http://127.0.0.1:8000>.
+It is all on [driquet.github.io/delire](https://driquet.github.io/delire/). To read it from a checkout, run `make docs-serve` (it needs [uv](https://docs.astral.sh/uv/)) and open <http://127.0.0.1:8000>.
 
 ## Licence
 

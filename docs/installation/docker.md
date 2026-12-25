@@ -12,7 +12,7 @@ The image holds délire and nothing else. It runs as user 65532, listens on port
 This runs délire on your own machine, without a proxy, and forgets everything when you stop it with Ctrl+C:
 
 ```sh
-docker run --rm -p 127.0.0.1:8080:8080 -e DELIRE_PUBLIC_URL=http://127.0.0.1:8080 ghcr.io/driquet/delire:0.1
+docker run --rm -p 127.0.0.1:8080:8080 -e DELIRE_PUBLIC_URL=http://127.0.0.1:8080 ghcr.io/driquet/delire:0.2
 ```
 
 Open <http://127.0.0.1:8080> and create the first account. The steps below are for an instance to keep.
@@ -96,4 +96,4 @@ docker compose pull
 docker compose up -d
 ```
 
-The tag `0.1` gets the fixes to version 0.1 only. To move to the next version, change the tag first.
+The tag `0.2` gets the fixes to version 0.2 only. To move to the next version, change the tag first.

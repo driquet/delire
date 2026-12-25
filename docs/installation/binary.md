@@ -12,7 +12,7 @@ délire is one executable with everything in it: pages, styles, translations and
 Take the number of the version you want from the [releases](https://github.com/driquet/delire/releases), and `arm64` instead of `amd64` if that is your machine:
 
 ```sh
-VERSION=0.1.0 ARCH=amd64
+VERSION=0.2.0 ARCH=amd64
 URL=https://github.com/driquet/delire/releases/download/v$VERSION/delire-linux-$ARCH
 curl -fLO "$URL" -fLO "$URL.sha256"
 sha256sum -c delire-linux-$ARCH.sha256
