@@ -2789,6 +2789,129 @@ async fn queue_ranks_by_my_deadline() {
     assert_eq!(alice.titles(&list, "date").await, ["new", "old"]);
 }
 
+#[tokio::test]
+async fn items_are_picked_to_fit_a_time() {
+    let state = state(Config::default()).await;
+    let app = router(state.clone());
+    let mut alice = setup(&app).await;
+    let list = default_list(&state, "alice").await;
+    // Not in rank order, which is Unknown, Talk, Twelve, Seven, Zero, Low.
+    for (title, importance, minutes) in [
+        ("Twelve", "high", json!(12)),
+        ("Unknown", "must", Value::Null),
+        ("Zero", "normal", json!(0)),
+        ("Seven", "normal", json!(7)),
+        ("Low", "low", json!(3)),
+        ("Talk", "high", json!(64)),
+    ] {
+        let url = format!("https://vimeo.com/{title}");
+        let item = json!({"url": url, "title": title, "importance": importance, "type": "video",
+                          "read_minutes": minutes});
+        let res = alice.add_item(&list, item).await;
+        assert_eq!(res.json()["read_minutes"], minutes);
+    }
+
+    // The length filter, strict; an item without a length matches neither side.
+    assert_eq!(alice.search(&list, "length:<7").await, ["Zero", "Low"]);
+    assert_eq!(alice.search(&list, "length:>12").await, ["Talk"]);
+    assert_eq!(
+        alice.search(&list, "-length:>7").await,
+        ["Unknown", "Seven", "Zero", "Low"]
+    );
+
+    // In rank order: Talk is too long, Seven fits after Twelve, then Low does not.
+    let picked = ["Twelve", "Seven", "Zero"];
+    assert_eq!(alice.search(&list, "is:unread fits:20").await, picked);
+    assert_eq!(alice.search(&list, "fits:19").await, picked);
+    assert_eq!(
+        alice.search(&list, "fits:18").await,
+        ["Twelve", "Zero", "Low"]
+    );
+    assert_eq!(
+        alice.search(&list, "fits:20 -title:twelve").await,
+        ["Seven", "Zero", "Low"]
+    );
+    // The sort orders what is picked, it does not change it.
+    for (sort, expected) in [
+        ("importance", picked),
+        ("date", ["Seven", "Zero", "Twelve"]),
+        ("archived", ["Seven", "Zero", "Twelve"]),
+    ] {
+        let query = format!("q=fits:20&sort={sort}");
+        assert_eq!(alice.find(&list, &query).await, expected, "{sort}");
+        let page = alice.get(&format!("/?{query}")).await.body;
+        assert_eq!(card_titles(&page), expected, "{sort}");
+    }
+    for bad in ["fits:0", "fits:abc", "-fits:20", "length:20"] {
+        let res = alice
+            .get(&format!("/api/v1/lists/{list}/items?q={bad}"))
+            .await;
+        assert_eq!(res.status, StatusCode::UNPROCESSABLE_ENTITY, "{bad}");
+        assert!(res.body.contains(bad), "{bad}");
+    }
+
+    // The page: the queue offers the times, and what is picked is still the queue.
+    let home = alice.get("/").await.body;
+    assert!(home.contains(r#"href="/?q=fits%3A40+is%3Aunread""#));
+    assert!(home.contains(r#"class="icon-button" popovertarget="pick""#));
+    assert!(home.contains(r#"stroke-dasharray="40 60""#) && home.contains("<strong>40</strong>"));
+    assert!(!home.contains("No limit"));
+    assert!(
+        !alice
+            .get("/?q=")
+            .await
+            .body
+            .contains(r#"popovertarget="pick""#)
+    );
+    let page = alice
+        .get(&format!(
+            "/?q=fits:20+is:unread+type:video&list={list}&sort=date"
+        ))
+        .await
+        .body;
+    let same = format!("+is%3Aunread+type%3Avideo&#38;list={list}&#38;sort=date\"");
+    assert!(page.contains(&format!("{same} aria-current=\"true\"><svg")));
+    assert!(page.contains(&format!(
+        "href=\"/?q=is%3Aunread+type%3Avideo&#38;list={list}&#38;sort=date\">No limit"
+    )));
+    let page = alice.get("/?q=fits:20+is:unread").await.body;
+    assert!(page.contains("<h1>Unread</h1>") && page.contains(r#"href="/random""#));
+    assert!(page.contains(r#"class="icon-button active" popovertarget="pick""#));
+    assert!(page.contains("19 of 20\u{a0}min · 1 item without a length left out"));
+
+    // Once one is done, the next load picks anew from what is left.
+    let uri = format!("/api/v1/lists/{list}/items?q=title:twelve");
+    let twelve = id(&alice.get(&uri).await.json()[0]);
+    let form = [
+        ("status", "archived"),
+        ("reason", "read"),
+        ("back", "/?q=fits:20"),
+    ];
+    let res = alice.post(&format!("/items/{twelve}/status"), &form).await;
+    assert_eq!(res.location(), "/?q=fits:20");
+    let page = alice.get("/?q=fits:20+is:unread").await.body;
+    assert_eq!(card_titles(&page), ["Seven", "Zero", "Low"]);
+    let page = alice.get("/?q=fits:5+title:talk").await.body;
+    assert!(page.contains("Nothing fits in 5 minutes.") && page.contains("0 of 5\u{a0}min"));
+    // Nothing found at all, whatever the time.
+    let page = alice.get("/?q=fits:5+title:nope").await.body;
+    assert!(page.contains("No items match.") && !page.contains("Nothing fits"));
+
+    // On equal scores the newest is picked, even where the sort puts the older one first.
+    let item = json!({"url": "https://vimeo.com/Eight", "title": "Eight", "type": "video",
+                      "read_minutes": 8});
+    let eight = id(&alice.add_item(&list, item).await.json());
+    alice.set_status(&eight, "read").await;
+    state.clock.advance(jiff::SignedDuration::from_secs(60));
+    let uri = format!("/api/v1/lists/{list}/items?q=title:seven");
+    let seven = id(&alice.get(&uri).await.json()[0]);
+    alice.set_status(&seven, "read").await;
+    let query = "q=is:archived+importance:normal&sort=archived";
+    assert_eq!(alice.find(&list, query).await, ["Seven", "Eight"]);
+    let query = "q=is:archived+importance:normal+fits:8&sort=archived";
+    assert_eq!(alice.find(&list, query).await, ["Eight"]);
+}
+
 /// The card titles on a page, in order.
 fn card_titles(body: &str) -> Vec<String> {
     body.split(r#"<a class="title""#)
@@ -5203,6 +5326,11 @@ async fn mcp_tools_curate_a_shared_list() {
     let args = json!({"list_id": list, "q": "tag:other"});
     let found = tool(&app, &token, "list_items", args).await.unwrap();
     assert_eq!(found["items"], json!([]));
+    for (q, n) in [("fits:9", 1), ("fits:8", 0), ("length:<9", 0)] {
+        let args = json!({"list_id": list, "q": q});
+        let found = tool(&app, &token, "list_items", args).await.unwrap();
+        assert_eq!(found["items"].as_array().unwrap().len(), n, "{q}");
+    }
     let args = json!({"list_id": list, "q": "is:nope"});
     let err = tool(&app, &token, "list_items", args).await.unwrap_err();
     assert!(err.starts_with("422") && err.contains("is:nope"), "{err}");

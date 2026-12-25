@@ -88,5 +88,5 @@ One member's free text on one item, which they can edit. Visible to every member
 _Avoid_: Comment, annotation, feedback
 
 **Filter**:
-A word in the search box that narrows the items, such as `tag:nlp`, `is:fav` or `by:alice`. People and agents use the same filters.
+A word in the search box that narrows the items, such as `tag:nlp`, `is:fav` or `by:alice`. People and agents use the same filters. `fits:20` is the one that looks at items together: it picks what to read in 20 minutes.
 _Avoid_: Qualifier, operator, query
