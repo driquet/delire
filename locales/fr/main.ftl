@@ -307,7 +307,7 @@ tags-items = { $n ->
 }
 pick-title = Choisis pour moi
 random = Surprends-moi
-random-title = Un élément non lu au hasard
+random-title = Un non-lu au hasard
 search-options = Filtres
 nav-admin = Administration
 admin-title = Administration
