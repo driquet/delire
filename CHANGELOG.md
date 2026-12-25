@@ -7,6 +7,9 @@ What changes for the people who use or run délire, newest version first. Versio
 - **Videos show how long they last** instead of a reading time, when their page says it: YouTube, TED, Arte and PeerTube do, Vimeo does not. Such a link gets the type Video on its own, unless you chose another. Changing an item's type to Video clears its time, unless you give one with it.
 - **When updating**: YouTube videos already in your lists lose their "1 min", a wrong count (one you typed goes too). Press **Refresh** on an item to read its real length. Videos from other sites keep their time: to correct one, empty **Length** in Edit, then press **Refresh**.
 - **I have 20 minutes**: the dice by the search box, now **Pick for me**, offers 5, 10, 20 or 40 minutes next to a random item, and délire takes the best ranked items that fit. In a search, for people, the API and agents alike, `fits:15` does it for any time, and `length:<20` or `length:>20` filters on how long an item takes.
+- **Last call**: "4 expire soon", above your queue, leads to what expires in the next 3 days, to snooze or archive one by one or all at once. In a search, `expires:<7d` filters on the time left, and the new sort "Expires first" goes by it (`sort=expires` in the API).
+- **Snoozes are counted**, for you alone, from this version on: from the third, an item says "snoozed 3 times". The API and your exported data have the count, as `snoozes`. A snooze that would add less than an hour now does nothing.
+- **Undo**, after Done or Not for me, puts an item back with the time it had left. It used to start its time again.
 
 ## 0.1.0
 

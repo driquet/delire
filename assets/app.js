@@ -268,7 +268,7 @@ if (shortcuts) {
       if (!button?.checkVisibility({ visibilityProperty: true })) return;
       focus(card); // The button may be about to go.
       button.click();
-      if (card && button.value === "read") focus(after(card));
+      if (card && button.name === "reason") focus(after(card));
     }
   });
 }

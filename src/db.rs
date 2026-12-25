@@ -7,7 +7,7 @@ use std::{
 
 use anyhow::{Context, bail, ensure};
 use sqlx::{
-    ConnectOptions, Connection, SqlitePool,
+    ConnectOptions, Connection, Sqlite, SqlitePool, Transaction,
     sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions},
 };
 use ulid::Ulid;
@@ -54,6 +54,12 @@ async fn connect(options: SqliteConnectOptions, max: u32) -> anyhow::Result<Sqli
     );
     sqlx::migrate!().run(&pool).await?;
     Ok(pool)
+}
+
+/// Starts a transaction that reads and then writes. It takes the write lock before reading: SQLite
+/// refuses at once, without waiting, such a transaction when another one wrote in between.
+pub async fn write(db: &SqlitePool) -> sqlx::Result<Transaction<'static, Sqlite>> {
+    db.begin_with("BEGIN IMMEDIATE").await
 }
 
 /// Writes a consistent copy of the database in `data_dir` to `file`, even while a server uses it.
@@ -198,6 +204,28 @@ mod tests {
             kept("article", Some(1)),
         ];
         assert_eq!(items, expected);
+    }
+
+    #[tokio::test]
+    async fn statuses_of_0_1_0_start_without_snoozes() {
+        let pool = SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await
+            .unwrap();
+        let run = async |sql: &'static str| sqlx::raw_sql(sql).execute(&pool).await.unwrap();
+        run(include_str!("../migrations/0001_init.sql")).await;
+        run("PRAGMA foreign_keys = OFF; \
+             INSERT INTO statuses (item_id, user_id, status, deadline, favourite, note, changed_at) \
+             VALUES ('i', 'u', 'unread', '2027-01-01T00:00:00Z', 1, 'N', '')")
+        .await;
+        run(include_str!("../migrations/0003_snoozes.sql")).await;
+        let row: (String, bool, String, i64) =
+            sqlx::query_as("SELECT deadline, favourite, note, snoozes FROM statuses")
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert_eq!(row, ("2027-01-01T00:00:00Z".into(), true, "N".into(), 0));
     }
 
     #[cfg(unix)]

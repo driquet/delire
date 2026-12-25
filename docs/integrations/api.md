@@ -41,7 +41,7 @@ curl -G -H "Authorization: Bearer $DELIRE_TOKEN" \
 | Parameter | Does |
 |---|---|
 | `q` | Searches; empty for every item, archived ones included |
-| `sort` | `score` (the default), `importance`, `date` or `archived` |
+| `sort` | `score` (the default), `importance`, `date`, `archived` or `expires` (soonest first) |
 | `include=states` | Adds every member's status, favourite and note |
 | `updated_since` | Only what changed since then |
 
@@ -54,7 +54,7 @@ curl -X PUT -H "Authorization: Bearer $DELIRE_TOKEN" -H "Content-Type: applicati
   -d '{"status": "archived", "reason": "read"}' "$DELIRE_URL/api/v1/items/$ITEM_ID/status"
 ```
 
-The other reason is `not_interesting`. `{"status": "unread"}` unarchives, or snoozes an unread item.
+The other reason is `not_interesting`. `{"status": "unread"}` unarchives, or snoozes an unread item. A snooze that would add less than an hour changes nothing, so a retried snooze is safe. A retried unarchive is too, unless the instance's snooze is longer than the item's time to live: it then counts as a snooze. An item's `snoozes` says how many times you snoozed it.
 
 ## Every endpoint
 

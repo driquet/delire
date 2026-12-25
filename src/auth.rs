@@ -25,7 +25,7 @@ use sqlx::SqlitePool;
 use tracing::Span;
 use ulid::Ulid;
 
-use crate::{admin::Instance, app::AppState, i18n::Lang, mcp, palette::Palette};
+use crate::{admin::Instance, app::AppState, db, i18n::Lang, mcp, palette::Palette};
 
 pub const SESSION_COOKIE: &str = "delire_session";
 pub const CSRF_COOKIE: &str = "delire_csrf";
@@ -284,9 +284,7 @@ pub async fn start_session(
         .await?
         .session_days
         .unwrap_or(state.config.session_days.into());
-    // Takes the write lock before reading: SQLite refuses at once, without waiting, a transaction
-    // that reads and then writes when another one wrote in between.
-    let mut tx = state.db.begin_with("BEGIN IMMEDIATE").await?;
+    let mut tx = db::write(&state.db).await?;
 
     let (first, lang): (bool, Lang) =
         sqlx::query_as("SELECT last_seen_at IS NULL, language FROM users WHERE id = ?")

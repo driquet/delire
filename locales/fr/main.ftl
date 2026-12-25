@@ -135,14 +135,31 @@ expires-in-hours = { $n ->
 countdown-days = { $n } j
 countdown-hours = { $n } h
 item-snooze = Repousser
+item-snoozed = repoussé { $n } fois
+last-call-title = Dernier appel
+last-call-empty = Rien n’expire bientôt.
+last-call-snooze-all = Tout repousser
+last-call-archive-all = Tout archiver
+last-call-ask-title = Archiver tous ces éléments ?
+last-call-ask = Les éléments de cette page vont dans vos archives comme « Pas pour moi ». Vous pourrez encore les désarchiver, un par un. Cela ne concerne que vous.
+last-call-snoozed = { $n ->
+    [0] Rien n’a changé.
+    [one] { $n } élément repoussé.
+   *[other] { $n } éléments repoussés.
+}
+last-call-archived = { $n ->
+    [0] Rien n’a changé.
+    [one] { $n } élément archivé.
+   *[other] { $n } éléments archivés.
+}
 error-snooze-must = Un incontournable n'expire jamais : rien à repousser.
 summary-unread = { $n ->
     [one] { $n } non lu
    *[other] { $n } non lus
 }
 summary-expiring = { $n ->
-    [one] { $n } expire cette semaine
-   *[other] { $n } expirent cette semaine
+    [one] { $n } expire bientôt
+   *[other] { $n } expirent bientôt
 }
 summary-read = { $n ->
     [one] { $n } lu cette semaine
@@ -268,6 +285,7 @@ nav-archive = Archives
 favourites-title = Favoris
 archive-title = Archives
 sort-archived = Date d’archivage
+sort-expires = Expiration la plus proche
 search-unknown = Filtres inconnus, ignorés :
 search-help-title = Filtres de recherche
 search-help-words = Les mots cherchent dans le titre, l’URL, la source ou les étiquettes ; tous doivent correspondre. Les guillemets gardent une expression.
@@ -286,6 +304,7 @@ search-help-url = L’URL contient
 search-help-source = La source contient
 search-help-by = Le nom affiché de qui l’a ajouté contient
 search-help-age = Ajouté il y a moins de 7 jours, il y a plus de 2 semaines (h : heures, d : jours, w : semaines)
+search-help-expires = Non lu, et quitte ma file dans moins de 7 jours, dans plus de 2 semaines (h : heures, d : jours, w : semaines)
 search-help-length = Prend moins de 20 minutes, ou plus de 20 minutes
 search-help-fits = De quoi lire en 20 minutes : les éléments les mieux classés qui tiennent ensemble, parmi ce que trouve le reste de la recherche
 error-search = Filtres inconnus :
@@ -424,7 +443,7 @@ member-leave-warning = Vous perdez l'accès à la liste. Vos statuts, favoris et
 shortcuts-title = Raccourcis clavier
 shortcuts-move = Élément suivant ou précédent
 shortcuts-open = Ouvrir l’élément ; sur sa page, l’original
-shortcuts-done = Lu, Annuler ou Désarchiver, selon ce que l’élément propose
+shortcuts-done = Lu, Pas pour moi, Annuler ou Désarchiver, selon ce que l’élément propose
 shortcuts-snooze = Repousser, quand c’est proposé
 shortcuts-favourite = Ajouter à mes favoris, ou retirer
 shortcuts-search = Rechercher

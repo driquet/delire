@@ -10,7 +10,7 @@ use axum::{
 };
 use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
-use sqlx::SqlitePool;
+use sqlx::{SqliteExecutor, SqlitePool};
 use ulid::Ulid;
 use utoipa::ToSchema;
 
@@ -99,7 +99,7 @@ pub struct InstancePatch {
 
 impl Instance {
     /// The stored settings, with the default for each one never saved.
-    pub async fn load(db: &SqlitePool) -> anyhow::Result<Self> {
+    pub async fn load(db: impl SqliteExecutor<'_>) -> anyhow::Result<Self> {
         let rows: Vec<(String, String)> = sqlx::query_as("SELECT key, value FROM settings")
             .fetch_all(db)
             .await?;

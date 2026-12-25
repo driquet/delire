@@ -382,6 +382,9 @@ button.danger:hover { background: color-mix(in srgb, var(--imp-must) 10%, transp
 .empty::before { content: "📚" / ""; display: block; margin-bottom: .75rem; font-size: 2.5rem; line-height: 1; }
 /* On Unread, by the search box: how much is unread, expiring and read. */
 .queue-summary { margin: calc(-1 * var(--space-s)) .25rem var(--space-m); color: var(--muted); font-size: var(--text-sm); }
+/* Snooze all and Archive all, under the cards while there are any. */
+#last-call { margin-top: var(--space-m); }
+.queue:not(:has(.card)) ~ #last-call { display: none; }
 
 /* ---------- Form fields ---------- */
 label { display: block; margin: 0 0 var(--space-m); font-size: var(--text-sm); font-weight: 600; }
@@ -529,6 +532,7 @@ label > textarea.line { min-height: var(--tap); resize: none; }
   main > .page-head ~ .queue-summary { grid-row: 4; }
   main > .filters ~ .error { grid-row: 5; }
   main > .filters ~ :is(.queue, .empty) { grid-row: 6; }
+  main > #last-call { grid-row: 7; }
 }
 .add { position: relative; }
 /* Open, the panel takes its own row under the title and the other buttons. */
@@ -649,9 +653,10 @@ button[aria-disabled] { opacity: .7; cursor: progress; }
 .meta .imp { color: var(--imp); font-weight: 700; }
 .meta .new-label { color: var(--accent); font-weight: 700; }
 .card .left { color: var(--imp-must); font-weight: 600; white-space: nowrap; }
-/* Snoozed: htmx removed the form, the time left goes with it. */
-.card:not(:has(.countdown)) .left { display: none; }
-.card:not(:has(.countdown)) .meta > :has(+ .left)::after { content: none; }
+/* Snoozed: htmx removed the form, the time left goes with it. On Last call the whole card goes,
+   and one that a snooze would not help says its time left without the form. */
+.queue:not(.last-call) .card:not(:has(.countdown)) .left { display: none; }
+.queue:not(.last-call) .card:not(:has(.countdown)) .meta > :has(+ .left)::after { content: none; }
 .card h2 { font-size: var(--text-lg); font-weight: 650; line-height: 1.35; text-wrap: pretty; }
 .card .title { color: var(--fg); text-decoration: none; overflow-wrap: anywhere; }
 /* The whole card opens the item; the foot sits above this layer. */
@@ -1085,12 +1090,12 @@ dd { margin: 0 0 .75rem; }
   .card h2 { display: -webkit-box; grid-area: title; align-self: end; overflow: hidden; line-height: 1.3; -webkit-box-orient: vertical; -webkit-line-clamp: 2; }
   .card > .meta { grid-area: meta; align-self: start; overflow: hidden; margin: 0; text-overflow: ellipsis; white-space: nowrap; }
   /* The time left is never cut: the source gives way. */
-  .card:has(.countdown) > .meta { display: flex; }
-  .card:has(.countdown) > .meta > * { flex: none; white-space: pre; }
-  .card:has(.countdown) > .meta > .source { flex: 0 1 auto; overflow: hidden; min-width: 0; text-overflow: ellipsis; }
-  .card:has(.countdown) > .meta > :not(:last-child, .source)::after { content: "\a0·\a0"; }
-  .card:has(.countdown) > .meta > .source::after { content: none; }
-  .card:has(.countdown) > .meta > .left::before { content: "\a0·\a0"; color: var(--muted); font-weight: 400; }
+  .card:has(.left) > .meta { display: flex; }
+  .card:has(.left) > .meta > * { flex: none; white-space: pre; }
+  .card:has(.left) > .meta > .source { flex: 0 1 auto; overflow: hidden; min-width: 0; text-overflow: ellipsis; }
+  .card:has(.left) > .meta > :not(:last-child, .source)::after { content: "\a0·\a0"; }
+  .card:has(.left) > .meta > .source::after { content: none; }
+  .card:has(.left) > .meta > .left::before { content: "\a0·\a0"; color: var(--muted); font-weight: 400; }
   .card > :is(.why, .excerpt) { display: block; grid-area: why; margin: 0; padding-right: var(--space-s); font-size: .8rem; text-overflow: ellipsis; white-space: nowrap; }
   .card > .thumb { grid-area: thumb; width: 36px; height: 36px; margin: 0; }
   .card-foot { display: contents; }
@@ -1124,7 +1129,9 @@ dd { margin: 0 0 .75rem; }
     .card:has(.countdown) > :is(.why, .excerpt) { display: none; }
   }
   @media (min-width: 68rem) {
-    .card { grid-template: "thumb title title snooze tags star done" auto "thumb meta why snooze tags star done" auto / var(--thumb) fit-content(65%) minmax(0, 1fr) auto auto auto auto; }
+    /* As soon as one row has Snooze, all keep its place: the tags stay on one edge. */
+    .queue:has(.countdown) { --snooze: 6.25rem; }
+    .card { grid-template: "thumb title title tags snooze star done" auto "thumb meta why tags snooze star done" auto / var(--thumb) fit-content(65%) minmax(0, 1fr) auto var(--snooze, auto) auto auto; }
     .card-foot .tags { display: flex; grid-area: tags; justify-content: flex-end; width: 12rem; margin-inline: var(--space-s); font-size: .8rem; }
     .card-foot:has(.undo) .tags { visibility: hidden; }
   }
@@ -1248,6 +1255,7 @@ dd { margin: 0 0 .75rem; }
   .card > :is(.why, .excerpt) { grid-area: why; margin-top: .3rem; font-size: .88rem; line-height: 1.45; -webkit-line-clamp: 6; }
   .card:has(.thumb) h2, .card:has(.thumb) > :is(.why, .excerpt) { -webkit-line-clamp: 2; }
   .card .meta > span:not([class]), .card .left { grid-area: left; margin-top: .3rem; font-size: .8rem; }
+  .card .left:has(.snoozed) { white-space: normal; }
   .card .meta .source { display: -webkit-box; grid-area: source; overflow: hidden; line-height: 1.3; overflow-wrap: anywhere; -webkit-box-orient: vertical; -webkit-line-clamp: 2; }
   .card-foot > * { position: relative; z-index: 1; }
   .card-foot .tags { grid-area: tags; height: 1.7rem; margin-top: .3rem; }

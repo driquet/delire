@@ -100,6 +100,8 @@ struct ExportedItem {
     favourite: bool,
     /// My note on it.
     note: Option<String>,
+    /// How many times I snoozed it.
+    snoozes: i64,
 }
 
 impl From<ItemView> for ExportedItem {
@@ -126,6 +128,7 @@ impl From<ItemView> for ExportedItem {
             archived_at: view.archived_at,
             favourite: view.favourite,
             note: view.note,
+            snoozes: view.snoozes,
         }
     }
 }

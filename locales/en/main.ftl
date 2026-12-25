@@ -135,11 +135,28 @@ expires-in-hours = { $n ->
 countdown-days = { $n } d
 countdown-hours = { $n } h
 item-snooze = Snooze
+item-snoozed = snoozed { $n } times
+last-call-title = Last call
+last-call-empty = Nothing expires soon.
+last-call-snooze-all = Snooze all
+last-call-archive-all = Archive all
+last-call-ask-title = Archive all of these?
+last-call-ask = The items on this page go to your archive as “Not for me”. You can still unarchive them there, one by one. This only affects you.
+last-call-snoozed = { $n ->
+    [0] Nothing changed.
+    [one] 1 item snoozed.
+   *[other] { $n } items snoozed.
+}
+last-call-archived = { $n ->
+    [0] Nothing changed.
+    [one] 1 item archived.
+   *[other] { $n } items archived.
+}
 error-snooze-must = A must item never expires: there is nothing to snooze.
 summary-unread = { $n } unread
 summary-expiring = { $n ->
-    [one] 1 expires this week
-   *[other] { $n } expire this week
+    [one] 1 expires soon
+   *[other] { $n } expire soon
 }
 summary-read = { $n } read this week
 fits-label = I have
@@ -262,6 +279,7 @@ nav-archive = Archive
 favourites-title = Favourites
 archive-title = Archive
 sort-archived = Date archived
+sort-expires = Expires first
 search-unknown = Unknown filters, ignored:
 search-help-title = Search filters
 search-help-words = Words match the title, URL, source or tags; all must match. Quotes keep a phrase.
@@ -280,6 +298,7 @@ search-help-url = URL contains
 search-help-source = Source contains
 search-help-by = Display name of who added it contains
 search-help-age = Added less than 7 days ago, more than 2 weeks ago (h: hours, d: days, w: weeks)
+search-help-expires = Unread, and leaves my queue in less than 7 days, in more than 2 weeks (h: hours, d: days, w: weeks)
 search-help-length = Takes less, or more, than 20 minutes
 search-help-fits = What to read in 20 minutes: the best ranked items that fit together, among those the rest of the search finds
 error-search = Unknown filters:
@@ -418,7 +437,7 @@ member-leave-warning = You lose access to this list. Your statuses, favourites a
 shortcuts-title = Keyboard shortcuts
 shortcuts-move = Next or previous item
 shortcuts-open = Open the item; on its page, the original
-shortcuts-done = Done, Undo or Unarchive, whichever the item shows
+shortcuts-done = Done, Not for me, Undo or Unarchive, whichever the item shows
 shortcuts-snooze = Snooze, when it is offered
 shortcuts-favourite = Add to my favourites, or remove
 shortcuts-search = Search

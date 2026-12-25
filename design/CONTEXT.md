@@ -72,12 +72,16 @@ The moment an item expires for one member. It starts as the item's expiry and is
 _Avoid_: Due date, TTL (the TTL is the duration, the deadline is the moment)
 
 **Unarchive**:
-A member putting an archived item back in their own queue with a fresh deadline. Undo after a misclick is an unarchive.
+A member putting an archived item back in their own queue with a fresh deadline. Undo, after a misclick, is not one: the item goes back as it was.
 _Avoid_: Rescue, restore
 
 **Snooze**:
-A member keeping an unread item in their queue with a fresh deadline: the instance's snooze duration from now if one is set, else a full time to live. It never brings the deadline closer.
+A member keeping an unread item in their queue with a fresh deadline: the instance's snooze duration from now if one is set, else a full time to live. It never brings the deadline closer, and does nothing when it would add less than an hour. Each member's snoozes of an item are counted.
 _Avoid_: Postpone, remind
+
+**Last call**:
+The items of a member's queue that expire in less than 3 days, on one page where they snooze each or archive it as not interesting, or all at once.
+_Avoid_: Expiring soon, triage, inbox
 
 **Favourite**:
 A member's star on an item, whatever its status: worth keeping, more than merely read. Visible to every member.
