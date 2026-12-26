@@ -42,6 +42,10 @@ pub struct Ctx {
 pub struct Nav {
     /// My lists, each with its unread count.
     pub lists: Vec<(ListView, usize)>,
+    /// How many books the logo's cat sleeps on, from [`books`].
+    pub books: u8,
+    /// I am on a reading break, and so is the cat.
+    pub away: bool,
     /// This page's entry, from [`here`].
     pub here: String,
 }
@@ -53,6 +57,15 @@ impl Nav {
 
     pub fn groups(&self) -> [ListGroup<'_, (ListView, usize)>; 2] {
         lists::groups(&self.lists, |(l, _)| l)
+    }
+}
+
+/// The logo's pile for a queue of `unread` links, over all my lists: one to three books.
+pub fn books(unread: usize) -> u8 {
+    match unread {
+        0..=10 => 1,
+        11..=30 => 2,
+        _ => 3,
     }
 }
 

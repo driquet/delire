@@ -2,6 +2,10 @@
 
 What changes for the people who use or run délire, newest version first. Versions follow [semantic versioning](https://semver.org); before 1.0.0, any `0.X.0` can change how things work.
 
+## 0.3.0
+
+- **The cat's pile**: on wide screens, the logo's cat sleeps on one book, on two from 11 unread items, on three from 31. During a reading break, the cat is away too.
+
 ## 0.2.0
 
 - **Before updating**, [back up](https://driquet.github.io/delire/administration/backup/): the update changes the database, and 0.1.0 cannot open it afterwards.
