@@ -1,10 +1,11 @@
 {% extends "base.html" %}
 {% import "_icons.html" as icons %}
+{% import "_logo.html" as logo %}
 {% block title %}{{ ctx.t("about-title") }}{% endblock %}
 {% block content %}
 <h1 class="page-title">{{ ctx.t("about-title") }}</h1>
 <div class="panel about">
-  {% include "_logo.html" %}
+  {% call logo::logo(1, true) %}{% endcall %}
   <p class="brand-name">délire</p>
   <p>{{ ctx.t("about-tagline") }}</p>
   <p class="pun">{{ ctx.t("about-name") }}</p>

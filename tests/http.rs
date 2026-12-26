@@ -5940,6 +5940,63 @@ async fn owners_give_a_list_an_icon_every_member_sees() {
 }
 
 #[tokio::test]
+async fn the_logos_cat_sleeps_on_a_pile_that_follows_my_queue() {
+    /// The books of the first logo of a page, and whether the cat is there.
+    fn logo(body: &str) -> (usize, bool) {
+        let logo = body.split(r#"<svg class="logo""#).nth(1).expect("a logo");
+        let logo = logo.split("</svg>").next().unwrap();
+        (
+            logo.matches("#ffb703").count(),
+            logo.contains("#6a5ed3") && logo.contains("cat-z"),
+        )
+    }
+    let state = state(Config::default()).await;
+    let app = router(state.clone());
+    let mut alice = setup(&app).await;
+    let list = default_list(&state, "alice").await;
+    add_membership(&state, "L2", "alice", "owner").await;
+    assert_eq!(logo(&alice.get("/").await.body), (1, true));
+
+    let mut last = String::new();
+    for n in 1..=31 {
+        let url = json!({"url": format!("https://example.org/{n}")});
+        last = id(&alice.add_item(&list, url.clone()).await.json());
+        // A link in two lists counts once.
+        if n <= 10 {
+            alice.add_item("L2", url).await;
+        }
+        let expected = [(10, 1), (11, 2), (30, 2), (31, 3)];
+        if let Some((_, books)) = expected.iter().find(|(at, _)| *at == n) {
+            assert_eq!(logo(&alice.get("/").await.body), (*books, true), "{n}");
+        }
+    }
+    // The whole queue, whatever the page shows.
+    for page in ["/?list=L2", "/?q=is:archived", "/settings"] {
+        assert_eq!(logo(&alice.get(page).await.body), (3, true), "{page}");
+    }
+    // About's own logo comes after the sidebar's.
+    let about = alice.get("/about").await.body;
+    assert_eq!(logo(&about), (3, true));
+    assert_eq!(logo(about.split("<main>").nth(1).unwrap()), (1, true));
+    for page in ["/login", "/about"] {
+        assert_eq!(
+            logo(&get(app.clone(), page).await.body),
+            (1, true),
+            "{page}"
+        );
+    }
+
+    let back = day(&state, 8);
+    alice.post("/settings/break", &[("back_on", &back)]).await;
+    assert_eq!(logo(&alice.get("/").await.body), (3, false));
+    alice.post("/settings/break/end", &[]).await;
+    assert_eq!(logo(&alice.get("/").await.body), (3, true));
+
+    alice.set_status(&last, "read").await;
+    assert_eq!(logo(&alice.get("/").await.body), (2, true));
+}
+
+#[tokio::test]
 async fn sidebar_shows_my_lists_with_unread_counts_and_the_current_page() {
     let state = state(Config::default()).await;
     let app = router(state.clone());

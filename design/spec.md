@@ -330,6 +330,8 @@ Server-rendered HTML (Askama) with htmx, mobile-first, installable as a PWA. All
 
 **Navigation**: a sidebar on wide screens: Unread, Favourites, Archive, Browse; then **My lists** (those I own) with a link to manage lists, and **Shared lists** (I am viewer or editor; hidden when there are none), each list with its icon, if it has one (once a list has one, the others leave its place empty, so names line up), and its unread count (a click shows Unread for that list, titled with the list's name); then Tags. On phones, a top bar with the page title and a menu button that opens the same sidebar (a `<details>` element, no script). **Account menu**: in the top right corner, on phones too, a round button with the initial of my display name opens a menu (a popover, no script): my display name and email, Settings, Admin (admins) and Log out.
 
+**The logo's pile**: in the sidebar, the logo's cat sleeps on one book up to 10 unread links over all my lists, two up to 30, three above; a link in several lists counts once. During a reading break the cat is gone and the books stay. The logo keeps its size, so nothing moves. The favicon, the app's icons, About and the pages seen before logging in keep one book.
+
 **Search**: one box, on the one viewing screen `/` and in the API's `q` ([ADR 0006](adr/0006-one-search-box.md)). Words combine with AND; a `-` before a word or filter excludes it; quotes keep a phrase; other words match the title, URL, source or tags. A button next to the box opens the options: list, sort, and the filters explained. An unknown filter is named under the box and ignored; the API refuses it (422).
 
 | Filter | Matches |

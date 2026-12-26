@@ -29,7 +29,7 @@ use crate::{
     i18n::Lang,
     lists::{ListView, my_lists, present},
     search::{self, Is, Term, Word},
-    web::{Ctx, Nav, Result, render},
+    web::{Ctx, Nav, Result, books, render},
 };
 
 /// How much an item matters: sets its time to live and its weight in the ranking.
@@ -1299,20 +1299,23 @@ pub(crate) async fn all(
     Ok(items.into_iter().map(|f| f.view).collect())
 }
 
-/// The sidebar of `user_id`: their lists, each with its unread count. A link in two lists counts in
-/// each.
+/// The sidebar of `user_id`: their lists, each with its unread count, and the logo's pile. A link in
+/// two lists counts in each, but once in the pile.
 pub async fn nav(state: &AppState, user_id: &str, here: String) -> sqlx::Result<Nav> {
+    let now = state.clock.now();
     let mut counts: HashMap<String, usize> = HashMap::new();
+    let mut links = HashSet::new();
     for found in items_for(
         &mut *state.db.acquire().await?,
         user_id,
         None,
         Per::Item,
         &search("is:unread"),
-        state.clock.now(),
+        now,
     )
     .await?
     {
+        links.insert(found.view.item.canonical_url);
         *counts.entry(found.view.item.list_id).or_default() += 1;
     }
     let lists = my_lists(&state.db, user_id)
@@ -1323,7 +1326,13 @@ pub async fn nav(state: &AppState, user_id: &str, here: String) -> sqlx::Result<
             (l, n)
         })
         .collect();
-    Ok(Nav { lists, here })
+    let away = Breaks::of(&state.db, user_id).await?.resume(now) > now;
+    Ok(Nav {
+        lists,
+        books: books(links.len()),
+        away,
+        here,
+    })
 }
 
 /// A tag on items in my lists, and on how many: a URL that several lists have counts once.

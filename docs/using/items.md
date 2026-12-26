@@ -113,3 +113,5 @@ An item gets to your archive because you marked it Done or Not for me, or becaus
 ## Make it yours
 
 Under Settings, Preferences: layout (cards, dense list or grid), light or dark theme, colours, language and time zone. **Download my data** there gives you your lists and items as one JSON file.
+
+On wide screens, the cat in the logo sleeps on one book, on two from 11 unread items, and on three from 31. It leaves during a [reading break](#taking-a-break).

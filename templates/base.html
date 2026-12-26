@@ -1,3 +1,4 @@
+{%- import "_logo.html" as logo -%}
 <!DOCTYPE html>
 <html lang="{{ ctx.lang.code() }}" data-layout="{{ ctx.layout() }}" data-theme="{{ ctx.theme() }}" data-palette="{{ ctx.palette().code() }}">
 <head>
@@ -18,7 +19,7 @@
   <script src="{{ crate::app::asset_url("app.js") }}" defer></script>
 </head>
 <body{% if ctx.nav.is_some() %} class="with-nav"{% endif %} hx-headers='{"X-CSRF-Token": "{{ ctx.csrf }}"}'>
-  {% if ctx.nav.is_some() %}
+  {% if let Some(nav) = ctx.nav %}
   <header class="topbar">
     <details class="menu">
       <summary aria-label="{{ ctx.t("nav-menu") }}" title="{{ ctx.t("nav-menu") }}"><span aria-hidden="true">☰</span></summary>
@@ -28,13 +29,13 @@
     {% include "_account_button.html" %}
   </header>
   <aside class="sidebar">
-    <a class="brand" href="/">{% include "_logo.html" %}<span class="brand-name">{{ ctx.instance.name }}</span></a>
+    <a class="brand" href="/">{% call logo::logo(nav.books, !nav.away) %}{% endcall %}<span class="brand-name">{{ ctx.instance.name }}</span></a>
     {% include "_nav.html" %}
   </aside>
   <div class="account">{% include "_account_button.html" %}</div>
   {% else %}
   <header>
-    <a class="brand" href="/">{% include "_logo.html" %}<span class="brand-name">{{ ctx.instance.name }}</span></a>
+    <a class="brand" href="/">{% call logo::logo(1, true) %}{% endcall %}<span class="brand-name">{{ ctx.instance.name }}</span></a>
   </header>
   {% endif %}
   <main>
