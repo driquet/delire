@@ -762,7 +762,7 @@ body:has(.guide) > header { position: static; justify-content: center; margin-to
 .guide .flow .mine { border: 2px solid var(--accent); }
 .steps { display: grid; grid-template-columns: 1fr auto 1fr; align-items: center; gap: var(--space-xs); }
 .steps .button { grid-row: 1; justify-self: start; }
-.steps .primary { grid-column: 3; justify-self: end; text-align: center; }
+.steps .primary { grid-column: 3; justify-self: end; }
 .dots { grid-column: 2; display: flex; gap: .4rem; margin: 0; }
 .dots i { width: .5rem; height: .5rem; border: 1px solid var(--muted); border-radius: var(--pill); }
 .dots .on { width: 1.4rem; border-color: var(--accent); background: var(--accent); }

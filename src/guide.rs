@@ -37,6 +37,13 @@ impl GuidePage {
     fn text(&self, part: &str) -> String {
         self.ctx.t(&format!("guide-{}-{part}", self.screen))
     }
+
+    /// "Screen 2 of 6", for screen readers: the dots say it to the others.
+    fn place(&self) -> String {
+        let (n, total) = ((self.at + 1).to_string(), SCREENS.len().to_string());
+        let args = [("n", n.as_str()), ("total", total.as_str())];
+        self.ctx.lang.t_args("guide-place", &args)
+    }
 }
 
 /// How long an unread item of one importance stays, with this instance's times.
@@ -92,18 +99,13 @@ mod tests {
     use super::SCREENS;
 
     #[test]
-    fn every_screen_has_a_picture_and_its_text() {
+    fn every_screen_has_a_picture() {
         let template = include_str!("../templates/guide.html");
-        // i18n checks that the languages have the same keys.
-        let ftl = include_str!("../locales/en/main.ftl");
         for name in SCREENS {
             assert!(
                 template.contains(&format!(r#"screen == "{name}""#)),
                 "{name}"
             );
-            for part in ["title", "text"] {
-                assert!(ftl.contains(&format!("\nguide-{name}-{part} = ")), "{name}");
-            }
         }
     }
 }

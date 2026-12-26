@@ -41,7 +41,7 @@
   <p class="text">{{ self.text("text") }}</p>
   <nav class="steps" aria-label="{{ ctx.t("nav-guide") }}">
     {% if let Some(back) = back %}<a class="button" rel="prev" href="/guide/{{ back }}">{{ ctx.t("guide-back") }}</a>{% endif %}
-    <p class="dots"><span class="visually-hidden">{{ at + 1 }} / {{ crate::guide::SCREENS.len() }}</span>{% for name in crate::guide::SCREENS %}<i{% if *name == *screen %} class="on"{% endif %}></i>{% endfor %}</p>
+    <p class="dots"><span class="visually-hidden">{{ self.place() }}</span>{% for name in crate::guide::SCREENS %}<i{% if *name == *screen %} class="on"{% endif %}></i>{% endfor %}</p>
     {% if let Some(next) = next %}<a class="button primary" rel="next" href="/guide/{{ next }}">{{ ctx.t("guide-next") }}</a>{% else %}<a class="button primary" href="/add">{{ ctx.t("home-welcome-add") }}</a>{% endif %}
   </nav>
 </section>

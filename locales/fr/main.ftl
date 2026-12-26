@@ -553,6 +553,7 @@ nav-guide = Guide
 guide-back = Retour
 guide-next = Suivant
 guide-skip = Passer
+guide-place = Écran { $n } sur { $total }
 guide-expiry-title = Votre file se vide toute seule
 guide-expiry-text = Les liens non lus ne s’empilent pas. Leur importance décide du temps qu’ils restent ; ensuite, ils rejoignent vos Archives, sans jamais être supprimés.
 guide-stays = reste

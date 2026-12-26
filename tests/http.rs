@@ -722,6 +722,11 @@ async fn the_guide_goes_screen_by_screen() {
             let page = res.body;
             screens += 1;
             assert!(!page.contains("Unknown localization"), "{at}");
+            let place = [
+                format!("Screen {screens} of 6"),
+                format!("Écran {screens} sur 6"),
+            ];
+            assert!(place.iter().any(|p| page.contains(p)), "{at}");
             // The page allows no inline style.
             assert!(!page.contains("style="), "{at}");
             assert!(page.contains(r#"class="skip"><a href="/">"#), "{at}");

@@ -22,7 +22,7 @@ A one-time message to a user, such as "Alice added you to *ML papers*", shown on
 _Avoid_: Notification, notice, inbox
 
 **Guide**:
-The short tour of délire, one idea per **screen**, that a user's first login opens. In the account menu afterwards.
+The short introduction to délire, one idea per **screen**, that a user's first login opens. In the account menu afterwards.
 _Avoid_: Onboarding, tutorial, tour, wizard
 
 **Feed address**:

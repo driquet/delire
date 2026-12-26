@@ -547,6 +547,7 @@ nav-guide = Guide
 guide-back = Back
 guide-next = Next
 guide-skip = Skip
+guide-place = Screen { $n } of { $total }
 guide-expiry-title = Your queue cleans itself
 guide-expiry-text = Unread links do not pile up. Importance decides how long each one stays; then it moves to your Archive, never deleted.
 guide-stays = stays
