@@ -218,12 +218,18 @@ fn read_export(body: &[u8], now: Timestamp) -> std::result::Result<Vec<FileList>
         .collect()
 }
 
+/// An expiry further off than this is not délire's: times to live are ten years at most, and
+/// reading breaks have to add up to it without leaving the calendar.
+const FAR: SignedDuration = SignedDuration::from_hours(100 * 366 * 24);
+
 /// An item as it was exported; None if something in it is not valid.
 fn exported(item: ExportedItem, now: Timestamp) -> Option<Entry> {
     let time = |t: Option<String>| t.map(|t| t.parse::<Timestamp>()).transpose().ok();
     let must = item.importance == Importance::Must;
     let expires_at = time(item.expires_at)?.filter(|_| !must);
-    if expires_at.is_none() && !must {
+    let deadline = time(item.deadline)?.filter(|d| !must && Some(*d) != expires_at);
+    let far = |t: Option<Timestamp>| t.is_some_and(|t| t > now + FAR);
+    if (expires_at.is_none() && !must) || far(expires_at) || far(deadline) {
         return None;
     }
     let past = Past {
@@ -234,14 +240,15 @@ fn exported(item: ExportedItem, now: Timestamp) -> Option<Entry> {
             .reason
             .filter(|r| item.status == Status::Archived && *r != Reason::Expired),
         archived_at: time(item.archived_at)?.map(|at| at.min(now)),
-        deadline: time(item.deadline)?.filter(|d| !must && Some(*d) != expires_at),
+        deadline,
         favourite: item.favourite,
         note: items::note(item.note.unwrap_or_default()).ok()?,
-        snoozes: item.snoozes.max(0),
+        snoozes: item.snoozes.clamp(0, 10_000),
     };
     let item = items::validate(NewItem {
+        // The address stands for a missing title, and may be longer than one can be.
+        title: Some(item.title).filter(|t| *t != item.url),
         url: item.url,
-        title: Some(item.title),
         kind: Some(item.kind),
         source: item.source,
         importance: Some(item.importance),
@@ -306,10 +313,10 @@ fn bookmarks(html: &str) -> Vec<NewItem> {
         let title = title.strip_prefix('>').unwrap_or(title);
         let title = &title[..title.find('<').unwrap_or(title.len())];
         links.push(NewItem {
-            url: decoded(url),
+            url: attribute(url),
             title: Some(cut(squash(&decoded(title)), 500)),
             tags: tags.map(|tags| {
-                let tags = decoded(tags);
+                let tags = attribute(tags);
                 let tags = tags.split(',').filter(|t| t.trim().chars().count() <= 50);
                 tags.take(20).map(str::to_owned).collect()
             }),
@@ -327,6 +334,20 @@ fn decoded(text: &str) -> String {
     }
     let text = text.replace('<', "&lt;");
     Html::parse_fragment(&text).root_element().text().collect()
+}
+
+/// An attribute's value without its entities. Unlike in a text, `&copy=` is not one there: many
+/// addresses are written with a bare `&`.
+fn attribute(value: &str) -> String {
+    let value = cut(value.to_owned(), 10_000);
+    if !value.contains('&') {
+        return value;
+    }
+    let tag = format!("<a href=\"{}\">", value.replace('"', "&quot;"));
+    let tag = Html::parse_fragment(&tag);
+    let mut nodes = tag.root_element().descendants();
+    let value = nodes.find_map(|n| n.value().as_element()?.attr("href"));
+    value.unwrap_or_default().to_owned()
 }
 
 /// What an import did.
@@ -354,27 +375,22 @@ struct ImportedList {
     invalid: usize,
 }
 
-/// Stores `entries` in the list `done` is about, with `user_id`'s own side of them.
+/// Stores `entries` in the list `done` is about, with `user_id`'s own side of them. Those added as
+/// of now expire at `fresh`.
 async fn store(
     conn: &mut SqliteConnection,
     user_id: &str,
     entries: Vec<Entry>,
+    fresh: Option<&str>,
     now: Timestamp,
     done: &mut ImportedList,
 ) -> anyhow::Result<()> {
-    // Bookmarks all have the same importance.
-    let mut fresh = None;
     // A deadline counts the breaks up to the export, the one that is on included.
     let reset_at = Breaks::of(&mut *conn, user_id).await?.resume(now);
     for Entry { item, past } in entries {
         let (created_at, expires_at) = match &past {
             Some(past) => (past.created_at, past.expires_at.map(|t| t.to_string())),
-            None => {
-                if fresh.is_none() {
-                    fresh = Some(items::expiry(&mut *conn, &done.id, item.importance, now).await?);
-                }
-                (now, fresh.clone().flatten())
-            }
+            None => (now, fresh.map(str::to_owned)),
         };
         let dates = (created_at, expires_at.as_deref());
         let id =
@@ -474,7 +490,8 @@ async fn import(
                 invalid,
                 ..ImportedList::default()
             };
-            store(&mut tx, &user.id, entries, now, &mut one).await?;
+            let fresh = items::expiry(&mut tx, &list.id, importance, now).await?;
+            store(&mut tx, &user.id, entries, fresh.as_deref(), now, &mut one).await?;
             done.push(one);
         }
         File::Export(file) => {
@@ -497,7 +514,7 @@ async fn import(
                 };
                 if !one.read_only {
                     one.invalid = list.invalid;
-                    store(&mut tx, &user.id, list.entries, now, &mut one).await?;
+                    store(&mut tx, &user.id, list.entries, None, now, &mut one).await?;
                 }
                 if target.is_none_or(ListView::owned) {
                     for source in list.sources {
@@ -713,6 +730,15 @@ mod tests {
                 ("https://c.example/".into(), "C".into(), vec![]),
             ]
         );
+    }
+
+    #[test]
+    fn a_bare_ampersand_in_an_address_stays() {
+        assert_eq!(
+            attribute("/?a=1&copy=2&lt=3&amp;b=%22"),
+            "/?a=1&copy=2&lt=3&b=%22"
+        );
+        assert_eq!(attribute("a\"b&#39;<c>"), "a\"b'<c>");
     }
 
     #[test]

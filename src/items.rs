@@ -1010,7 +1010,7 @@ pub(crate) struct Valid {
     title: Option<String>,
     kind: ItemType,
     source: Option<String>,
-    pub(crate) importance: Importance,
+    importance: Importance,
     why: Option<String>,
     summary: Option<String>,
     tags: Vec<String>,

@@ -8737,6 +8737,9 @@ async fn an_export_moves_to_another_instance() {
     let snoozed = add(&mut alice, &papers, "Snoozed", "normal").await;
     let read = add(&mut alice, &papers, "Read", "high").await;
     let starred = add(&mut alice, &papers, "Starred", "normal").await;
+    // Its address stands for its title, over the length one can have.
+    let long = format!("https://example.org/{}", "x".repeat(700));
+    alice.add_item(&papers, json!({"url": long})).await;
     old.clock.advance(days(5));
     alice
         .put_status(&snoozed, json!({"status": "unread"}))
@@ -8764,14 +8767,14 @@ async fn an_export_moves_to_another_instance() {
     // The list of the first login goes on.
     let created: Vec<&Value> = done.iter().map(|l| &l["created"]).collect();
     assert_eq!(created, [false, true, true]);
-    assert_eq!(counts(&done[1]), [6, 0, 0, 0]);
+    assert_eq!(counts(&done[1]), [7, 0, 0, 0]);
     assert_eq!(counts(&done[2]), [2, 0, 1, 0]);
     let back = moved.export().await;
     assert_eq!(portable(&back), portable(&export));
 
     // Again: nothing twice.
     let done = moved.import_export(&export).await;
-    assert_eq!(counts(&done[1]), [0, 6, 0, 0]);
+    assert_eq!(counts(&done[1]), [0, 7, 0, 0]);
     assert_eq!(counts(&done[2]), [0, 2, 0, 0]);
     assert_eq!(portable(&moved.export().await), portable(&export));
 
@@ -8783,7 +8786,7 @@ async fn an_export_moves_to_another_instance() {
     let done = alice.import_export(&export).await;
     assert_eq!(done[1]["id"], json!(papers));
     assert_eq!(done[1]["name"], "Renamed");
-    assert_eq!(counts(&done[1]), [0, 6, 0, 0]);
+    assert_eq!(counts(&done[1]), [0, 7, 0, 0]);
     assert_eq!(alice.item(&starred).await["note"], "Changed");
 }
 
@@ -8848,6 +8851,31 @@ async fn an_export_goes_into_the_lists_i_can_edit() {
     assert_eq!(counts(&done[2]), [1, 0, 1, 1]);
     assert_eq!(alice.sources(&edited).await, json!([]));
     assert_eq!(alice.titles(&viewed, "date").await, Vec::<String>::new());
+}
+
+#[tokio::test]
+async fn an_import_cannot_break_the_queue() {
+    let state = state(Config::default()).await;
+    let app = router(state.clone());
+    let mut alice = setup(&app).await;
+    let item = |name: &str, expires: &str, deadline: &str| {
+        json!({"id": "x", "url": format!("https://example.org/{name}"), "title": name,
+            "type": "article", "importance": "low", "tags": [], "created_at": "2026-01-01T00:00:00Z",
+            "updated_at": "2026-01-01T00:00:00Z", "status": "unread", "favourite": false,
+            "expires_at": expires, "deadline": deadline, "snoozes": i64::MAX})
+    };
+    let (far, near) = ("9999-12-30T00:00:00Z", day(&state, 5) + "T00:00:00Z");
+    let export = json!({"version": 1, "lists": [{"id": "x", "name": "L", "items": [
+        item("a", far, far), item("b", &near, far), item("c", &near, &near)]}]});
+    let done = alice.import_export(&export).await;
+    assert_eq!(counts(&done[0]), [1, 0, 0, 2]);
+    let day = day(&state, 10);
+    alice.away_until(&day).await;
+    assert_eq!(alice.get("/").await.status, StatusCode::OK);
+    let export = alice.export().await;
+    let kept = id(titled(exported(&export, &id(&done[0])), "c"));
+    let res = alice.put_status(&kept, json!({"status": "unread"})).await;
+    assert_eq!(res.status, StatusCode::OK, "{}", res.body);
 }
 
 #[tokio::test]
