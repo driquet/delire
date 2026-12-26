@@ -8,6 +8,8 @@ Administrators have an **Admin** entry in the account menu. They manage accounts
 - **Let them sign up**: turn on Open sign-up under Admin, General. Anyone who can reach the login page can then create an account.
 - **Use single sign-on**: accounts are created [at the first login](../configuration/sso.md).
 
+However the account was created, its first login opens a short guide to délire.
+
 An email address identifies an account and cannot be changed. délire sends no mail and never checks that an address belongs to its user. With open sign-up, keep that in mind before you share a list with an address.
 
 ## Disable or delete a user

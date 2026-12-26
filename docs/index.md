@@ -26,7 +26,7 @@ délire keeps links, not pages: there is no reader view and no offline copy of a
 
 1. Install délire [with Docker](installation/docker.md) or as a [binary](installation/binary.md).
 2. Put it behind a [reverse proxy](installation/reverse-proxy.md) with https.
-3. [Add your first links](using/adding.md).
+3. [Add your first links](using/adding.md). A short guide opens at your first login; **Guide**, in the account menu, shows it again.
 
 ## About the name
 

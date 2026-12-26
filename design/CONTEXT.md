@@ -21,6 +21,10 @@ _Avoid_: Collaborator, subscriber, reader
 A one-time message to a user, such as "Alice added you to *ML papers*", shown on their next page and then gone.
 _Avoid_: Notification, notice, inbox
 
+**Guide**:
+The short introduction to délire, one idea per **screen**, that a user's first login opens. In the account menu afterwards.
+_Avoid_: Onboarding, tutorial, tour, wizard
+
 **Feed address**:
 A secret address at which one member's feed reader reads one list, without logging in. It works as long as they are a member, and can be replaced or removed.
 _Avoid_: Feed token, feed URL, subscription

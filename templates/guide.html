@@ -1,0 +1,49 @@
+{% extends "base.html" %}
+{% import "_icons.html" as icons %}
+{% block title %}{{ self.text("title") }}{% endblock %}
+{% block content %}
+<section class="panel guide">
+  {#- The expiry times are the one picture that says more than its text. -#}
+  <div class="picture"{% if screen != "expiry" %} aria-hidden="true"{% endif %}>
+    {% if screen == "expiry" %}
+    <ul class="lives">
+      {% for life in lives %}
+      <li class="imp-{{ life.importance.code() }}"><span>{{ ctx.t(life.importance.key()) }}</span> <svg aria-hidden="true" focusable="false"><rect width="{{ life.width }}%" height="100%" rx="6"/></svg> <small>{% if let Some(days) = life.days %}{{ ctx.lang.t_n("span-days", **days) }}{% else %}{{ ctx.t("guide-stays") }}{% endif %}</small></li>
+      {% endfor %}
+    </ul>
+    <p class="row">{% call icons::list_icon("book-open") %}{% endcall %}<span>{{ ctx.t("guide-then") }}</span> <small>{{ ctx.t("guide-kept") }}</small></p>
+    {% else if screen == "add" %}
+    <p class="row"><span class="pill fill">{{ ctx.t("add-submit") }}</span><small>https://…</small></p>
+    <p class="row">{% call icons::list_icon("globe") %}{% endcall %}<span>{{ ctx.t("settings-bookmarklet") }}</span><small>{{ ctx.t("guide-computer") }}</small></p>
+    <p class="row">{% call icons::list_icon("rocket") %}{% endcall %}<span>{{ ctx.t("guide-share") }}</span><small>Android</small></p>
+    {% else if screen == "feedback" %}
+    <p class="row"><span>{{ ctx.t("guide-example-link") }}</span></p>
+    <p class="pills"><span class="pill">✓ {{ ctx.t("item-done") }}</span><span class="pill">✕ {{ ctx.t("item-not-interesting") }}</span><span class="pill star">★</span></p>
+    {% else if screen == "lists" %}
+    <p class="row">{% call icons::list_icon("book-open") %}{% endcall %}<span>{{ ctx.t("default-list-name") }}</span><small>12</small></p>
+    <p class="row">{% call icons::list_icon("flask-conical") %}{% endcall %}<span>{{ ctx.t("guide-example-science") }}</span><small>5</small></p>
+    <p class="row">{% call icons::list_icon("chef-hat") %}{% endcall %}<span>{{ ctx.t("guide-example-recipes") }}</span><small>3</small></p>
+    {% else if screen == "sharing" %}
+    <p class="row"><span class="mark">{{ crate::web::initial(&ctx.t("guide-you")) }}</span><span>{{ ctx.t("guide-you") }}</span><small>{{ ctx.t("permission-owner") }}</small></p>
+    <p class="row"><span class="mark">A</span><span>Alice</span><small>{{ ctx.t("permission-editor") }}</small></p>
+    <p class="row"><span class="mark">B</span><span>Bob</span><small>{{ ctx.t("permission-viewer") }}</small></p>
+    {% else if screen == "feeds" %}
+    <div class="flow">
+      <p>{% call icons::list_icon("rss") %}{% endcall %}{{ ctx.t("guide-feeds-in") }}</p>
+      <span>→</span>
+      <p class="mine">{% call icons::list_icon("book-open") %}{% endcall %}{{ ctx.t("guide-feeds-list") }}</p>
+      <span>→</span>
+      <p>{% call icons::list_icon("newspaper") %}{% endcall %}{{ ctx.t("guide-feeds-out") }}</p>
+    </div>
+    {% endif %}
+  </div>
+  <h1>{{ self.text("title") }}</h1>
+  <p class="text">{{ self.text("text") }}</p>
+  <nav class="steps" aria-label="{{ ctx.t("nav-guide") }}">
+    {% if let Some(back) = back %}<a class="button" rel="prev" href="/guide/{{ back }}">{{ ctx.t("guide-back") }}</a>{% endif %}
+    <p class="dots"><span class="visually-hidden">{{ self.place() }}</span>{% for name in crate::guide::SCREENS %}<i{% if *name == *screen %} class="on"{% endif %}></i>{% endfor %}</p>
+    {% if let Some(next) = next %}<a class="button primary" rel="next" href="/guide/{{ next }}">{{ ctx.t("guide-next") }}</a>{% else %}<a class="button primary" href="/add">{{ ctx.t("home-welcome-add") }}</a>{% endif %}
+  </nav>
+</section>
+<p class="skip"><a href="/">{{ ctx.t("guide-skip") }}</a></p>
+{% endblock %}

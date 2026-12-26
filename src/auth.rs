@@ -25,7 +25,7 @@ use sqlx::SqlitePool;
 use tracing::Span;
 use ulid::Ulid;
 
-use crate::{admin::Instance, app::AppState, db, i18n::Lang, mcp, palette::Palette};
+use crate::{admin::Instance, app::AppState, db, guide, i18n::Lang, mcp, palette::Palette};
 
 pub const SESSION_COOKIE: &str = "delire_session";
 pub const CSRF_COOKIE: &str = "delire_csrf";
@@ -230,7 +230,7 @@ pub fn set_cookie(name: &str, value: &str, max_age: i64, secure: bool) -> Header
     .expect("cookie values are visible ASCII")
 }
 
-/// Sends the browser to log in, then back to `path` ([`after_login`]).
+/// Sends the browser to log in, then back to `path` ([`log_in`]).
 pub fn login_first(state: &AppState, path: &str) -> Response {
     // A `;` would end the cookie's value.
     let next = back(path).replace(';', "%3B");
@@ -243,15 +243,23 @@ pub fn login_first(state: &AppState, path: &str) -> Response {
     ([(header::SET_COOKIE, cookie)], Redirect::to("/login")).into_response()
 }
 
-/// Where a login goes: the page that asked for it, else my queue.
-pub fn after_login(state: &AppState, headers: &HeaderMap) -> Response {
-    let next = back(cookie(headers, NEXT_COOKIE).unwrap_or("/"));
+/// Logs a user in, then goes to the page that asked for it, else to the guide on their first
+/// login, else to their queue.
+pub async fn log_in(
+    state: &AppState,
+    user_id: &str,
+    headers: &HeaderMap,
+) -> anyhow::Result<Response> {
+    let agent = headers.get(header::USER_AGENT);
+    let agent = agent.and_then(|v| v.to_str().ok());
+    let (cookies, first) = start_session(state, user_id, agent).await?;
+    let next = match back(cookie(headers, NEXT_COOKIE).unwrap_or("/")) {
+        "/" if first => guide::PATH,
+        next => next,
+    };
     let clear = set_cookie(NEXT_COOKIE, "", 0, state.config.cookie_secure());
-    (
-        AppendHeaders([(header::SET_COOKIE, clear)]),
-        Redirect::to(next),
-    )
-        .into_response()
+    let clear = AppendHeaders([(header::SET_COOKIE, clear)]);
+    Ok((cookies, clear, Redirect::to(next)).into_response())
 }
 
 /// A same-site path to go back to, or `/`.
@@ -281,13 +289,13 @@ pub fn api_csrf_ok(user: &User, headers: &HeaderMap) -> bool {
         )
 }
 
-/// Logs a user in: on their first login creates their default list, then opens a session.
-/// Returns the cookies to set: the session and a fresh CSRF token.
-pub async fn start_session(
+/// Opens a session, after creating the user's default list on their first login.
+/// Returns the cookies to set, the session and a fresh CSRF token, and whether it is that login.
+async fn start_session(
     state: &AppState,
     user_id: &str,
     user_agent: Option<&str>,
-) -> anyhow::Result<impl IntoResponseParts + use<>> {
+) -> anyhow::Result<(impl IntoResponseParts + use<>, bool)> {
     let now = state.clock.now();
     let days = Instance::load(&state.db)
         .await?
@@ -336,7 +344,7 @@ pub async fn start_session(
     }
 
     let secure = state.config.cookie_secure();
-    Ok(AppendHeaders([
+    let cookies = AppendHeaders([
         (
             header::SET_COOKIE,
             set_cookie(SESSION_COOKIE, &token, days * 86_400, secure),
@@ -345,7 +353,8 @@ pub async fn start_session(
             header::SET_COOKIE,
             set_cookie(CSRF_COOKIE, &random_token(), CSRF_MAX_AGE, secure),
         ),
-    ]))
+    ]);
+    Ok((cookies, first))
 }
 
 /// Ends the session the request came in on and clears its cookie.

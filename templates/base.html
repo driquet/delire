@@ -66,6 +66,7 @@
         {% if user.role == crate::auth::Role::Admin %}
         <li><a href="/admin"{% if nav.here == "admin" %} aria-current="page"{% endif %}>{{ ctx.t("nav-admin") }}</a></li>
         {% endif %}
+        <li><a href="/guide">{{ ctx.t("nav-guide") }}</a></li>
       </ul>
       <ul>
         <li>

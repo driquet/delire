@@ -114,10 +114,6 @@ pub struct CsrfForm {
     pub(crate) csrf: String,
 }
 
-pub(crate) fn user_agent(headers: &HeaderMap) -> Option<&str> {
-    headers.get(header::USER_AGENT)?.to_str().ok()
-}
-
 pub(crate) async fn has_users(db: &SqlitePool) -> sqlx::Result<bool> {
     sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM users)")
         .fetch_one(db)
@@ -206,8 +202,7 @@ pub async fn setup(
         return Ok(StatusCode::FORBIDDEN.into_response());
     }
     tracing::info!(account = id, "account created");
-    let cookies = auth::start_session(&state, &id, user_agent(&headers)).await?;
-    Ok((cookies, Redirect::to("/")).into_response())
+    Ok(auth::log_in(&state, &id, &headers).await?)
 }
 
 /// Whether the public can create local accounts.
@@ -254,10 +249,7 @@ pub async fn signup(
         Err((StatusCode::TOO_MANY_REQUESTS, "error-rate-limited"))
     };
     match created {
-        Ok(id) => {
-            let cookies = auth::start_session(&state, &id, user_agent(&headers)).await?;
-            Ok((cookies, auth::after_login(&state, &headers)).into_response())
-        }
+        Ok(id) => Ok(auth::log_in(&state, &id, &headers).await?),
         Err((status, key)) => {
             let page = SignupPage {
                 ctx,
@@ -335,8 +327,7 @@ pub async fn login(
     match row {
         Some((id, _)) if ok => {
             state.limiter.login_succeeded(&ip, &email);
-            let cookies = auth::start_session(&state, &id, user_agent(&headers)).await?;
-            Ok((cookies, auth::after_login(&state, &headers)).into_response())
+            Ok(auth::log_in(&state, &id, &headers).await?)
         }
         row => {
             // Not what was typed: people put their password in the wrong field.
