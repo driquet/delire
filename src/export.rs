@@ -8,7 +8,7 @@ use axum::{
     http::header,
     response::{IntoResponse, Response},
 };
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 
 use crate::{
@@ -21,13 +21,15 @@ use crate::{
 };
 
 /// Raised when a field changes meaning or goes away, not when one is added.
-const VERSION: u32 = 1;
+pub(crate) const VERSION: u32 = 1;
 
 /// Every list I am a member of, with its items and what I did with them.
 #[derive(Serialize, ToSchema)]
 pub struct Export {
     /// The format of this file: 1.
     version: u32,
+    /// The version of délire that wrote it.
+    delire_version: &'static str,
     exported_at: String,
     /// In the order I joined them.
     lists: Vec<ExportedList>,
@@ -44,12 +46,12 @@ struct ExportedList {
 }
 
 /// What it takes to add the source again.
-#[derive(Serialize, ToSchema)]
-struct ExportedSource {
-    url: String,
-    name: String,
-    importance: Importance,
-    tags: Vec<String>,
+#[derive(Serialize, Deserialize, ToSchema)]
+pub(crate) struct ExportedSource {
+    pub(crate) url: String,
+    pub(crate) name: String,
+    pub(crate) importance: Importance,
+    pub(crate) tags: Vec<String>,
     created_at: String,
 }
 
@@ -67,40 +69,41 @@ impl From<SourceView> for ExportedSource {
 
 /// An item with my status, favourite and note. Its fields are named one by one, so that nothing
 /// added to the API ends up in a file by accident.
-#[derive(Serialize, ToSchema)]
-struct ExportedItem {
-    id: String,
+#[derive(Serialize, Deserialize, ToSchema)]
+pub(crate) struct ExportedItem {
+    pub(crate) id: String,
     /// As submitted.
-    url: String,
-    title: String,
+    pub(crate) url: String,
+    pub(crate) title: String,
     #[serde(rename = "type")]
-    kind: ItemType,
-    source: Option<String>,
-    importance: Importance,
-    why: Option<String>,
-    summary: Option<String>,
-    tags: Vec<String>,
+    pub(crate) kind: ItemType,
+    pub(crate) source: Option<String>,
+    pub(crate) importance: Importance,
+    pub(crate) why: Option<String>,
+    pub(crate) summary: Option<String>,
+    pub(crate) tags: Vec<String>,
     /// Minutes: how long a video lasts, or the reading time of anything else.
-    read_minutes: Option<i64>,
-    image_url: Option<String>,
+    pub(crate) read_minutes: Option<i64>,
+    pub(crate) image_url: Option<String>,
     /// Null for must.
-    expires_at: Option<String>,
-    created_at: String,
-    updated_at: String,
+    pub(crate) expires_at: Option<String>,
+    pub(crate) created_at: String,
+    pub(crate) updated_at: String,
     /// My status.
-    status: Status,
+    pub(crate) status: Status,
     /// Why I archived it (`read`, `not_interesting`), or `expired`; null unless archived.
-    reason: Option<Reason>,
+    pub(crate) reason: Option<Reason>,
     /// When the item expires for me; null for must.
-    deadline: Option<String>,
+    pub(crate) deadline: Option<String>,
     /// When I archived it, or its deadline if it expired; null unless archived.
-    archived_at: Option<String>,
+    pub(crate) archived_at: Option<String>,
     /// Whether I starred it.
-    favourite: bool,
+    pub(crate) favourite: bool,
     /// My note on it.
-    note: Option<String>,
+    pub(crate) note: Option<String>,
     /// How many times I snoozed it.
-    snoozes: i64,
+    #[serde(default)]
+    pub(crate) snoozes: i64,
 }
 
 impl From<ItemView> for ExportedItem {
@@ -149,6 +152,7 @@ pub async fn get_export(State(state): State<AppState>, user: User) -> Result<Res
     let mut sources = sources::of_owner(&state.db, &user.id).await?;
     let export = Export {
         version: VERSION,
+        delire_version: env!("CARGO_PKG_VERSION"),
         exported_at: now.to_string(),
         lists: lists
             .into_iter()

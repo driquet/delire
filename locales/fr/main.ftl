@@ -3,6 +3,7 @@ home-title = Non lus
 home-empty = Rien à lire pour l'instant.
 home-welcome = Bienvenue ! Votre file se remplit des liens que vous gardez pour plus tard.
 home-welcome-add = Ajouter un lien
+home-welcome-import = Importer des favoris ou un export de délire
 about-title = À propos
 about-tagline = Une file de lecture auto-hébergée qui se vide toute seule.
 about-name = Délire, ou « dé-lire » : le contraire d’empiler des lectures.
@@ -410,8 +411,38 @@ break-end = Terminer la pause
 break-on = En pause jusqu’au { $date }
 error-break-date = Donnez le jour de votre retour au format AAAA-MM-JJ, entre demain et dans un an.
 settings-export = Export
-export-hint = Vos listes et celles partagées avec vous, avec tous leurs éléments et vos propres statuts, favoris et notes, dans un seul fichier JSON.
+export-hint = Vos listes et celles partagées avec vous, avec tous leurs éléments et vos propres statuts, favoris et notes, dans un seul fichier JSON. Un autre délire peut l’importer.
 export-download = Télécharger mes données
+import-title = Import
+import-hint = Un export de délire rétablit ses listes, éléments et flux, avec vos statuts, favoris et notes. Un fichier de favoris ajoute ses liens à une liste. Un lien déjà dans la liste reste tel quel.
+import-open = Importer un fichier
+import-bookmarks = Pour les favoris d’un navigateur
+import-bookmarks-hint = Où vont les liens d’un fichier de favoris. Un export de délire a ses propres listes et importances.
+import-file = Fichier
+import-file-hint = Un export de délire (.json), ou les favoris exportés par un navigateur ou un autre outil (.html), jusqu’à 20 Mo.
+import-submit = Importer
+import-busy = Import en cours…
+import-done = Import terminé
+import-created = nouvelle liste
+import-nothing = Ce fichier ne contient aucune liste.
+import-read-only = rien d’importé : vous ne pouvez que lire cette liste
+import-added = { $n ->
+    [one] { $n } ajouté
+   *[other] { $n } ajoutés
+}
+import-known = { $n } déjà là
+import-sources = { $n ->
+    [one] { $n } flux ajouté
+   *[other] { $n } flux ajoutés
+}
+import-invalid = { $n ->
+    [one] { $n } n’a pas pu être importé
+   *[other] { $n } n’ont pas pu être importés
+}
+error-import-file = Ce fichier n’est ni un export de délire, ni un fichier de favoris.
+error-import-newer = Ce fichier vient de délire { $version }, plus récent. Mettez d’abord cette instance à jour.
+error-import-large = Ce fichier dépasse 20 Mo.
+error-import-list = Choisissez la liste où vont les favoris.
 session-device = { $browser } sur { $system }
 token-new = Nouveau jeton
 token-revoke-title = Révoquer { $name } ?

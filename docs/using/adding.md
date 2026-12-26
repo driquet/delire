@@ -21,6 +21,14 @@ délire then shows in the share sheet of other apps. Sharing a page opens the ad
 
 Under Settings, Connections, drag the bookmarklet to your bookmarks bar. On any page, click it to open the add form with that page's address.
 
+## From your browser's bookmarks
+
+Export your bookmarks from the browser, or from a tool such as Pinboard or Karakeep, as an HTML file. Then, under Settings, Preferences, press **Import a file** and choose the list and the importance they all get. Their time starts at the import, whatever their age: with importance Must, they never expire.
+
+Titles and tags are kept; folders, descriptions and dates are not. No page is read, so items have no summary or image until you press **Refresh** on them.
+
+An export of délire goes through the same page: see [Move to another instance](../administration/backup.md#move-to-another-instance).
+
 ## From feeds, scripts and agents
 
 - [Sources](feeds.md#read-feeds-into-a-list) add the new entries of a feed.

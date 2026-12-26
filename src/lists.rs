@@ -11,7 +11,7 @@ use axum::{
 };
 use jiff::Timestamp;
 use serde::{Deserialize, Deserializer, Serialize};
-use sqlx::{SqliteConnection, SqlitePool};
+use sqlx::{SqliteConnection, SqliteExecutor, SqlitePool};
 use ulid::Ulid;
 use utoipa::{
     ToSchema,
@@ -80,7 +80,7 @@ macro_rules! select_lists {
 }
 
 /// `user_id`'s lists, the default one (the first joined) first.
-pub async fn my_lists(db: &SqlitePool, user_id: &str) -> sqlx::Result<Vec<ListView>> {
+pub async fn my_lists(db: impl SqliteExecutor<'_>, user_id: &str) -> sqlx::Result<Vec<ListView>> {
     sqlx::query_as(select_lists!("ORDER BY m.created_at, l.id"))
         .bind(user_id)
         .fetch_all(db)
@@ -122,8 +122,8 @@ fn icon_schema() -> Object {
 }
 
 /// A list's own settings, checked.
-struct Settings {
-    name: String,
+pub(crate) struct Settings {
+    pub(crate) name: String,
     description: Option<String>,
     ttl: [Option<i64>; 3],
     icon: Option<String>,
@@ -131,7 +131,7 @@ struct Settings {
 
 impl Settings {
     /// The error is the translation key of what was refused.
-    fn new(
+    pub(crate) fn new(
         name: Option<String>,
         description: Option<String>,
         ttl: [Option<i64>; 3],
@@ -207,10 +207,21 @@ async fn change(db: &SqlitePool, id: &str, settings: &Settings) -> sqlx::Result<
     Ok(())
 }
 
+/// Creates a list with `settings`, owned by `user_id`; returns its id.
+pub(crate) async fn create_in(
+    conn: &mut SqliteConnection,
+    user_id: &str,
+    settings: &Settings,
+    now: Timestamp,
+) -> sqlx::Result<String> {
+    let id = insert(&mut *conn, user_id, &settings.name, now).await?;
+    save(conn, &id, settings).await?;
+    Ok(id)
+}
+
 async fn create(state: &AppState, user_id: &str, settings: &Settings) -> anyhow::Result<String> {
     let mut tx = state.db.begin().await?;
-    let id = insert(&mut tx, user_id, &settings.name, state.clock.now()).await?;
-    save(&mut tx, &id, settings).await?;
+    let id = create_in(&mut tx, user_id, settings, state.clock.now()).await?;
     tx.commit().await?;
     tracing::info!(list = id, "list created");
     Ok(id)

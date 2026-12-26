@@ -275,6 +275,7 @@ async fn openapi_lists_endpoints() {
         assert!(doc["paths"]["/api/v1/break"][method].is_object());
     }
     assert!(doc["paths"]["/api/v1/export"]["get"].is_object());
+    assert!(doc["paths"]["/api/v1/import"]["post"].is_object());
     assert!(doc["paths"]["/api/v1/items/{id}/feedback"].is_null());
     assert!(doc["paths"]["/api/v1/lists/{id}/feedback"].is_null());
     assert!(schemas["ItemDetail"].is_object());
@@ -8211,6 +8212,7 @@ async fn an_export_is_a_file_with_every_item() {
     assert_eq!(res.headers[header::CACHE_CONTROL], "no-store");
     let export = res.json();
     assert_eq!(export["version"], 1);
+    assert_eq!(export["delire_version"], env!("CARGO_PKG_VERSION"));
     assert_eq!(time(&export["exported_at"]), state.clock.now());
     assert_eq!(exported(&export, &empty)["items"], json!([]));
     let list = exported(&export, &list);
@@ -8642,4 +8644,346 @@ async fn a_source_outlives_whoever_added_it() {
     );
     assert_eq!(newest_by(&state).await.as_deref(), Some("alice"));
     assert_eq!(alice.titles(&list, "date").await.len(), 8);
+}
+
+impl Browser {
+    /// Sends `file` to the API, for the list and importance in `query`.
+    async fn import(&mut self, query: &str, file: impl Into<Body>) -> Res {
+        let req = Request::post(format!("/api/v1/import{query}"))
+            .header("x-csrf-token", self.csrf().await);
+        self.send(req, file.into()).await
+    }
+
+    /// Imports an export; gives what became of each list.
+    async fn import_export(&mut self, export: &Value) -> Vec<Value> {
+        let res = self.import("", export.to_string()).await;
+        assert_eq!(res.status, StatusCode::OK, "{}", res.body);
+        res.json()["lists"].as_array().unwrap().clone()
+    }
+
+    /// Sends the import form.
+    async fn import_form(&mut self, fields: &[(&str, &str)]) -> Res {
+        let mut body = String::new();
+        for (name, value) in fields {
+            let file = if *name == "file" {
+                "; filename=\"f\""
+            } else {
+                ""
+            };
+            body += &format!(
+                "--XX\r\nContent-Disposition: form-data; name=\"{name}\"{file}\r\n\r\n{value}\r\n"
+            );
+        }
+        body += "--XX--\r\n";
+        let req = Request::post("/settings/import")
+            .header(header::CONTENT_TYPE, "multipart/form-data; boundary=XX");
+        self.send(req, Body::from(body)).await
+    }
+}
+
+/// The counts of an imported list: added, known, sources, invalid.
+fn counts(list: &Value) -> [i64; 4] {
+    ["added", "known", "sources", "invalid"].map(|k| list[k].as_i64().unwrap())
+}
+
+/// An export without what is new on each instance: ids, and the times that are not kept.
+fn portable(export: &Value) -> Value {
+    let mut lists = export["lists"].clone();
+    for list in lists.as_array_mut().unwrap() {
+        let list = list.as_object_mut().unwrap();
+        list.retain(|k, _| k != "id" && k != "created_at");
+        for source in list["sources"].as_array_mut().unwrap() {
+            source.as_object_mut().unwrap().remove("created_at");
+        }
+        let items = list["items"].as_array_mut().unwrap();
+        for item in items.iter_mut() {
+            let item = item.as_object_mut().unwrap();
+            item.retain(|k, _| k != "id" && k != "updated_at");
+        }
+        items.sort_by_key(|i| i["url"].to_string());
+    }
+    lists
+}
+
+/// A bookmarks file of links, each an address and a title.
+fn bookmarks(links: &[(&str, &str)]) -> String {
+    let links: String = links
+        .iter()
+        .map(|(url, title)| format!("<DT><A HREF=\"{url}\" TAGS=\"Web,b\">{title}</A>\n"))
+        .collect();
+    format!("<!DOCTYPE NETSCAPE-Bookmark-file-1>\n<H1>Bookmarks</H1>\n<DL><p>\n{links}</DL><p>")
+}
+
+#[tokio::test]
+async fn an_export_moves_to_another_instance() {
+    let old = state(Config::default()).await;
+    let app = router(old.clone());
+    let mut alice = setup(&app).await;
+    let papers = alice
+        .create_list(
+            json!({"name": "Papers", "description": "To cite", "icon": "brain",
+            "ttl_high_days": 40, "ttl_low_days": 3}),
+        )
+        .await;
+    let blogs = alice.create_list(json!({"name": "Blogs"})).await;
+    old.fetcher.serve(FEED, feed(&down_from(2)));
+    let source = json!({"url": FEED, "importance": "high", "tags": ["blog"]});
+    let res = alice.add_source(&blogs, source).await;
+    assert_eq!(res.status, StatusCode::CREATED);
+    check(&old).await;
+    add(&mut alice, &papers, "Expired", "low").await;
+    add(&mut alice, &papers, "Must", "must").await;
+    add(&mut alice, &papers, "Plain", "normal").await;
+    let snoozed = add(&mut alice, &papers, "Snoozed", "normal").await;
+    let read = add(&mut alice, &papers, "Read", "high").await;
+    let starred = add(&mut alice, &papers, "Starred", "normal").await;
+    old.clock.advance(days(5));
+    alice
+        .put_status(&snoozed, json!({"status": "unread"}))
+        .await;
+    alice.set_status(&read, "not_interesting").await;
+    alice.favourite(&starred, true).await;
+    alice.note(&starred, "Mine").await;
+    // The export is made during a break, and imported on an instance that knows of none.
+    let day = day(&old, 10);
+    alice.away_until(&day).await;
+    let export = alice.export().await;
+    let list = exported(&export, &papers);
+    assert_eq!(titled(list, "Expired")["reason"], "expired");
+    assert_eq!(titled(list, "Snoozed")["snoozes"], 1);
+    assert_ne!(
+        titled(list, "Plain")["deadline"],
+        titled(list, "Plain")["expires_at"]
+    );
+
+    let new = state(Config::default()).await;
+    new.clock
+        .advance(old.clock.now().duration_since(new.clock.now()));
+    let mut moved = setup(&router(new.clone())).await;
+    let done = moved.import_export(&export).await;
+    // The list of the first login goes on.
+    let created: Vec<&Value> = done.iter().map(|l| &l["created"]).collect();
+    assert_eq!(created, [false, true, true]);
+    assert_eq!(counts(&done[1]), [6, 0, 0, 0]);
+    assert_eq!(counts(&done[2]), [2, 0, 1, 0]);
+    let back = moved.export().await;
+    assert_eq!(portable(&back), portable(&export));
+
+    // Again: nothing twice.
+    let done = moved.import_export(&export).await;
+    assert_eq!(counts(&done[1]), [0, 6, 0, 0]);
+    assert_eq!(counts(&done[2]), [0, 2, 0, 0]);
+    assert_eq!(portable(&moved.export().await), portable(&export));
+
+    // Its own instance knows the lists by id, whatever their names, and leaves changes alone.
+    let patch = json!({"name": "Renamed"});
+    let uri = format!("/api/v1/lists/{papers}");
+    alice.json(Method::PATCH, &uri, patch, true).await;
+    alice.note(&starred, "Changed").await;
+    let done = alice.import_export(&export).await;
+    assert_eq!(done[1]["id"], json!(papers));
+    assert_eq!(done[1]["name"], "Renamed");
+    assert_eq!(counts(&done[1]), [0, 6, 0, 0]);
+    assert_eq!(alice.item(&starred).await["note"], "Changed");
+}
+
+#[tokio::test]
+async fn deleted_items_come_back_with_their_deadline_during_a_break() {
+    let state = state(Config::default()).await;
+    let app = router(state.clone());
+    let mut alice = setup(&app).await;
+    let list = alice.create_list(json!({"name": "Papers"})).await;
+    let item = add(&mut alice, &list, "One", "normal").await;
+    state.clock.advance(days(2));
+    let day = day(&state, 10);
+    alice.away_until(&day).await;
+    let deadline = alice.deadline(&item).await;
+    let export = alice.export().await;
+    let uri = format!("/api/v1/items/{item}");
+    alice.json(Method::DELETE, &uri, json!(null), true).await;
+    alice.import_export(&export).await;
+    let back = alice.export().await;
+    let back = titled(exported(&back, &list), "One");
+    assert_eq!(time(&back["deadline"]), deadline);
+}
+
+#[tokio::test]
+async fn an_export_goes_into_the_lists_i_can_edit() {
+    let state = state(Config::default()).await;
+    let app = router(state.clone());
+    let mut alice = setup(&app).await;
+    let viewed = alice.create_list(json!({"name": "Viewed"})).await;
+    let edited = alice.create_list(json!({"name": "Edited"})).await;
+    let mut bob = bob(&app, &state, &viewed, "viewer").await;
+    alice.add_member(&edited, "bob", "editor").await;
+    let item = |name: &str| {
+        json!({"id": "x", "url": format!("https://example.org/{name}"), "title": name,
+            "type": "article", "importance": "must", "tags": [], "created_at": "2026-01-01T00:00:00Z",
+            "updated_at": "2026-01-01T00:00:00Z", "status": "unread", "favourite": false})
+    };
+    let source = json!({"url": FEED, "name": "Blog", "importance": "low", "tags": [],
+        "created_at": "2026-01-01T00:00:00Z"});
+    let bad = json!({"url": "file:///etc/passwd", "name": "Bad", "importance": "low", "tags": [],
+        "created_at": "2026-01-01T00:00:00Z"});
+    let mut script = item("s");
+    script["url"] = json!("javascript:alert(1)");
+    let mut endless = item("e");
+    endless["importance"] = json!("low");
+    // From 0.2.0: without the version of délire, or of an item's snoozes in 0.1.0.
+    let export = json!({"version": 1, "exported_at": "2026-01-01T00:00:00Z", "lists": [
+        {"id": viewed, "name": "Other", "items": [item("a")], "sources": [source]},
+        {"id": "gone", "name": "Edited", "items": [item("b"), script, endless, 3],
+            "sources": [source]},
+        {"id": "gone too", "name": "Edited", "items": [item("c")], "sources": [source, bad, source]},
+    ]});
+    let done = bob.import_export(&export).await;
+    assert_eq!(done[0]["read_only"], true);
+    assert_eq!(done[0]["name"], "Viewed");
+    assert_eq!(counts(&done[0]), [0, 0, 0, 0]);
+    // I am no owner of it: its feeds are not mine to add.
+    assert_eq!(done[1]["id"], json!(edited));
+    assert_eq!(counts(&done[1]), [1, 0, 0, 3]);
+    // Two lists of one name stay two.
+    assert_eq!(done[2]["created"], true);
+    assert_eq!(counts(&done[2]), [1, 0, 1, 1]);
+    assert_eq!(alice.sources(&edited).await, json!([]));
+    assert_eq!(alice.titles(&viewed, "date").await, Vec::<String>::new());
+}
+
+#[tokio::test]
+async fn an_imported_feed_starts_like_a_new_one() {
+    let state = state(Config::default()).await;
+    let app = router(state.clone());
+    let mut alice = setup(&app).await;
+    let export = json!({"version": 1, "lists": [{"id": "x", "name": "Blogs", "items": [],
+        "sources": [{"url": FEED, "name": "Blog", "importance": "high", "tags": ["b"],
+            "created_at": "2026-01-01T00:00:00Z"}]}]});
+    let list = id(&alice.import_export(&export).await[0]);
+    state.fetcher.serve(FEED, feed(&down_from(30)));
+    check(&state).await;
+    let five = ["T 26", "T 27", "T 28", "T 29", "T 30"];
+    assert_eq!(alice.sorted_titles(&list).await, five);
+    // Then as any other.
+    state.fetcher.serve(FEED, feed(&down_from(40)));
+    next_check(&state).await;
+    assert_eq!(alice.sorted_titles(&list).await.len(), 15);
+}
+
+#[tokio::test]
+async fn bookmarks_go_into_one_list() {
+    let state = state(Config::default()).await;
+    let app = router(state.clone());
+    let mut alice = setup(&app).await;
+    let list = alice
+        .create_list(json!({"name": "Links", "ttl_low_days": 3}))
+        .await;
+    alice.add_url(&list, "https://a.example/", "Mine").await;
+    let file = bookmarks(&[
+        ("https://a.example/?utm_source=x", "A"),
+        ("https://b.example/", "B &amp; co"),
+        ("https://b.example/#top", "B again"),
+        ("javascript:alert(1)", "Script"),
+        ("https://c.example/", ""),
+    ]);
+    let query = format!("?list_id={list}&importance=low");
+    let res = alice.import(&query, file.clone()).await;
+    assert_eq!(res.status, StatusCode::OK, "{}", res.body);
+    assert_eq!(counts(&res.json()["lists"][0]), [2, 2, 0, 1]);
+    let export = alice.export().await;
+    let b = titled(exported(&export, &list), "B & co");
+    assert_eq!(b["importance"], "low");
+    assert_eq!(b["tags"], json!(["web", "b"]));
+    assert_eq!(time(&b["created_at"]), state.clock.now());
+    assert_eq!(time(&b["deadline"]), state.clock.now() + days(3));
+    titled(exported(&export, &list), "https://c.example/");
+
+    // Refusals.
+    let status =
+        async |who: &mut Browser, query: &str| who.import(query, file.clone()).await.status;
+    assert_eq!(
+        status(&mut alice, "").await,
+        StatusCode::UNPROCESSABLE_ENTITY
+    );
+    assert_eq!(
+        status(&mut alice, "?list_id=no").await,
+        StatusCode::NOT_FOUND
+    );
+    let mut bob = bob(&app, &state, &list, "viewer").await;
+    assert_eq!(status(&mut bob, &query).await, StatusCode::FORBIDDEN);
+    let mut nobody = Browser::new(&app);
+    assert_eq!(status(&mut nobody, &query).await, StatusCode::UNAUTHORIZED);
+    let req = Request::post(format!("/api/v1/import{query}"));
+    let res = alice.send(req, Body::from(file.clone())).await;
+    assert_eq!(res.status, StatusCode::FORBIDDEN);
+    let res = alice.import(&query, vec![b' '; (20 << 20) + 1]).await;
+    assert_eq!(res.status, StatusCode::PAYLOAD_TOO_LARGE);
+    assert!(res.json()["error"].as_str().unwrap().contains("20 MB"));
+    let newer = r#"{"version": 2, "delire_version": "9.1.0"}"#;
+    let res = alice.import("", newer).await;
+    assert_eq!(res.status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert!(res.json()["error"].as_str().unwrap().contains("9.1.0"));
+}
+
+#[tokio::test]
+async fn the_import_page_takes_a_file() {
+    let state = state(Config::default()).await;
+    let app = router(state.clone());
+    let mut alice = setup(&app).await;
+    assert!(alice.get("/").await.body.contains("/settings/import"));
+    let settings = alice.get("/settings").await.body;
+    assert!(settings.contains(r#"href="/settings/import""#));
+    let list = alice.create_list(json!({"name": "Links"})).await;
+    let page = alice.get("/settings/import").await;
+    assert_eq!(page.status, StatusCode::OK);
+    assert!(page.body.contains(r#"enctype="multipart/form-data""#));
+    assert!(page.body.contains(&format!(r#"<option value="{list}""#)));
+
+    let file = bookmarks(&[("https://a.example/", "A"), ("place:x", "B")]);
+    let csrf = alice.csrf().await;
+    let fields = [
+        ("csrf", csrf.as_str()),
+        ("list_id", &list),
+        ("importance", "must"),
+        ("file", &file),
+    ];
+    let res = alice.import_form(&fields).await;
+    assert_eq!(res.status, StatusCode::OK, "{}", res.body);
+    assert!(
+        res.body.contains("1 added, 1 could not be imported"),
+        "{}",
+        res.body
+    );
+    let export = alice.export().await;
+    assert_eq!(titled(exported(&export, &list), "A")["importance"], "must");
+
+    let export = export.to_string();
+    let res = alice
+        .import_form(&[("csrf", &csrf), ("file", &export)])
+        .await;
+    assert!(
+        res.body.contains("0 added, 1 already there"),
+        "{}",
+        res.body
+    );
+    let res = alice
+        .import_form(&[("csrf", &csrf), ("file", "hello")])
+        .await;
+    assert_eq!(res.status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert!(res.body.contains("neither a délire export"), "{}", res.body);
+    let large = " ".repeat(20 << 20);
+    let res = alice
+        .import_form(&[("csrf", &csrf), ("file", &large)])
+        .await;
+    assert_eq!(res.status, StatusCode::PAYLOAD_TOO_LARGE);
+    assert!(res.body.contains("over 20 MB"));
+
+    // The token first, and the right one.
+    for fields in [
+        &[("file", file.as_str()), ("csrf", &csrf)][..],
+        &[("csrf", "wrong"), ("file", &file)],
+        &[("file", &file)],
+    ] {
+        let res = alice.import_form(fields).await;
+        assert_eq!(res.status, StatusCode::FORBIDDEN);
+    }
 }

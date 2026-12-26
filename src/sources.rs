@@ -30,6 +30,7 @@ use crate::{
     account::ApiError,
     app::AppState,
     auth::{self, User},
+    export::ExportedSource,
     fetch::{Download, Fault, Validators, cut, squash},
     i18n::Lang,
     items::{self, Importance, ItemType, NewItem, Permission, access, api_error, canonical_url},
@@ -457,6 +458,61 @@ async fn add(
     Ok(Ok(id))
 }
 
+/// How [`restore`] went.
+#[derive(Debug, PartialEq)]
+pub(crate) enum Restored {
+    Added,
+    /// The list has it already: left as it is.
+    Known,
+    Refused,
+}
+
+/// Adds a source of an export to list `list_id`, which `user_id` owns, without reading it: the
+/// next check does, as its first.
+pub(crate) async fn restore(
+    conn: &mut SqliteConnection,
+    list_id: &str,
+    user_id: &str,
+    source: ExportedSource,
+    now: Timestamp,
+) -> sqlx::Result<Restored> {
+    let (Some(url), Ok(tags)) = (address(&source.url), items::tags(source.tags)) else {
+        return Ok(Restored::Refused);
+    };
+    let name = cut(squash(&source.name), 200);
+    if name.is_empty() {
+        return Ok(Restored::Refused);
+    }
+    let (known, count): (bool, i64) =
+        sqlx::query_as("SELECT COALESCE(MAX(url = ?), 0), COUNT(*) FROM sources WHERE list_id = ?")
+            .bind(&url)
+            .bind(list_id)
+            .fetch_one(&mut *conn)
+            .await?;
+    if known {
+        return Ok(Restored::Known);
+    }
+    if count >= PER_LIST {
+        return Ok(Restored::Refused);
+    }
+    sqlx::query(
+        "INSERT INTO sources (id, list_id, url, name, importance, tags, added_by, checked_at, \
+         created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+    )
+    .bind(Ulid::generate().to_string())
+    .bind(list_id)
+    .bind(url)
+    .bind(name)
+    .bind(source.importance)
+    .bind(SqlJson(&tags))
+    .bind(user_id)
+    .bind((now - EVERY).to_string())
+    .bind(now.to_string())
+    .execute(conn)
+    .await?;
+    Ok(Restored::Added)
+}
+
 /// Changes what the next items of a source get. False if the list has no such source.
 async fn update(
     db: &SqlitePool,
@@ -623,7 +679,14 @@ async fn store(
             .bind(id)
             .execute(&mut *tx)
             .await?;
-        remember(&mut tx, id, feed.entries, MOST, now).await?;
+        // An imported source has not been read yet.
+        let read_before: bool =
+            sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM source_entries WHERE source_id = ?)")
+                .bind(id)
+                .fetch_one(&mut *tx)
+                .await?;
+        let most = if read_before { MOST } else { FIRST };
+        remember(&mut tx, id, feed.entries, most, now).await?;
     }
     tx.commit().await
 }
@@ -699,8 +762,9 @@ async fn add_entry(state: &AppState, source_id: &str, entry: Waiting) -> anyhow:
         .bind(&entry.added_by)
         .fetch_optional(&mut *tx)
         .await?;
-        let (list, by, expires_at) = (&entry.list_id, by.as_deref(), expires_at.as_deref());
-        added = items::insert(&mut tx, list, by, &item, thumbnail, expires_at, now).await?;
+        let (list, by, dates) = (&entry.list_id, by.as_deref(), (now, expires_at.as_deref()));
+        let id = items::insert(&mut tx, list, by, &item, thumbnail, dates, now).await?;
+        added = id.is_some();
     }
     tx.commit().await?;
     Ok(added)

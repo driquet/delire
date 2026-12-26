@@ -8,7 +8,7 @@ use std::{
 
 use axum::{
     Json, Router,
-    extract::{Path, Request, State},
+    extract::{DefaultBodyLimit, Path, Request, State},
     http::{HeaderValue, StatusCode, header},
     middleware::{self, Next},
     response::{IntoResponse, Response},
@@ -21,11 +21,14 @@ use tokio::sync::Notify;
 use tower_http::{compression::CompressionLayer, set_header::SetResponseHeaderLayer};
 use tracing::{Instrument, field::Empty};
 use utoipa::OpenApi;
-use utoipa_axum::{router::OpenApiRouter, routes};
+use utoipa_axum::{
+    router::{OpenApiRouter, UtoipaMethodRouterExt},
+    routes,
+};
 
 use crate::{
-    account, admin, atom, auth, breaks, config::Config, export, fetch::Fetcher, guide, items,
-    lists, mcp, oidc, sources, tokens, web,
+    account, admin, atom, auth, breaks, config::Config, export, fetch::Fetcher, guide, import,
+    items, lists, mcp, oidc, sources, tokens, web,
 };
 
 #[derive(Clone)]
@@ -129,6 +132,7 @@ pub fn router(state: AppState) -> Router {
         .routes(routes!(items::put_note))
         .routes(routes!(items::list_tags))
         .routes(routes!(export::get_export))
+        .routes(routes!(import::post_import).layer(DefaultBodyLimit::max(import::MAX_BYTES)))
         .routes(routes!(admin::list_users, admin::post_user))
         .routes(routes!(admin::patch_user, admin::remove_user))
         .routes(routes!(admin::list_sessions))
@@ -210,6 +214,12 @@ pub fn router(state: AppState) -> Router {
         .route(
             "/settings",
             get(account::settings).post(account::save_preferences),
+        )
+        .route(
+            "/settings/import",
+            get(import::page)
+                .post(import::form)
+                .layer(DefaultBodyLimit::max(import::MAX_BYTES)),
         )
         .route("/settings/break", post(breaks::start_form))
         .route("/settings/break/end", post(breaks::end_form))

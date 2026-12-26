@@ -143,7 +143,7 @@ Every member of a list sees every member's status, favourite and note on that li
 - An owner adds a **source** to a list: the address of a feed (RSS, Atom or JSON Feed), or of a page that names one (`<link rel="alternate">`, the first). Only owners see a list's sources, whose address may hold a secret. At most 100 per list, each address once.
 - Each source has an importance (`low` at first) and optional tags, which its next items get.
 - **Entries become items** of type `rss` (`video` if their page is one, §2.2), with the entry's title and the feed's title as `source`; the page fetch fills the rest, as for any item (§2.2). An entry whose canonical URL the list already has changes nothing. Entries without an http or https link are ignored. Markup is taken out of titles.
-- The first check adds the 5 newest entries, a later one at most 20; the others are skipped for good. Newest is by date; a date to come counts as now, and an entry without a date goes with the one above it in the feed.
+- The first check, or the first that finds entries, adds the 5 newest, a later one at most 20; the others are skipped for good. Newest is by date; a date to come counts as now, and an entry without a date goes with the one above it in the feed.
 - An entry is remembered by its id and by its canonical URL, so it is never added twice, even once its item is deleted or moved. A source always remembers what its feed still has, and at least its last 5,000 entries.
 - Checks run every hour (§9). A check that fails (no answer, an error status, over 1 MiB, not a feed) shows on the list's page and is tried again an hour later. Nobody gets an alert, and other sources go on.
 - Items are added by whoever added the source. A source belongs to the list: when that person leaves, is disabled or is deleted, it goes on, and its items are added by the owner who joined first and is active. While every member is disabled, it waits.
@@ -276,6 +276,7 @@ Under `/api/v1`, JSON. Accepts a bearer token or a web session (with CSRF). A to
 | PUT | `/items/{id}/note` | viewer | `{"note": "…"}`; empty clears it |
 | GET / PUT / DELETE | `/break` | — | My reading break (§2.4), null when none is on; take one or change its last day by `{"back_on": "2027-01-11"}`, a day in my timezone (422 out of range); end it now, which does nothing without one |
 | GET | `/export` | — | My data as one JSON file (§8) |
+| POST | `/import` | editor | A délire export, or bookmarks with `?list_id=…&importance=…`; the file is the body (§8) |
 | GET / PATCH | `/me` | session | Account and preferences |
 | GET / POST / DELETE | `/tokens` | session | My tokens; the secret is shown once |
 | * | `/admin/*` | admin, session | Users, sessions, instance settings |
@@ -452,8 +453,10 @@ Two tabs: General (the instance settings) and Users.
 ## 8. Backup, export, import
 
 - **Backup** (v1): `delire backup <file>` writes a consistent SQLite snapshot while the server runs, readable by its owner only. It refuses a file that exists unless `--force`, which replaces it only once the new copy is complete, and always refuses the live database's own files.
-- **Export** (v1): `GET /api/v1/export`, or the button in Settings, gives one JSON file, `delire-<date>.json`: `version` (1; it goes up when a field changes meaning or goes away, not when one is added), `exported_at` and `lists`. Each list I am a member of has its settings, my permission, its `sources` if I own it (address, name, importance, tags; null otherwise) and all its `items`, archived and expired ones included; each item has its fields and my status, reason, deadline, favourite, note and snoozes, named as in the API. The file never says what another member did or who added an item, and holds no account detail, email, password, token or feed address. A source's address is there as given, even if it holds a secret. Thumbnails are left out: `image_url` is there to make them again.
-- **Import** (later): such a file, into a list I can edit, known canonical URLs skipped, with a "never expire" option.
+- **Export** (v1): `GET /api/v1/export`, or the button in Settings, gives one JSON file, `delire-<date>.json`: `version` (1; it goes up when a field changes meaning or goes away, not when one is added), `delire_version` (for information), `exported_at` and `lists`. Each list I am a member of has its settings, my permission, its `sources` if I own it (address, name, importance, tags; null otherwise) and all its `items`, archived and expired ones included; each item has its fields and my status, reason, deadline, favourite, note and snoozes, named as in the API. The file never says what another member did or who added an item, and holds no account detail, email, password, token or feed address. A source's address is there as given, even if it holds a secret. Thumbnails are left out: `image_url` is there to make them again.
+- **Import** (v1): `POST /api/v1/import`, or `/settings/import`, takes a file of at most 20 MB, tells its format from its content and stores it in one transaction. No page is fetched. A link the list already has is skipped and left as it is; what is not valid is counted, not fatal. Two formats:
+  - *A délire export.* Each list goes into the one with the same id if I am a member (skipped if only a viewer), else into one of the same name that I can edit, else into a new one that I own, with its settings. Items keep their creation date, expiry and importance; my status, archive date, favourite, note, snoozes and own deadline come back, and only breaks after the import push that deadline further. Sources come back on lists I own, without being read: their next check counts as the first (5 entries, §2.9). A higher `version` is refused, naming the `delire_version` that wrote the file.
+  - *Bookmarks* (Netscape HTML). Into one list I can edit, with one importance, added as of now. Address, title and `TAGS` are kept.
 
 ## 9. Background jobs
 
@@ -522,13 +525,13 @@ AGPL-3.0-or-later. Under section 7(b), the about page must keep the author attri
 - REST API with OpenAPI, MCP over stdio and HTTP, API tokens
 - Atom feed per list, at a secret address per member
 - Sources: remote feeds read into a list every hour
-- `delire backup`, JSON export
+- `delire backup`, JSON export and import, bookmarks import
 - English and French
 - Binary, Docker image, docs
 
 **Later**
 - Stats per list (per importance and source: read, not interesting, expired, favourites), and reading stats for me
-- JSON import (§8); then bookmarks HTML (Netscape format, which browsers and Karakeep export) and wallabag
+- Import from wallabag and Karakeep JSON
 - Browser extension (Firefox, Chromium) to add the current page
 - MCP OAuth so remote clients connect without a pasted token
 - Command-line client for users (`delire add`, `delire list`)
