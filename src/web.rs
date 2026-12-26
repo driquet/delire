@@ -12,6 +12,7 @@ use crate::{
     alerts::{self, Alert},
     app::{AppState, asset_url},
     auth::{CsrfToken, User},
+    guide,
     i18n::Lang,
     items::{self, Importance, Page, ttl_days},
     lists::{self, ListGroup, ListView},
@@ -258,7 +259,9 @@ impl FromRequestParts<AppState> for Ctx {
         // htmx partials do not extend the base template, so they need no sidebar.
         // Loaded for every other request taking a Ctx, POSTs that redirect included;
         // load it per page if it ever shows in timings.
-        let full = !parts.headers.contains_key("hx-request");
+        // The guide has none, and leaves my alerts for the page after it.
+        let full =
+            !parts.headers.contains_key("hx-request") && !parts.uri.path().starts_with(guide::PATH);
         let nav = match &user {
             Some(u) if full => {
                 let Query(query) = Query::<HereQuery>::try_from_uri(&parts.uri).unwrap_or_default();

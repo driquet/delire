@@ -9,6 +9,7 @@ pub mod config;
 pub mod db;
 pub mod export;
 pub mod fetch;
+pub mod guide;
 pub mod i18n;
 pub mod items;
 pub mod lists;

@@ -301,7 +301,8 @@ async fn log_in(state: &AppState, idp: &Idp) -> Browser {
     let mut browser = Browser::new(state);
     let res = browser.login(idp).await;
     assert_eq!(res.status, StatusCode::SEE_OTHER, "{}", res.body);
-    assert_eq!(res.headers[header::LOCATION], "/");
+    let to = &res.headers[header::LOCATION];
+    assert!(to == "/" || to == "/guide", "{to:?}");
     assert!(!browser.cookies.iter().any(|(k, _)| k == "delire_oidc"));
     browser
 }
@@ -345,12 +346,19 @@ async fn first_login_creates_the_account_and_the_first_is_admin() {
     idp.user("2", "bob", &[]);
     assert_eq!(log_in(&state, &idp).await.me().await["role"], "user");
 
+    // The first login of an account opens the guide.
+    idp.user("3", "carol", &[]);
+    for to in ["/guide", "/"] {
+        let res = Browser::new(&state).login(&idp).await;
+        assert_eq!(res.headers[header::LOCATION], to);
+    }
+
     // The subject identifies the account, not the email.
     idp.user("1", "renamed", &[]);
     let again = log_in(&state, &idp).await.me().await;
     assert_eq!(again["id"], me["id"]);
     assert_eq!(again["email"], "alice@example.com");
-    assert_eq!(users(&state).await, 2);
+    assert_eq!(users(&state).await, 3);
 }
 
 #[tokio::test]

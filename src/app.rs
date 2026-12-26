@@ -24,8 +24,8 @@ use utoipa::OpenApi;
 use utoipa_axum::{router::OpenApiRouter, routes};
 
 use crate::{
-    account, admin, atom, auth, breaks, config::Config, export, fetch::Fetcher, items, lists, mcp,
-    oidc, sources, tokens, web,
+    account, admin, atom, auth, breaks, config::Config, export, fetch::Fetcher, guide, items,
+    lists, mcp, oidc, sources, tokens, web,
 };
 
 #[derive(Clone)]
@@ -197,6 +197,8 @@ pub fn router(state: AppState) -> Router {
         .route("/tags/complete", get(items::complete_tags))
         .route("/random", get(items::random))
         .route("/add", get(items::quick_add))
+        .route(guide::PATH, get(guide::first))
+        .route("/guide/{screen}", get(guide::screen))
         .route("/about", get(web::about))
         .route("/manifest.webmanifest", get(web::manifest))
         .route("/setup", get(account::setup_form).post(account::setup))

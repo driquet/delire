@@ -5,6 +5,7 @@ What changes for the people who use or run délire, newest version first. Versio
 ## 0.3.0
 
 - **The cat's pile**: on wide screens, the logo's cat sleeps on one book, on two from 11 unread items, on three from 31. During a reading break, the cat is away too.
+- **Welcome guide**: a new user's first login opens a short tour, six screens on expiry, adding links, feedback, lists, sharing and feeds. **Guide**, in the account menu, opens it at any time. Existing users are not sent to it.
 
 ## 0.2.0
 

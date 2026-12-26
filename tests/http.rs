@@ -190,7 +190,7 @@ async fn setup(app: &Router) -> Browser {
         )
         .await;
     assert_eq!(res.status, StatusCode::SEE_OTHER);
-    assert_eq!(res.location(), "/");
+    assert_eq!(res.location(), "/guide");
     browser
 }
 
@@ -661,6 +661,90 @@ async fn first_login_creates_the_default_list_once() {
     assert!(list_names(&state, "bob").await.is_empty());
     Browser::new(&app).login("bob", PASSWORD).await;
     assert_eq!(list_names(&state, "bob").await, ["À lire"]);
+}
+
+#[tokio::test]
+async fn the_first_login_opens_the_guide() {
+    let state = state(Config::default()).await;
+    let app = router(state.clone());
+    let mut alice = setup(&app).await;
+    assert_eq!(alice.login("alice", PASSWORD).await.location(), "/");
+
+    // An account made by an administrator: once, at its first login.
+    add_user(&state, "bob", PASSWORD).await;
+    let mut bob = Browser::new(&app);
+    assert_eq!(bob.login("bob", PASSWORD).await.location(), "/guide");
+    assert_eq!(bob.login("bob", PASSWORD).await.location(), "/");
+
+    // A shared link comes first.
+    add_user(&state, "carol", PASSWORD).await;
+    let mut phone = Browser::new(&app);
+    let shared = "/add?url=https%3A%2F%2Fexample.org";
+    phone.get(shared).await;
+    assert_eq!(phone.login("carol", PASSWORD).await.location(), shared);
+
+    // Logged out, a link to a screen comes back to it.
+    let mut other = Browser::new(&app);
+    assert_eq!(other.get("/guide/feeds").await.location(), "/login");
+    let res = other.login("alice", PASSWORD).await;
+    assert_eq!(res.location(), "/guide/feeds");
+}
+
+#[tokio::test]
+async fn the_guide_goes_screen_by_screen() {
+    let state = state(Config::default()).await;
+    let app = router(state.clone());
+    let mut alice = setup(&app).await;
+    let list = default_list(&state, "alice").await;
+    add_user(&state, "bob", PASSWORD).await;
+    alice
+        .post(
+            &format!("/lists/{list}/members"),
+            &[("email", "bob@mail.test"), ("permission", "viewer")],
+        )
+        .await;
+    alice.patch_settings(json!({"ttl_high_days": 45})).await;
+    let mut bob = Browser::new(&app);
+    bob.login("bob", PASSWORD).await;
+
+    for lang in ["en", "fr"] {
+        sqlx::query("UPDATE users SET language = ?")
+            .bind(lang)
+            .execute(&state.db)
+            .await
+            .unwrap();
+        let mut at = bob.get("/guide").await.location().to_owned();
+        assert_eq!(at, "/guide/expiry");
+        let mut screens = 0;
+        loop {
+            let res = bob.get(&at).await;
+            assert_eq!(res.status, StatusCode::OK, "{at}");
+            let page = res.body;
+            screens += 1;
+            assert!(!page.contains("Unknown localization"), "{at}");
+            // The page allows no inline style.
+            assert!(!page.contains("style="), "{at}");
+            assert!(page.contains(r#"class="skip"><a href="/">"#), "{at}");
+            assert_eq!(page.contains(r#"rel="prev""#), screens > 1, "{at}");
+            // This instance's times.
+            let own = page.contains("45 days") || page.contains("45 jours");
+            assert_eq!(own, at == "/guide/expiry", "{at}");
+            // Shown once: they wait for the next page.
+            assert!(!page.contains(r#"class="alerts""#), "{at}");
+            match page.split_once(r#"rel="next" href=""#) {
+                Some((_, next)) => at = next.split('"').next().unwrap().to_owned(),
+                None => {
+                    assert!(page.contains(r#"href="/add""#));
+                    break;
+                }
+            }
+        }
+        assert_eq!(screens, 6);
+    }
+    let home = bob.get("/").await.body;
+    assert!(home.contains(r#"class="alerts""#));
+    assert!(home.contains(r#"href="/guide""#));
+    assert_eq!(bob.get("/guide/nope").await.status, StatusCode::NOT_FOUND);
 }
 
 #[tokio::test]
@@ -7424,7 +7508,7 @@ async fn signup_is_off_until_an_admin_allows_it() {
     assert_eq!(res.status, StatusCode::UNPROCESSABLE_ENTITY);
     assert!(res.body.contains("not the same") && res.body.contains(r#"value="bob@mail.test""#));
     let res = bob.post("/signup", &form).await;
-    assert_eq!(res.location(), "/");
+    assert_eq!(res.location(), "/guide");
     let me = bob.get("/api/v1/me").await.json();
     assert_eq!(
         (&me["display_name"], &me["role"]),

@@ -205,11 +205,7 @@ pub async fn callback(
                 tracing::warn!(reason = error, "OIDC login refused");
                 failed(&state, ctx, StatusCode::FORBIDDEN, error)
             }
-            Ok(id) => {
-                let agent = account::user_agent(&headers);
-                let cookies = auth::start_session(&state, &id, agent).await?;
-                (cookies, auth::after_login(&state, &headers)).into_response()
-            }
+            Ok(id) => auth::log_in(&state, &id, &headers).await?,
         },
     };
     // Each attempt is good for one callback.
