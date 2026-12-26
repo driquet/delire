@@ -106,6 +106,7 @@
 <div class="empty welcome">
   <p>{{ ctx.t("home-welcome") }}</p>
   {% if can_add %}<a class="button primary" href="/?add=true">{{ ctx.t("home-welcome-add") }}</a>{% endif %}
+  <p><a href="/settings/import">{{ ctx.t("home-welcome-import") }}</a></p>
 </div>
 {% else if cards.is_empty() %}
 <p class="empty">{{ empty }}</p>

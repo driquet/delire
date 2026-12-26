@@ -1,0 +1,34 @@
+{% extends "base.html" %}
+{% block title %}{{ ctx.t("import-title") }}{% endblock %}
+{% block content %}
+<h1 class="page-title">{{ ctx.t("import-title") }}</h1>
+{% if let Some(done) = done %}
+<section class="panel" role="status">
+  <h2>{{ ctx.t("import-done") }}</h2>
+  <ul class="rows">
+    {% for list in done.lists %}
+    <li><div><strong><a href="/?list={{ list.id }}">{{ list.name }}</a></strong>{% if list.created %}<em>{{ ctx.t("import-created") }}</em>{% endif %}<small>{{ self.counts(list) }}</small></div></li>
+    {% else %}
+    <li class="none">{{ ctx.t("import-nothing") }}</li>
+    {% endfor %}
+  </ul>
+</section>
+{% endif %}
+<form class="panel item-form" method="post" action="/settings/import" enctype="multipart/form-data">
+  {#- The server reads the fields in this order, the file last. -#}
+  <input type="hidden" name="csrf" value="{{ ctx.csrf }}">
+  {% if let Some(error) = error %}<p class="error" role="alert">{{ error }}</p>{% endif %}
+  <p class="hint">{{ ctx.t("import-hint") }}</p>
+  {% if !writable.is_empty() %}
+  <h2>{{ ctx.t("import-bookmarks") }}</h2>
+  <p class="hint">{{ ctx.t("import-bookmarks-hint") }}</p>
+  {% let adding = true %}
+  {% include "_place_fields.html" %}
+  {% endif %}
+  <label>{{ ctx.t("import-file") }}
+    <input name="file" type="file" accept=".json,.html,.htm" required aria-describedby="import-file-hint">
+  </label>
+  <p class="hint" id="import-file-hint">{{ ctx.t("import-file-hint") }}</p>
+  <div class="form-actions"><button class="primary" type="submit" data-busy="{{ ctx.t("import-busy") }}">{{ ctx.t("import-submit") }}</button></div>
+</form>
+{% endblock %}

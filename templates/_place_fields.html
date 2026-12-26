@@ -1,0 +1,16 @@
+{#- The list and importance of the item forms, and of the import form for bookmarks. -#}
+{% if writable.len() > 1 %}
+<label>{{ ctx.t("field-list") }}
+  <select name="list_id">
+    {% for l in writable %}<option value="{{ l.id }}"{% if l.id == form.list_id %} selected{% endif %}{% for i in Importance::ALL %} data-{{ i.code() }}="{{ ctx.ttl(writable, l.id, i) }}"{% endfor %}>{{ l.name }}</option>{% endfor %}
+  </select>
+</label>
+{% else if adding %}
+{% for l in writable %}<input type="hidden" name="list_id" value="{{ l.id }}">{% endfor %}
+{% endif %}
+<fieldset class="chips">
+  <legend>{{ ctx.t("field-importance") }} <span>{{ ctx.t("importance-hint") }}</span></legend>
+  {% for i in Importance::ALL %}
+  <label class="chip imp-{{ i.code() }}"><input type="radio" name="importance" value="{{ i.code() }}"{% if i == form.importance %} checked{% endif %}><span>{{ ctx.t(i.key()) }} <small data-ttl="{{ i.code() }}">{{ ctx.ttl(writable, form.list_id, i) }}</small></span></label>
+  {% endfor %}
+</fieldset>

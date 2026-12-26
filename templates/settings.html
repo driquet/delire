@@ -86,6 +86,12 @@
   <p class="hint" id="export-hint">{{ ctx.t("export-hint") }}</p>
   <div class="form-actions"><a class="button" href="/api/v1/export" download aria-describedby="export-hint">{{ ctx.t("export-download") }}</a></div>
 </section>
+
+<section class="panel">
+  <h2>{{ ctx.t("import-title") }}</h2>
+  <p class="hint" id="import-hint">{{ ctx.t("import-hint") }}</p>
+  <div class="form-actions"><a class="button" href="/settings/import" aria-describedby="import-hint">{{ ctx.t("import-open") }}</a></div>
+</section>
 {% endif %}
 
 {% if tab == "security" %}

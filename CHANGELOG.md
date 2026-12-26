@@ -6,6 +6,8 @@ What changes for the people who use or run délire, newest version first. Versio
 
 - **The cat's pile**: on wide screens, the logo's cat sleeps on one book, on two from 11 unread items, on three from 31. During a reading break, the cat is away too.
 - **Welcome guide**: a new user's first login opens a short introduction, six screens on expiry, adding links, feedback, lists, sharing and feeds. **Guide**, in the account menu, opens it at any time. Existing users are not sent to it.
+- **Import**: under Settings, délire takes back its own export, so you can move from one instance to another. Lists, items with their dates, your statuses, favourites and notes, and the feeds of lists you own come back; nothing expires later or sooner than it would have. It also reads the bookmarks file that browsers and many tools export, into the list and with the importance you choose. A link a list already has is left as it is. For scripts, `POST /api/v1/import`.
+- The export now says which version of délire wrote it (`delire_version`). Exports from 0.1.0 and 0.2.0 can be imported too.
 
 ## 0.2.0
 

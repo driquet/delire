@@ -73,6 +73,17 @@ Starting, changing or ending a break moves the `deadline` of your items, but put
 
 An item's `deadline` counts your breaks; its `expires_at`, the same for every member, does not.
 
+## Import a file
+
+Send a délire export, or a browser's bookmarks, as the body:
+
+```sh
+curl -X POST -H "Authorization: Bearer $DELIRE_TOKEN" \
+  --data-binary @bookmarks.html "$DELIRE_URL/api/v1/import?list_id=$LIST_ID&importance=low"
+```
+
+`list_id` and `importance` are for bookmarks only: [an export](../administration/backup.md#move-to-another-instance) brings its own. The answer says, for each list, how many items were `added`, were already `known` or are `invalid`, and how many feeds (`sources`) were added.
+
 ## Every endpoint
 
 Your instance describes its whole API, with every field, in an OpenAPI document at `/api/v1/openapi.json`. Open it with any OpenAPI viewer.
@@ -85,5 +96,6 @@ Your instance describes its whole API, with every field, in an OpenAPI document 
 | 403 | Your permission on the list does not allow it, or a token cannot do this |
 | 404 | It does not exist, or you cannot see it |
 | 409 | It conflicts with what is there, such as moving an item to a list that has the link |
+| 413 | The file is over 20 MB |
 | 422 | A value is not valid, such as an unknown filter |
 | 429 | Over 60 writes in a minute with one token |

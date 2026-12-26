@@ -1077,17 +1077,17 @@ pub(crate) async fn fill(state: &AppState, item: &mut Valid) -> Option<Vec<u8>> 
     state.fetcher.thumbnail(item.image_url.as_deref()?).await
 }
 
-/// Stores a new item with its thumbnail, unless `list_id` has its canonical URL. Says whether
-/// it did. `expires_at` comes from [`expiry`].
+/// Stores a new item with its thumbnail, unless `list_id` has its canonical URL. Gives its id if
+/// it did. The dates are when it was added and when it expires, which comes from [`expiry`].
 pub(crate) async fn insert(
     conn: &mut SqliteConnection,
     list_id: &str,
     added_by: Option<&str>,
     item: &Valid,
     thumbnail: Option<Vec<u8>>,
-    expires_at: Option<&str>,
+    (created_at, expires_at): (Timestamp, Option<&str>),
     now: Timestamp,
-) -> sqlx::Result<bool> {
+) -> sqlx::Result<Option<String>> {
     let id = Ulid::generate().to_string();
     let created = sqlx::query(
         "INSERT INTO items (id, list_id, url, canonical_url, title, type, source, importance, why, \
@@ -1110,7 +1110,7 @@ pub(crate) async fn insert(
     .bind(&item.image_url)
     .bind(added_by)
     .bind(expires_at)
-    .bind(now.to_string())
+    .bind(created_at.to_string())
     .bind(now.to_string())
     .execute(&mut *conn)
     .await?
@@ -1119,7 +1119,7 @@ pub(crate) async fn insert(
     if created && let Some(bytes) = thumbnail {
         add_thumbnail(conn, &id, bytes, now).await?;
     }
-    Ok(created)
+    Ok(created.then_some(id))
 }
 
 /// Adds an item to `list_id`, or returns the one already there with the same canonical URL.
@@ -1141,9 +1141,10 @@ async fn create_item(
     let now = state.clock.now();
     let mut tx = db::write(&state.db).await?;
     let expires_at = expiry(&mut tx, list_id, item.importance, now).await?;
-    let expires_at = expires_at.as_deref();
+    let dates = (now, expires_at.as_deref());
     let by = Some(user_id);
-    let created = insert(&mut tx, list_id, by, &item, thumbnail, expires_at, now).await?;
+    let created = insert(&mut tx, list_id, by, &item, thumbnail, dates, now).await?;
+    let created = created.is_some();
     tx.commit().await?;
     let item = known(&state.db, list_id, &item.canonical_url).await?;
     let item = item.context("the item was just added")?;
@@ -1899,7 +1900,7 @@ async fn set_note(
 }
 
 /// A note as members write it: trimmed, empty clears it. The error is the translation key.
-fn note(note: String) -> std::result::Result<Option<String>, &'static str> {
+pub(crate) fn note(note: String) -> std::result::Result<Option<String>, &'static str> {
     // A form sends its line breaks as CRLF, htmx and the API as LF: one text, one length.
     text(Some(note.replace("\r\n", "\n")), 2000)
 }
@@ -2744,7 +2745,7 @@ async fn links(db: &SqlitePool, user_id: &str) -> sqlx::Result<HashMap<String, L
 }
 
 /// The lists `user_id` can add items to, the default one first.
-async fn writable_lists(db: &SqlitePool, user_id: &str) -> sqlx::Result<Vec<ListView>> {
+pub(crate) async fn writable_lists(db: &SqlitePool, user_id: &str) -> sqlx::Result<Vec<ListView>> {
     let mut lists = my_lists(db, user_id).await?;
     lists.retain(ListView::writable);
     Ok(lists)

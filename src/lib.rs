@@ -11,6 +11,7 @@ pub mod export;
 pub mod fetch;
 pub mod guide;
 pub mod i18n;
+pub mod import;
 pub mod items;
 pub mod lists;
 pub mod mcp;

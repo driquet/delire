@@ -54,4 +54,19 @@ An older version does not open a database that a newer one has updated. To go ba
 
 ## Export your own data
 
-Each user can download their lists and items as JSON under Settings, Preferences. It is a copy to take elsewhere, not a backup: délire cannot import it yet.
+Each user can download their lists and items as JSON under Settings, Preferences. It is a copy to take elsewhere, not a backup: it holds nothing about other users, and no thumbnails.
+
+## Move to another instance
+
+Under Settings, Preferences, **Import a file** takes that export back, up to 20 MB:
+
+- Each list goes into the same list if you are on it, else into one of the same name that you can edit, else into a new one that you own. Importing a file twice adds nothing twice.
+- Items keep the day they were added and the day they expire, with your status, favourite, note and snoozes. What has expired since the export is in Archive.
+- The feeds of lists you own come back too. Each starts like a feed just added, with its 5 newest entries, less the links the list already has.
+- A list already there keeps its settings, and its items stay as they are.
+
+To do again by hand: the members of your lists, your preferences, a reading break, API tokens, the addresses your feed reader follows, and thumbnails, which **Refresh** on an item brings back.
+
+Lists shared with you are in the export, and become your own copies on the new instance. To keep sharing one, have one member import it and add the others as editors before they import theirs.
+
+An export made by a newer version of délire may be refused: update the instance first.
