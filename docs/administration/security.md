@@ -15,6 +15,7 @@
 - **Tokens and feed addresses** are shown once and stored as hashes. A token can write 60 times a minute, and cannot create tokens, change the account or administer the instance.
 - **Pages** load nothing from other sites: scripts, styles and thumbnails come from your instance.
 - **Fetching** a link, feed or image refuses private network addresses, follows at most 3 redirects, and stops after 5 seconds or 1 MB.
+- **OpenAlex** is told the arXiv id or DOI of [every paper added](../using/items.md#papers), and nothing about who added it.
 
 ## What to keep secret
 
@@ -22,4 +23,5 @@
 |---|---|
 | An API token | Revoke it under Settings, Connections, or with `delire token revoke` |
 | A feed address | Replace it on the list's Follow tab |
-| A backup | It holds password hashes and everyone's data: reset passwords and revoke tokens |
+| The OpenAlex API key | Rotate it on openalex.org, then replace it under Admin, General |
+| A backup | It holds password hashes, the OpenAlex API key and everyone's data: reset passwords, revoke tokens and rotate the key |

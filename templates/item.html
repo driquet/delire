@@ -12,6 +12,7 @@
     <h1>{{ card.item.title }}</h1>
     {% if card.item.thumbnail %}<img class="thumb" src="/api/v1/items/{{ id }}/thumbnail" alt="" width="72" height="72">{% endif %}
   </div>
+  {% if let Some(paper) = paper %}{% if paper.retracted == Some(true) %}<p class="error retracted">{{ ctx.t("paper-retracted") }}</p>{% endif %}{% endif %}
   <div class="item-open">
     {#- app.js moves to the feedback once this is clicked. -#}
     <a class="button primary" href="{{ card.item.url }}" target="_blank" rel="noopener noreferrer" data-open>{{ ctx.t("item-open") }}{% call icons::external() %}{% endcall %}</a>
@@ -20,6 +21,22 @@
     {% include "_snooze.html" %}
   </div>
   {% include "_item_text.html" %}
+  {% if let Some(paper) = paper %}
+  <h2>{{ ctx.t("paper-title") }}</h2>
+  {% if let Some(by) = paper.by() %}<p class="paper">{{ by }}</p>{% endif %}
+  <p class="paper">{{ paper.said(ctx) }}</p>
+  {#- A closed one can be copied from too. -#}
+  {% if let Some(bibtex) = paper.bibtex %}
+  <details class="fold">
+    <summary>BibTeX</summary>
+    <pre class="secret" id="bibtex">{{ bibtex }}</pre>
+  </details>
+  <div class="paper-actions">
+    <button class="copy" type="button" data-copy="bibtex" data-copied="{{ ctx.t("paper-copied") }}" data-failed="{{ ctx.t("paper-not-copied") }}">{{ ctx.t("paper-copy") }}</button>
+    <span class="hint" role="status"></span>
+  </div>
+  {% endif %}
+  {% endif %}
   {% if let Some((text, href)) = more_from %}<p class="more-from"><a href="{{ href }}">{{ text }}</a></p>{% endif %}
   {% include "_facts.html" %}
 </article>

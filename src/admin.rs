@@ -62,6 +62,8 @@ pub struct Instance {
     pub snooze_days: Option<i64>,
     /// Days a login lasts; null for the server configuration's `session_days`.
     pub session_days: Option<i64>,
+    /// Whether papers are looked up with an OpenAlex API key. The key itself is never given.
+    pub has_openalex_key: bool,
 }
 
 impl Default for Instance {
@@ -74,13 +76,15 @@ impl Default for Instance {
             ttl_low_days: 5,
             snooze_days: None,
             session_days: None,
+            has_openalex_key: false,
         }
     }
 }
 
 /// Fields to change; absent fields are kept. A TTL change applies to items added afterwards, a
 /// session change to later logins.
-#[derive(Debug, Default, Deserialize, ToSchema)]
+// No Debug: it may hold the OpenAlex key.
+#[derive(Default, Deserialize, ToSchema)]
 pub struct InstancePatch {
     /// 1 to 50 characters.
     name: Option<String>,
@@ -95,6 +99,32 @@ pub struct InstancePatch {
     /// 1 to 3650, or null for the server configuration's.
     #[serde(default, deserialize_with = "present")]
     session_days: Option<Option<i64>>,
+    /// The OpenAlex API key, up to 200 characters without spaces, or null to remove it.
+    #[serde(default, deserialize_with = "present")]
+    #[schema(write_only)]
+    openalex_key: Option<Option<String>>,
+}
+
+/// The OpenAlex API key, if one is set. A secret: never logged, and shown as [`masked`].
+pub async fn openalex_key(db: impl SqliteExecutor<'_>) -> sqlx::Result<Option<String>> {
+    sqlx::query_scalar("SELECT value FROM settings WHERE key = 'openalex_key'")
+        .fetch_optional(db)
+        .await
+}
+
+/// Whether `key` can be an OpenAlex key. It is sent in a header.
+fn valid_key(key: &str) -> bool {
+    (1..=200).contains(&key.len()) && key.bytes().all(|b| b.is_ascii_graphic())
+}
+
+/// Enough of a valid key to recognise it: its last four characters, if that leaves most of it out.
+fn masked(key: &str) -> String {
+    let end = if key.len() < 12 {
+        ""
+    } else {
+        &key[key.len() - 4..]
+    };
+    format!("{}{end}", "*".repeat(16))
 }
 
 impl Instance {
@@ -113,6 +143,7 @@ impl Instance {
                 "ttl_low_days" => instance.ttl_low_days = value.parse()?,
                 "snooze_days" => instance.snooze_days = Some(value.parse()?),
                 "session_days" => instance.session_days = Some(value.parse()?),
+                "openalex_key" => instance.has_openalex_key = true,
                 _ => {}
             }
         }
@@ -155,10 +186,15 @@ async fn save_instance(
     {
         return Ok(Err("error-duration"));
     }
+    let key = patch.openalex_key.map(|k| k.map(|k| k.trim().to_owned()));
+    if !key.iter().flatten().all(|k| valid_key(k)) {
+        return Ok(Err("error-openalex-key"));
+    }
     // None keeps the stored value, Some(None) clears it.
     let mut values = vec![
         ("name", name.map(Some)),
         ("signup", patch.signup.map(|s| Some(s.to_string()))),
+        ("openalex_key", key),
     ];
     values.extend(ttls.map(|(key, days)| (key, days.map(|d| Some(d.to_string())))));
     values.extend(durations.map(|(key, days)| (key, days.map(|d| d.map(|d| d.to_string())))));
@@ -755,6 +791,10 @@ struct SettingsPage {
     local: bool,
     /// The server configuration's session duration, for a blank one.
     config_session_days: u32,
+    /// The OpenAlex key, masked, if one is set.
+    openalex_key: Option<String>,
+    /// How testing or removing it went.
+    key_state: Option<&'static str>,
 }
 
 async fn users_page(state: &AppState, ctx: Ctx, email: String, error: Option<Refused>) -> Result {
@@ -927,6 +967,9 @@ pub struct InstanceForm {
     snooze_days: String,
     #[serde(default)]
     session_days: String,
+    /// Blank keeps the one stored, of which the browser only gets the end.
+    #[serde(default)]
+    openalex_key: String,
 }
 
 impl InstanceForm {
@@ -939,6 +982,10 @@ impl InstanceForm {
                 .map(|d| Some(Some(d)))
                 .map_err(|_| "error-duration"),
         };
+        let openalex_key = match self.openalex_key.trim() {
+            "" => None,
+            key => Some(Some(key.to_owned())),
+        };
         Ok(InstancePatch {
             name: Some(self.name.clone()),
             signup: Some(self.signup.is_some()),
@@ -947,16 +994,18 @@ impl InstanceForm {
             ttl_low_days: days(&self.ttl_low_days)?,
             snooze_days: blank_or_days(&self.snooze_days)?,
             session_days: blank_or_days(&self.session_days)?,
+            openalex_key,
         })
     }
 }
 
-fn settings_page(
+async fn settings_page(
     state: &AppState,
     ctx: Ctx,
     form: InstanceForm,
     error: Option<&'static str>,
-) -> Response {
+    key_state: Option<&'static str>,
+) -> Result {
     let status = match error {
         None => StatusCode::OK,
         Some(_) => StatusCode::UNPROCESSABLE_ENTITY,
@@ -968,23 +1017,88 @@ fn settings_page(
         error,
         local: state.config.auth.local,
         config_session_days: state.config.session_days,
+        openalex_key: openalex_key(&state.db).await?.map(|key| masked(&key)),
+        key_state,
     };
-    (status, render(page)).into_response()
+    Ok((status, render(page)).into_response())
 }
 
-pub async fn settings_form(State(state): State<AppState>, _: Admin, ctx: Ctx) -> Response {
+fn stored_settings(instance: &Instance) -> InstanceForm {
     let blank_or_days = |d: Option<i64>| d.map(|d| d.to_string()).unwrap_or_default();
-    let form = InstanceForm {
+    InstanceForm {
         csrf: String::new(),
-        name: ctx.instance.name.clone(),
-        signup: ctx.instance.signup.then(String::new),
-        ttl_high_days: ctx.instance.ttl_high_days.to_string(),
-        ttl_normal_days: ctx.instance.ttl_normal_days.to_string(),
-        ttl_low_days: ctx.instance.ttl_low_days.to_string(),
-        snooze_days: blank_or_days(ctx.instance.snooze_days),
-        session_days: blank_or_days(ctx.instance.session_days),
+        name: instance.name.clone(),
+        signup: instance.signup.then(String::new),
+        ttl_high_days: instance.ttl_high_days.to_string(),
+        ttl_normal_days: instance.ttl_normal_days.to_string(),
+        ttl_low_days: instance.ttl_low_days.to_string(),
+        snooze_days: blank_or_days(instance.snooze_days),
+        session_days: blank_or_days(instance.session_days),
+        openalex_key: String::new(),
+    }
+}
+
+pub async fn settings_form(State(state): State<AppState>, _: Admin, ctx: Ctx) -> Result {
+    let form = stored_settings(&ctx.instance);
+    settings_page(&state, ctx, form, None, None).await
+}
+
+#[derive(Deserialize)]
+pub struct KeyForm {
+    #[serde(default)]
+    csrf: String,
+    /// Blank for the one stored.
+    #[serde(default)]
+    openalex_key: String,
+}
+
+/// Tests the key typed, before it is saved, or else the one stored.
+pub async fn test_openalex_key(
+    State(state): State<AppState>,
+    _: Admin,
+    ctx: Ctx,
+    headers: HeaderMap,
+    Form(form): Form<KeyForm>,
+) -> Result {
+    if !auth::csrf_ok(&headers, Some(&form.csrf)) {
+        return Ok(StatusCode::FORBIDDEN.into_response());
+    }
+    let key = match form.openalex_key.trim() {
+        "" => openalex_key(&state.db).await?.unwrap_or_default(),
+        key => key.to_owned(),
     };
-    settings_page(&state, ctx, form, None)
+    let went = if valid_key(&key) {
+        // Any paper OpenAlex has: this costs nothing, and a wrong key is refused.
+        let doi = "10.48550/arXiv.1706.03762";
+        match state.fetcher.openalex(doi, Some(&key)).await {
+            Ok(_) => "openalex-key-works",
+            Err(crate::fetch::Fault::Http(401 | 403)) => "openalex-key-refused",
+            Err(_) => "openalex-key-untested",
+        }
+    } else {
+        "error-openalex-key"
+    };
+    let form = stored_settings(&ctx.instance);
+    settings_page(&state, ctx, form, None, Some(went)).await
+}
+
+pub async fn remove_openalex_key(
+    State(state): State<AppState>,
+    _: Admin,
+    ctx: Ctx,
+    headers: HeaderMap,
+    Form(form): Form<CsrfForm>,
+) -> Result {
+    if !auth::csrf_ok(&headers, Some(&form.csrf)) {
+        return Ok(StatusCode::FORBIDDEN.into_response());
+    }
+    let patch = InstancePatch {
+        openalex_key: Some(None),
+        ..InstancePatch::default()
+    };
+    let _ = save_instance(&state.db, patch).await?;
+    let form = stored_settings(&ctx.instance);
+    settings_page(&state, ctx, form, None, Some("openalex-key-removed")).await
 }
 
 pub async fn save_settings(
@@ -1003,6 +1117,6 @@ pub async fn save_settings(
     };
     Ok(match saved {
         Ok(()) => Redirect::to("/admin?saved").into_response(),
-        Err(key) => settings_page(&state, ctx, form, Some(key)),
+        Err(key) => settings_page(&state, ctx, form, Some(key), None).await?,
     })
 }

@@ -1,6 +1,7 @@
 //! Fetching a page to fill in what the adder left out (spec §2.2), within the limits of §10:
 //! public addresses only, 1 MiB, 5 s, at most 3 redirects. The same limits apply to thumbnail
-//! images, which are decoded and re-encoded, never kept as fetched, and to remote feeds.
+//! images, which are decoded and re-encoded, never kept as fetched, and to remote feeds. OpenAlex's
+//! answers can be larger.
 
 use std::{
     collections::HashMap,
@@ -23,6 +24,8 @@ use tokio::sync::Mutex;
 use url::{Host, Url};
 
 const MAX_BYTES: usize = 1 << 20;
+/// For OpenAlex: a paper with 3,000 authors is over 2 MB.
+const MAX_PAPER: usize = 8 << 20;
 const MAX_REDIRECTS: usize = 3;
 const WORDS_PER_MINUTE: usize = 230;
 /// A summary taken from the page's paragraphs stops once it has this many characters.
@@ -68,7 +71,7 @@ impl Download {
     }
 }
 
-/// Why a feed could not be read.
+/// Why a feed or a paper's details could not be read.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Fault {
     /// No answer in time, or an address délire refuses: not told apart, so that nobody learns
@@ -80,12 +83,14 @@ pub enum Fault {
     NotAFeed,
 }
 
+type Pages = HashMap<String, Result<Vec<u8>, Fault>>;
+
 /// Where pages come from: the web, or in tests a fixed set of pages.
 #[derive(Clone)]
 pub enum Fetcher {
     Web(Client),
-    /// Bodies by URL; any other URL fails to fetch. A test that holds the lock makes them slow.
-    Stub(Arc<Mutex<HashMap<String, Vec<u8>>>>),
+    /// Bodies, or faults, by URL; any other URL is a 404. A test that holds the lock makes them slow.
+    Stub(Arc<Mutex<Pages>>),
 }
 
 impl Fetcher {
@@ -115,11 +120,20 @@ impl Fetcher {
 
     /// Makes the stub answer `url` with `body`.
     pub fn serve(&self, url: &str, body: impl AsRef<[u8]>) {
+        self.answer(url, Ok(body.as_ref().to_vec()));
+    }
+
+    /// Makes the stub fail on `url`.
+    pub fn fail(&self, url: &str, fault: Fault) {
+        self.answer(url, Err(fault));
+    }
+
+    fn answer(&self, url: &str, answer: Result<Vec<u8>, Fault>) {
         match self {
             Self::Stub(pages) => pages
                 .try_lock()
                 .expect("no page is being read")
-                .insert(url.into(), body.as_ref().to_vec()),
+                .insert(url.into(), answer),
             Self::Web(_) => panic!("only the stub serves pages"),
         };
     }
@@ -151,7 +165,7 @@ impl Fetcher {
             Self::Web(client) => download(client, url, known).await,
             Self::Stub(pages) => {
                 let body = pages.lock().await.get(url).cloned();
-                let body = body.ok_or(Fault::Http(404))?;
+                let body = body.unwrap_or(Err(Fault::Http(404)))?;
                 let etag = Some(crate::auth::sha256_hex(&String::from_utf8_lossy(&body)));
                 if etag == known.etag {
                     return Ok(None);
@@ -168,6 +182,21 @@ impl Fetcher {
         }
     }
 
+    /// What OpenAlex answers about the paper with this DOI, percent-encoded as in a URL. `key` is
+    /// the instance's API key; the stub finds a page asked for with one under its URL, a space and
+    /// the key.
+    pub async fn openalex(&self, doi: &str, key: Option<&str>) -> Result<Vec<u8>, Fault> {
+        let url = openalex_url(doi);
+        match self {
+            Self::Web(client) => openalex(client, &url, key).await,
+            Self::Stub(pages) => {
+                let page = key.map_or(url.clone(), |key| format!("{url} {key}"));
+                let body = pages.lock().await.get(&page).cloned();
+                body.unwrap_or(Err(Fault::Http(404)))
+            }
+        }
+    }
+
     /// The final URL and up to one byte past the size limit of what `url` serves, if its
     /// content type contains `kind`. The stub serves anything under any type.
     async fn body(&self, url: &str, kind: &str) -> Option<(Url, Vec<u8>)> {
@@ -180,7 +209,8 @@ impl Fetcher {
                 }
             },
             Self::Stub(pages) => {
-                Some((Url::parse(url).ok()?, pages.lock().await.get(url)?.clone()))
+                let body = pages.lock().await.get(url)?.clone().ok()?;
+                Some((Url::parse(url).ok()?, body))
             }
         }
     }
@@ -199,7 +229,39 @@ async fn get(client: &Client, url: &str, kind: &str) -> anyhow::Result<Option<(U
     if !wanted {
         return Ok(None);
     }
-    Ok(Some((res.url().clone(), read(res).await?)))
+    Ok(Some((res.url().clone(), read(res, MAX_BYTES).await?)))
+}
+
+/// Where OpenAlex describes the paper with this DOI: only the fields délire reads, and for free.
+/// The DOI is one segment of the path, whatever it has, so it cannot lead anywhere else.
+pub fn openalex_url(doi: &str) -> String {
+    let doi = doi.replace('/', "%2F").replace('\\', "%5C");
+    let doi = doi.replace('?', "%3F").replace('#', "%23");
+    format!(
+        "https://api.openalex.org/works/doi:{doi}?select=doi,title,type,publication_year,\
+         is_retracted,primary_location,authorships,biblio,abstract_inverted_index"
+    )
+}
+
+/// See [`Fetcher::openalex`]. The key goes in a header, which no error or log repeats.
+async fn openalex(client: &Client, url: &str, key: Option<&str>) -> Result<Vec<u8>, Fault> {
+    let failed = |err: reqwest::Error| {
+        tracing::debug!(err = %err.without_url(), "paper fetch failed");
+        Fault::Unreachable
+    };
+    let mut req = client.get(url);
+    if let Some(key) = key {
+        req = req.bearer_auth(key);
+    }
+    let res = req.send().await.map_err(failed)?;
+    if !res.status().is_success() {
+        return Err(Fault::Http(res.status().as_u16()));
+    }
+    let body = read(res, MAX_PAPER).await.map_err(failed)?;
+    match body.len() > MAX_PAPER {
+        true => Err(Fault::TooLarge),
+        false => Ok(body),
+    }
 }
 
 /// See [`Fetcher::download`].
@@ -243,20 +305,20 @@ async fn download(
     };
     Ok(Some(Download {
         url: res.url().clone(),
-        body: read(res).await.map_err(failed)?,
+        body: read(res, MAX_BYTES).await.map_err(failed)?,
         validators,
     }))
 }
 
-/// Up to one byte past the size limit of a response's body.
-async fn read(mut res: Response) -> reqwest::Result<Vec<u8>> {
+/// Up to one byte past `max` bytes of a response's body.
+async fn read(mut res: Response, max: usize) -> reqwest::Result<Vec<u8>> {
     let mut body = Vec::new();
-    while body.len() <= MAX_BYTES
+    while body.len() <= max
         && let Some(chunk) = res.chunk().await?
     {
         body.extend_from_slice(&chunk);
     }
-    body.truncate(MAX_BYTES + 1);
+    body.truncate(max + 1);
     Ok(body)
 }
 
@@ -602,6 +664,45 @@ mod tests {
         let literal = format!("http://127.0.0.1:{port}/feed");
         assert_eq!(fault(&open, literal).await, unreachable);
         assert_eq!(fault(&open, "file:///etc/hosts".into()).await, unreachable);
+    }
+
+    #[tokio::test]
+    async fn openalex_gets_the_key_in_a_header_and_only_when_set() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        tokio::spawn(async move {
+            loop {
+                let (mut conn, _) = listener.accept().await.unwrap();
+                let mut buf = [0; 2048];
+                let n = conn.read(&mut buf).await.unwrap();
+                let req = String::from_utf8_lossy(&buf[..n]).into_owned();
+                let res = if req.starts_with("GET /busy") {
+                    "HTTP/1.1 429 Too Many\r\ncontent-length: 0\r\n\r\n".into()
+                } else if req.starts_with("GET /big") {
+                    let len = MAX_PAPER + 1;
+                    let body = "x".repeat(len);
+                    format!("HTTP/1.1 200 OK\r\ncontent-length: {len}\r\n\r\n{body}")
+                } else {
+                    let len = req.len();
+                    format!("HTTP/1.1 200 OK\r\ncontent-length: {len}\r\n\r\n{req}")
+                };
+                let _ = conn.write_all(res.as_bytes()).await;
+                let _ = conn.shutdown().await;
+            }
+        });
+        let open = Client::builder().no_proxy().build().unwrap();
+        let ask = async |path: &str, key| {
+            let url = format!("http://127.0.0.1:{port}{path}");
+            let answer = openalex(&open, &url, key).await;
+            answer.map(|body| String::from_utf8(body).unwrap())
+        };
+        let with = ask("/x", Some("s3cret")).await.unwrap();
+        assert!(with.starts_with("GET /x HTTP"), "{with}");
+        assert!(with.contains("authorization: Bearer s3cret\r\n"), "{with}");
+        let without = ask("/x", None).await.unwrap().to_lowercase();
+        assert!(!without.contains("authorization"), "{without}");
+        assert_eq!(ask("/busy", None).await, Err(Fault::Http(429)));
+        assert_eq!(ask("/big", None).await, Err(Fault::TooLarge));
     }
 
     #[test]

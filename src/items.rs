@@ -28,6 +28,7 @@ use crate::{
     fetch::Meta,
     i18n::Lang,
     lists::{ListView, my_lists, present},
+    papers::{self, Paper, PaperState},
     search::{self, Is, Term, Word},
     web::{Ctx, Nav, Result, books, render},
 };
@@ -494,8 +495,8 @@ pub struct NewItem {
     pub url: String,
     /// Defaults to the page's `og:title` or `<title>`, else the URL.
     pub title: Option<String>,
-    /// Defaults to `other`. An `other` or `rss` becomes `video` if its page is
-    /// read, for a field left out, and says it is one.
+    /// Defaults to `other`. An `other` or `rss` becomes `paper` for an arXiv link, or `video` if
+    /// its page is read, for a field left out, and says it is one.
     #[serde(rename = "type")]
     pub kind: Option<ItemType>,
     /// Defaults to the page's `og:site_name`, else its domain.
@@ -731,10 +732,22 @@ pub fn canonical_url(raw: &str) -> Option<String> {
 /// What the canonical URL of a YouTube video starts with.
 const YOUTUBE: &str = "https://www.youtube.com/watch?v=";
 
+/// What the canonical URL of an arXiv paper starts with.
+pub(crate) const ARXIV: &str = "https://arxiv.org/abs/";
+
 /// Whether an item is a video, by its type or its address: a YouTube video may have another type,
 /// chosen or because its page was not read.
 fn is_video(kind: ItemType, canonical_url: &str) -> bool {
     kind == ItemType::Video || canonical_url.starts_with(YOUTUBE)
+}
+
+/// The type of a new item before its page is read: an arXiv link is a paper, unless its type was
+/// chosen.
+fn link_kind(kind: ItemType, canonical_url: &str) -> ItemType {
+    match kind {
+        ItemType::Other | ItemType::Rss if canonical_url.starts_with(ARXIV) => ItemType::Paper,
+        _ => kind,
+    }
 }
 
 /// The type of an item once its page is read: a video's page makes it a video, unless its type
@@ -799,7 +812,12 @@ fn one_address(url: &url::Url) -> Option<String> {
 
 /// An arXiv paper's page, without the version: `1810.04805v2` is `1810.04805`.
 fn arxiv(id: &str) -> String {
-    let paper = match id.rsplit_once('v') {
+    format!("{ARXIV}{}", without_version(id))
+}
+
+/// `id` without the version that arXiv and bioRxiv may put at its end.
+pub(crate) fn without_version(id: &str) -> &str {
+    match id.rsplit_once('v') {
         Some((paper, version))
             if paper.ends_with(|c: char| c.is_ascii_digit())
                 && !version.is_empty()
@@ -808,8 +826,7 @@ fn arxiv(id: &str) -> String {
             paper
         }
         _ => id,
-    };
-    format!("https://arxiv.org/abs/{paper}")
+    }
 }
 
 /// A YouTube video's page, if `id` looks like a video's: `embed/videoseries` is a playlist.
@@ -1016,6 +1033,8 @@ pub(crate) struct Valid {
     tags: Vec<String>,
     read_minutes: Option<i64>,
     image_url: Option<String>,
+    /// The summary, if it was read from the page.
+    page_summary: Option<String>,
 }
 
 /// Checks a new item. The error is the translation key of what was refused.
@@ -1030,11 +1049,12 @@ pub(crate) fn validate(new: NewItem) -> std::result::Result<Valid, &'static str>
     if image_url.as_deref().is_some_and(|i| !web(i)) {
         return Err("error-image-url");
     }
+    let unsaid = link_kind(ItemType::default(), &canonical_url);
     Ok(Valid {
         title: title(new.title)?,
         url,
         canonical_url,
-        kind: new.kind.unwrap_or_default(),
+        kind: new.kind.unwrap_or(unsaid),
         source: text(new.source, 200)?,
         importance: new.importance.unwrap_or_default(),
         why: text(new.why, 500)?,
@@ -1042,6 +1062,7 @@ pub(crate) fn validate(new: NewItem) -> std::result::Result<Valid, &'static str>
         tags: tags(new.tags.unwrap_or_default())?,
         read_minutes: read_minutes(new.read_minutes)?,
         image_url,
+        page_summary: None,
     })
 }
 
@@ -1058,8 +1079,10 @@ pub(crate) async fn known(
         .await
 }
 
-/// Reads what a new item lacks from its page, and gives its thumbnail.
+/// Gives a new item its type if it was not chosen, reads what it lacks from its page, and gives its
+/// thumbnail.
 pub(crate) async fn fill(state: &AppState, item: &mut Valid) -> Option<Vec<u8>> {
+    item.kind = link_kind(item.kind, &item.canonical_url);
     let missing = item.title.is_none()
         || item.source.is_none()
         || item.summary.is_none()
@@ -1071,14 +1094,18 @@ pub(crate) async fn fill(state: &AppState, item: &mut Valid) -> Option<Vec<u8>> 
         item.read_minutes = item.read_minutes.or(minutes);
         item.title = item.title.take().or(page.title);
         item.source = item.source.take().or(page.source);
-        item.summary = item.summary.take().or(page.summary);
+        if item.summary.is_none() {
+            item.summary = page.summary.clone();
+            item.page_summary = page.summary;
+        }
         item.image_url = item.image_url.take().or(page.image_url);
     }
     state.fetcher.thumbnail(item.image_url.as_deref()?).await
 }
 
 /// Stores a new item with its thumbnail, unless `list_id` has its canonical URL. Gives its id if
-/// it did. The dates are when it was added and when it expires, which comes from [`expiry`].
+/// it did. The dates are when it was added and when it expires, which comes from [`expiry`]. A paper
+/// then waits to be looked up: notify `paper_added` once this is committed.
 pub(crate) async fn insert(
     conn: &mut SqliteConnection,
     list_id: &str,
@@ -1117,7 +1144,11 @@ pub(crate) async fn insert(
     .rows_affected()
         == 1;
     if created && let Some(bytes) = thumbnail {
-        add_thumbnail(conn, &id, bytes, now).await?;
+        add_thumbnail(&mut *conn, &id, bytes, now).await?;
+    }
+    if created {
+        let page_summary = item.page_summary.as_deref();
+        papers::queue(conn, &id, item.kind, &item.canonical_url, page_summary).await?;
     }
     Ok(created.then_some(id))
 }
@@ -1149,6 +1180,7 @@ async fn create_item(
     let item = known(&state.db, list_id, &item.canonical_url).await?;
     let item = item.context("the item was just added")?;
     if created {
+        state.paper_added.notify_one();
         tracing::info!(item = item.id, list = list_id, "item added");
     }
     Ok(Ok((item, created)))
@@ -1555,6 +1587,7 @@ async fn update_item(
     let now = state.clock.now();
     let from = item.list_id.clone();
     let was_video = is_video(item.kind, &item.canonical_url);
+    let was_paper = item.kind == ItemType::Paper;
     let checked = (|| {
         if let Some(t) = patch.title {
             item.title = title(Some(t))?.ok_or("error-title")?;
@@ -1607,6 +1640,7 @@ async fn update_item(
         item.importance = importance;
     }
     item.updated_at = now.to_string();
+    let mut tx = db::write(&state.db).await?;
     let updated = sqlx::query(
         "UPDATE items SET list_id = ?, title = ?, type = ?, source = ?, importance = ?, why = ?, \
          summary = ?, tags = ?, read_minutes = ?, expires_at = ?, updated_at = ? WHERE id = ?",
@@ -1623,7 +1657,7 @@ async fn update_item(
     .bind(&item.expires_at)
     .bind(&item.updated_at)
     .bind(&item.id)
-    .execute(&state.db)
+    .execute(&mut *tx)
     .await;
     match updated {
         // The target list already holds the canonical URL.
@@ -1632,6 +1666,13 @@ async fn update_item(
         }
         r => r?,
     };
+    if item.kind != ItemType::Paper {
+        papers::forget(&mut tx, &item.id).await?;
+    } else if !was_paper {
+        papers::queue(&mut tx, &item.id, item.kind, &item.canonical_url, None).await?;
+    }
+    tx.commit().await?;
+    state.paper_added.notify_one();
     if item.list_id == from {
         tracing::info!(item = item.id, list = from, "item edited");
     } else {
@@ -1664,21 +1705,41 @@ async fn add_thumbnail(
 #[derive(Debug, Default, Serialize, ToSchema)]
 pub struct Refreshed {
     /// The fields filled in: `title`, `type`, `source`, `summary`, `read_minutes`, `image_url`,
-    /// `thumbnail`.
+    /// `thumbnail`, and `paper` if its details changed.
     pub filled: Vec<&'static str>,
-    /// What could not be read: `page`, `image`.
+    /// What could not be read: `page`, `image`, `paper`.
     pub failed: Vec<&'static str>,
 }
 
 /// Reads the page of `item` again for the fields it lacks: those empty, the title if it is still
-/// the URL, and the thumbnail. Nothing is fetched when none is missing. The error is the status
-/// to answer: reading takes seconds, in which `user_id` may lose the item.
+/// the URL, and the thumbnail. Nothing is fetched when none is missing. A paper is looked up again
+/// in any case, first: its abstract is a better summary than its page's. The error is the status to
+/// answer: reading takes seconds, in which `user_id` may lose the item.
 async fn refresh_item(
     state: &AppState,
     user_id: &str,
-    item: Item,
+    mut item: Item,
 ) -> anyhow::Result<std::result::Result<Refreshed, StatusCode>> {
     let mut done = Refreshed::default();
+    if let Some(mut before) = papers::of(&state.db, &item).await? {
+        if !papers::refresh(state, &item).await? {
+            done.failed.push("paper");
+        }
+        let Some((now, _)) = item_for(&state.db, &item.id, user_id).await? else {
+            return Ok(Err(StatusCode::NOT_FOUND));
+        };
+        if let Some(after) = papers::of(&state.db, &now).await? {
+            before.looked_up_at.clone_from(&after.looked_up_at);
+            if after.state == PaperState::Found && after != before {
+                done.filled.push("paper");
+            }
+        }
+        if item.summary.is_none() && now.summary.is_some() {
+            done.filled.push("summary");
+        }
+        item = now;
+    }
+    let looked_up = done.filled.len();
     let mut page = Meta::default();
     let missing = item.title == item.url
         || item.source.is_none()
@@ -1733,7 +1794,7 @@ async fn refresh_item(
             done.filled.push(field);
         }
     }
-    if done.filled.is_empty() {
+    if done.filled.len() == looked_up {
         return Ok(Ok(done));
     }
     let now = state.clock.now();
@@ -1979,6 +2040,7 @@ pub async fn list_items(
         .map(|view| ItemDetail {
             states: states.remove(&view.item.id).unwrap_or_default(),
             view,
+            paper: None,
         })
         .collect();
     Ok((as_of, Json(items)).into_response())
@@ -2032,9 +2094,13 @@ pub struct ItemDetail {
     pub view: ItemView,
     /// Every member's, by name.
     pub states: Vec<MemberState>,
+    /// What OpenAlex says of it: authors, where it was published, whether it was retracted, its BibTeX
+    /// entry. Only for an item of type `paper` read alone, not in a list.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub paper: Option<Paper>,
 }
 
-/// One item, with my status, and every member's status, favourite and note.
+/// One item, with my status, every member's status, favourite and note, and a paper's details.
 #[utoipa::path(get, path = "/api/v1/items/{id}", tag = "items",
     params(("id" = String, Path, description = "Item id")),
     responses(
@@ -2105,7 +2171,12 @@ async fn detail(
     .remove(&item.id)
     .unwrap_or_default();
     let view = view(db, &item.id, user_id, now).await?;
-    Ok(ItemDetail { view, states })
+    let paper = papers::of(db, item).await?;
+    Ok(ItemDetail {
+        view,
+        states,
+        paper,
+    })
 }
 
 /// `{"favourite": true}` to star an item for me, `false` to unstar it.
@@ -2284,8 +2355,9 @@ pub struct RefreshedItem {
 /// Read an item's web page again to fill in what is missing: empty source, summary, length and
 /// image, the thumbnail, and the title if it is still the URL. Nothing is overwritten, but for
 /// the type of an item without a length: `other` or `rss` becomes `video` if the page is one. The
-/// page is not read when nothing is missing. A page or image that cannot be read is named in
-/// `failed`, with a 200.
+/// page is not read when nothing is missing. An item of type `paper` is also looked up again on
+/// OpenAlex, in any case. A page, image or paper that cannot be read is named in `failed`, with a
+/// 200.
 #[utoipa::path(post, path = "/api/v1/items/{id}/refresh", tag = "items",
     params(("id" = String, Path, description = "Item id")),
     responses(
@@ -3351,7 +3423,7 @@ fn index_letter(tag: &str) -> char {
 
 /// A lowercase tag as it sorts: "été" next to "ete".
 // Western European accents only; a Unicode collation crate if other languages need it.
-fn unaccented(tag: &str) -> String {
+pub(crate) fn unaccented(tag: &str) -> String {
     tag.chars()
         .map(|c| match c {
             'à' | 'á' | 'â' | 'ã' | 'ä' | 'å' | 'æ' => 'a',
@@ -3777,6 +3849,7 @@ fn refresh_message(lang: Lang, refreshed: &Refreshed) -> String {
             "summary" => Some("field-summary"),
             "read_minutes" => Some("refresh-length"),
             "thumbnail" => Some("refresh-thumbnail"),
+            "paper" => Some("paper-title"),
             // Seen as the thumbnail, or as the image that could not be read.
             _ => None,
         })
@@ -3789,6 +3862,7 @@ fn refresh_message(lang: Lang, refreshed: &Refreshed) -> String {
     for what in &refreshed.failed {
         said.push(lang.t(match *what {
             "page" => "refresh-no-page",
+            "paper" => "refresh-no-paper",
             _ => "refresh-no-image",
         }));
     }
@@ -3810,6 +3884,7 @@ struct ItemPage {
     /// The lists it can move to, its own included.
     writable: Vec<ListView>,
     states: Vec<MemberState>,
+    paper: Option<Paper>,
     back: String,
     facts: Facts,
     /// "More from *source*" and its Browse link.
@@ -3831,7 +3906,11 @@ async fn show_item(state: &AppState, user: &User, ctx: Ctx, id: &str, refreshed:
         return Ok(StatusCode::NOT_FOUND.into_response());
     };
     let now = state.clock.now();
-    let ItemDetail { view, states } = detail(&state.db, &item, &user.id, now).await?;
+    let ItemDetail {
+        view,
+        states,
+        paper,
+    } = detail(&state.db, &item, &user.id, now).await?;
     let resume = Breaks::of(&state.db, &user.id).await?.resume(now);
     let left = view.left(now);
     let facts = facts(state, &user.id, &ctx, &item, left).await?;
@@ -3847,6 +3926,7 @@ async fn show_item(state: &AppState, user: &User, ctx: Ctx, id: &str, refreshed:
         refreshed,
         writable: writable_lists(&state.db, &user.id).await?,
         states,
+        paper,
         more_from,
         ctx,
     };

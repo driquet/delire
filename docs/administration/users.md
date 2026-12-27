@@ -47,3 +47,10 @@ Under Admin, General:
 | Expiry | How long unread items stay, by importance, on lists that do not set their own |
 | Snooze | How long a snoozed item stays. Blank gives it a fresh time to live, by importance |
 | Stay logged in for | How long a login lasts. Blank uses `session_days` from the [configuration](../configuration/reference.md#login) |
+| OpenAlex API key | Optional: see below |
+
+### Papers
+
+délire asks [OpenAlex](https://openalex.org) about [every paper added](../using/items.md#papers), one at a time. This is free and works without an API key, but the limits are then shared with everyone on your network. If lookups often fail, create a free account there, copy its key and paste it under Admin, General.
+
+Once saved, only the end of the key is shown, to recognise it. **Test the key** asks OpenAlex whether it accepts it; if you have typed another, that one is tested, before you save it. Leave the field blank to keep the key, type another to replace it, or press **Remove the key**, which takes effect at once. It is in the database, and so in your backups.

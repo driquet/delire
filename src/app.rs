@@ -42,6 +42,8 @@ pub struct AppState {
     pub http: reqwest::Client,
     /// Wakes [`sources::check_hourly`].
     pub source_added: Arc<Notify>,
+    /// Wakes [`crate::papers::keep_looking_up`].
+    pub paper_added: Arc<Notify>,
 }
 
 impl AppState {
@@ -54,6 +56,7 @@ impl AppState {
             fetcher: Fetcher::web(),
             http: oidc::http_client(),
             source_added: Arc::default(),
+            paper_added: Arc::default(),
         }
     }
 }
@@ -245,6 +248,11 @@ pub fn router(state: AppState) -> Router {
         .route(
             "/admin",
             get(admin::settings_form).post(admin::save_settings),
+        )
+        .route("/admin/openalex-key/test", post(admin::test_openalex_key))
+        .route(
+            "/admin/openalex-key/remove",
+            post(admin::remove_openalex_key),
         )
         .route(
             "/admin/users",

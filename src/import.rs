@@ -604,6 +604,7 @@ async fn import(
     if done.iter().any(|l| l.sources > 0) {
         state.source_added.notify_one();
     }
+    state.paper_added.notify_one();
     Ok(Ok(Imported { lists: done }))
 }
 

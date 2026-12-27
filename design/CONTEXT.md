@@ -63,8 +63,12 @@ _Avoid_: Duplicate, twin, instance
 How many minutes an item takes: a reading time, or how long a video lasts. Given by whoever adds or edits the item, else read from its page; a video whose length is unknown has none.
 _Avoid_: Duration (alone), reading time (for a video), word count
 
+**Paper details**:
+What OpenAlex says of an item of type paper: its authors and year, its venue (where it was published), whether it was retracted, and its BibTeX entry. The same for every member. Finding them is a **lookup**, by the arXiv id or DOI in the item's address.
+_Avoid_: Metadata, citation, enrichment
+
 **Refresh**:
-An editor having délire read an item's web page again, to fill in only what is missing. It never overwrites, but may find that an untyped item without a length is a video.
+An editor having délire read an item's web page again, to fill in only what is missing. It never overwrites, but may find that an untyped item without a length is a video. It also looks a paper up again.
 _Avoid_: Update, sync, re-fetch
 
 **Importance**:

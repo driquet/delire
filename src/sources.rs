@@ -58,7 +58,7 @@ const AT_ONCE: usize = 8;
 
 impl Fault {
     /// As stored, and in the API.
-    fn code(self) -> String {
+    pub(crate) fn code(self) -> String {
         match self {
             Fault::Unreachable => "unreachable".into(),
             Fault::Http(status) => format!("http_{status}"),
@@ -269,11 +269,19 @@ impl Entry {
 
 /// A title on one line, without its markup if it may have some; None if nothing is left.
 fn plain(text: &model::Text, markup: bool, max: usize) -> Option<String> {
-    let mut plain = text.content.clone();
-    if markup || text.content_type.as_str() != "text/plain" {
-        plain = Html::parse_fragment(&plain).root_element().text().collect();
-    }
-    let mut plain = squash(&plain);
+    let markup = markup || text.content_type.as_str() != "text/plain";
+    one_line(&text.content, markup, max)
+}
+
+/// See [`plain`].
+pub(crate) fn one_line(text: &str, markup: bool, max: usize) -> Option<String> {
+    let mut plain = match markup {
+        true => {
+            let text = Html::parse_fragment(text);
+            squash(&text.root_element().text().collect::<String>())
+        }
+        false => squash(text),
+    };
     plain.retain(|c| !c.is_control());
     Some(cut(plain, max)).filter(|t| !t.is_empty())
 }

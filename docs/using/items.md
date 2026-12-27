@@ -102,9 +102,32 @@ Click a title to see the whole item. **Open** leads to the original page. Below 
 - What other members did with it.
 - For editors: **Move**, **Refresh**, **Edit** and **Delete**.
 
-**Refresh** reads the web page again to fill in what is missing, for instance when it could not be read at first. It overwrites nothing, but an item without a length, of type Other or Feed entry, becomes a Video if its page is one.
+**Refresh** reads the web page again to fill in what is missing, for instance when it could not be read at first. It overwrites nothing, but an item without a length, of type Other or Feed entry, becomes a Video if its page is one. It also looks [a paper](#papers) up again.
 
 **Delete** removes the item for everyone and cannot be undone.
+
+### Papers
+
+The page of an item of type **Paper** also says:
+
+- its authors, the first three at most, and its year;
+- where it was published, a journal or a conference, or which archive it is on, such as arXiv;
+- **Retracted**, in a box under the title, if it was;
+- its **BibTeX** entry, with a button to copy it. Browsers only allow the button over https or on the same machine; elsewhere, open **BibTeX** and select the text.
+
+This comes from [OpenAlex](https://openalex.org), a free and open catalogue of research, within moments of adding the paper or of changing an item's type to Paper. Changing it to another type removes it.
+
+Its **abstract** becomes the item's summary, when OpenAlex has it, in place of what délire read on the web page. A summary that somebody wrote stays. So does the one of a paper added before délire 0.4.0: to have the abstract instead, empty it, then press **Refresh**.
+
+délire looks a paper up by the arXiv id or the DOI in its address, never by its title, which could bring another paper. Many publishers have the DOI in their addresses. Without one, délire says that the paper cannot be looked up: add its `https://doi.org/…` link instead.
+
+OpenAlex often joins a preprint and its published version. The venue and the BibTeX of an arXiv link can then be those of the journal. When it does not join them, délire only knows the archive, even for a paper accepted at a conference.
+
+**Refresh**, for editors, also asks OpenAlex again: for a paper added before délire 0.4.0, after a failed lookup, or to renew the details, since délire never checks again by itself. A paper retracted after its lookup does not show it until then.
+
+!!! note "OpenAlex is told of every paper"
+
+    délire sends OpenAlex the arXiv id or DOI of every item of type Paper added to the instance, from the server's address, with the administrator's [API key](../administration/users.md#papers) if there is one. It says nothing of who added it. There is no setting to turn this off. An arXiv link is a Paper unless you choose another type than Other or Feed entry when you add it, and so are those of a feed. To keep a link from OpenAlex, add it as an Article, for example.
 
 ## Archive
 

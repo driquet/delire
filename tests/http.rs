@@ -7,7 +7,7 @@ use delire::{
     app::{AppState, Clock, router},
     config::Config,
     db,
-    fetch::Fetcher,
+    fetch::{Fault, Fetcher, openalex_url},
 };
 use http_body_util::BodyExt;
 use serde_json::{Value, json};
@@ -278,7 +278,7 @@ async fn openapi_lists_endpoints() {
     assert!(doc["paths"]["/api/v1/import"]["post"].is_object());
     assert!(doc["paths"]["/api/v1/items/{id}/feedback"].is_null());
     assert!(doc["paths"]["/api/v1/lists/{id}/feedback"].is_null());
-    assert!(schemas["ItemDetail"].is_object());
+    assert!(schemas["ItemDetail"].is_object() && schemas["Paper"].is_object());
     assert!(schemas["MemberState"]["properties"]["note"].is_object());
     assert!(doc["paths"]["/api/v1/lists"]["get"].is_object());
     assert!(doc["paths"]["/api/v1/lists"]["post"].is_object());
@@ -1909,6 +1909,8 @@ async fn items_are_edited_and_deleted() {
     let mut detail = alice.get(&uri).await.json();
     let states = detail.as_object_mut().unwrap().remove("states").unwrap();
     assert_eq!(states[0]["name"], "alice");
+    let paper = detail.as_object_mut().unwrap().remove("paper").unwrap();
+    assert_eq!(paper["state"], "no_id");
     assert_eq!(detail, edited);
 
     let res = alice
@@ -7663,7 +7665,7 @@ async fn instance_settings_name_the_pages_and_set_default_ttls() {
         alice.get("/api/v1/admin/settings").await.json(),
         json!({"name": "Chez nous", "signup": false, "ttl_high_days": 40,
                "ttl_normal_days": 7, "ttl_low_days": 2,
-               "snooze_days": null, "session_days": null})
+               "snooze_days": null, "session_days": null, "has_openalex_key": false})
     );
     let login = get(app.clone(), "/login").await.body;
     assert!(login.contains("· Chez nous</title>"));
@@ -10106,4 +10108,572 @@ async fn an_import_takes_the_focuses_of_new_lists_that_are_not_over() {
     assert_eq!(time(&list["focuses"][1]["ends_at"]), now + days(2));
     assert_eq!(done[1]["id"], json!(mine));
     assert!(alice.focuses(&mine).await.is_empty());
+}
+
+/// Makes OpenAlex know the paper with this DOI, when asked with `key` if there is one.
+fn serve_paper(state: &AppState, doi: &str, key: Option<&str>, venue: &str, retracted: bool) {
+    let url = openalex_url(doi);
+    let url = key.map_or(url.clone(), |key| format!("{url} {key}"));
+    let kind = match venue {
+        "arXiv" => "repository",
+        _ => "journal",
+    };
+    let work = json!({
+        "doi": format!("https://doi.org/{doi}"),
+        "title": "Tom & <i>Jerry</i>",
+        "type": "article",
+        "publication_year": 2020,
+        "is_retracted": retracted,
+        "primary_location": {"source": {"display_name": venue, "type": kind}},
+        "authorships": [{"author": {"display_name": "Ada Lovelace"}}],
+        "biblio": {"volume": "1", "issue": null, "first_page": "2", "last_page": "3"},
+    });
+    state.fetcher.serve(&url, work.to_string());
+}
+
+async fn look_up_waiting(state: &AppState) {
+    assert!(delire::papers::look_up_waiting(state).await.unwrap());
+}
+
+#[tokio::test]
+async fn an_arxiv_link_is_a_paper_unless_its_type_was_chosen() {
+    let state = state(Config::default()).await;
+    let app = router(state.clone());
+    let mut alice = setup(&app).await;
+    let list = alice.create_list(json!({"name": "Papers"})).await;
+    for (url, kind, got) in [
+        ("https://arxiv.org/pdf/2001.00001v2", None, "paper"),
+        ("https://doi.org/10.48550/arXiv.2001.00002", None, "paper"),
+        // As the form sends it, untouched.
+        ("https://arxiv.org/abs/2001.00003", Some("other"), "paper"),
+        (
+            "https://arxiv.org/abs/2001.00004",
+            Some("article"),
+            "article",
+        ),
+        ("https://arxiv.org/list/cs.CL/recent", None, "other"),
+        ("https://doi.org/10.1000/book", None, "other"),
+    ] {
+        let res = alice
+            .add_item(&list, json!({"url": url, "type": kind}))
+            .await;
+        assert_eq!(res.status, StatusCode::CREATED, "{}", res.body);
+        assert_eq!(res.json()["type"], got, "{url}");
+    }
+
+    // From bookmarks and from a feed.
+    let file = bookmarks(&[("https://arxiv.org/abs/2001.00005", "Bookmark")]);
+    let res = alice.import(&format!("?list_id={list}"), file).await;
+    assert_eq!(res.status, StatusCode::OK, "{}", res.body);
+    let link = "https://arxiv.org/abs/2001.00006".to_owned();
+    let entries = feed(std::slice::from_ref(&link)).replace(&format!("/{link}"), &link);
+    state.fetcher.serve(FEED, entries);
+    let res = alice.add_source(&list, json!({ "url": FEED })).await;
+    assert_eq!(res.status, StatusCode::CREATED, "{}", res.body);
+    check(&state).await;
+    for id in ["2001.00005", "2001.00006"] {
+        let uri = format!("/api/v1/lists/{list}/items?q=url:{id}");
+        let items = alice.get(&uri).await.json();
+        assert_eq!(items[0]["type"], "paper", "{items}");
+    }
+
+    // Other can be chosen afterwards, and stays after an export and import.
+    let uri = format!("/api/v1/lists/{list}/items?q=url:2001.00001");
+    let first = id(&alice.get(&uri).await.json()[0]);
+    let uri = format!("/api/v1/items/{first}");
+    let res = alice
+        .json(Method::PATCH, &uri, json!({"type": "other"}), true)
+        .await;
+    assert_eq!(res.json()["type"], "other");
+    let export = alice.export().await.to_string();
+    alice.json(Method::DELETE, &uri, Value::Null, true).await;
+    let res = alice.import("", export).await;
+    assert_eq!(res.status, StatusCode::OK, "{}", res.body);
+    let uri = format!("/api/v1/lists/{list}/items?q=url:2001.00001");
+    assert_eq!(alice.get(&uri).await.json()[0]["type"], "other");
+}
+
+#[tokio::test]
+async fn a_paper_is_looked_up_once_added() {
+    let state = state(Config::default()).await;
+    let app = router(state.clone());
+    let mut alice = setup(&app).await;
+    let list = default_list(&state, "alice").await;
+    let mut bob = bob(&app, &state, &list, "viewer").await;
+    let doi = "10.48550/arXiv.2001.00001";
+    serve_paper(&state, doi, None, "Acta & Co", false);
+
+    // Adding does not wait for it.
+    let new = json!({"url": "https://arxiv.org/pdf/2001.00001v2", "type": "paper"});
+    let res = alice.add_item(&list, new).await;
+    assert_eq!(res.status, StatusCode::CREATED);
+    let paper = id(&res.json());
+    let uri = format!("/items/{paper}");
+    assert_eq!(alice.item(&paper).await["paper"]["state"], "waiting");
+    assert!(alice.get(&uri).await.body.contains("Being looked up"));
+    let before = alice.item(&paper).await["updated_at"].clone();
+
+    look_up_waiting(&state).await;
+    let bibtex = "@article{lovelace2020jerry,\n  author = {Ada Lovelace},\n  \
+                  title = {Tom \\& Jerry},\n  journal = {Acta \\& Co},\n  year = {2020},\n  \
+                  volume = {1},\n  pages = {2--3},\n  doi = {10.48550/arXiv.2001.00001},\n  \
+                  eprint = {2001.00001},\n  archivePrefix = {arXiv}\n}";
+    // Every member sees it.
+    let item = bob.item(&paper).await;
+    assert_eq!(
+        item["paper"],
+        json!({"state": "found", "doi": doi, "venue": "Acta & Co", "archive": false,
+               "authors": ["Ada Lovelace"], "year": 2020, "retracted": false,
+               "bibtex": bibtex, "looked_up_at": state.clock.now().to_string()})
+    );
+    assert_eq!(item["updated_at"], before);
+    let page = bob.get(&uri).await.body;
+    assert!(page.contains("Published in: Acta &#38; Co"), "{page}");
+    assert!(page.contains("Ada Lovelace · 2020"), "{page}");
+    assert!(page.contains("@article{lovelace2020jerry,"));
+    assert!(!page.contains("Retracted"));
+
+    // An archive is not where it was published.
+    serve_paper(&state, "10.48550/arXiv.2001.00009", None, "arXiv", false);
+    let new = json!({"url": "https://arxiv.org/abs/2001.00009"});
+    let preprint = id(&alice.add_item(&list, new).await.json());
+    look_up_waiting(&state).await;
+    assert_eq!(alice.item(&preprint).await["paper"]["archive"], true);
+    let page = alice.get(&format!("/items/{preprint}")).await.body;
+    assert!(page.contains("On arXiv, an archive."), "{page}");
+    assert!(!page.contains("Published in"));
+
+    // Not in a list, and not on another type.
+    let items = format!("/api/v1/lists/{list}/items?include=states");
+    assert!(alice.get(&items).await.json()[0].get("paper").is_none());
+    let new = json!({"url": "https://doi.org/10.1000/x"});
+    let other = id(&alice.add_item(&list, new).await.json());
+    assert!(alice.item(&other).await.get("paper").is_none());
+    assert!(
+        !alice
+            .get(&format!("/items/{other}"))
+            .await
+            .body
+            .contains("Paper details")
+    );
+}
+
+#[tokio::test]
+async fn an_abstract_is_the_summary_unless_somebody_wrote_one() {
+    let state = state(Config::default()).await;
+    let app = router(state.clone());
+    let mut alice = setup(&app).await;
+    let list = default_list(&state, "alice").await;
+    let head = r#"<title>Page</title><meta name="description" content="From the page">"#;
+    let mut papers = Vec::new();
+    for (name, words, summary) in [
+        ("page", true, None),
+        ("written", true, Some("Mine")),
+        ("without", false, None),
+        ("edited", true, None),
+        ("older", true, None),
+    ] {
+        let url = format!("https://doi.org/10.1000/{name}");
+        if name != "older" {
+            state.fetcher.serve(&url, page(head, 1));
+        }
+        let mut work = json!({"is_retracted": false});
+        if words {
+            work["abstract_inverted_index"] =
+                json!({"is": [1], "<i>This": [0], "it</i>": [2, 4], "or": [3]});
+        }
+        let doi = format!("10.1000/{name}");
+        state.fetcher.serve(&openalex_url(&doi), work.to_string());
+        let new = json!({"url": url, "type": "paper", "summary": summary});
+        papers.push(id(&alice.add_item(&list, new).await.json()));
+    }
+    let uri = |n: usize| format!("/api/v1/items/{}", papers[n]);
+    assert_eq!(alice.item(&papers[0]).await["summary"], "From the page");
+    let edit = json!({"summary": "Edited"});
+    alice.json(Method::PATCH, &uri(3), edit, true).await;
+    // As added before papers were looked up.
+    sqlx::query("DELETE FROM papers WHERE item_id = ?")
+        .bind(&papers[4])
+        .execute(&state.db)
+        .await
+        .unwrap();
+    state.clock.advance(days(1));
+    look_up_waiting(&state).await;
+    for (n, summary) in [
+        (0, json!("This is it or it")),
+        (1, json!("Mine")),
+        (2, json!("From the page")),
+        (3, json!("Edited")),
+        (4, Value::Null),
+    ] {
+        let item = alice.item(&papers[n]).await;
+        assert_eq!(item["summary"], summary, "{n}");
+        // Those who read what changed see it.
+        let changed = time(&item["updated_at"]) == state.clock.now();
+        assert_eq!(changed, n == 0, "{n}");
+    }
+
+    let refresh = async |alice: &mut Browser, n: usize| {
+        let uri = format!("{}/refresh", uri(n));
+        alice
+            .json(Method::POST, &uri, Value::Null, true)
+            .await
+            .json()
+    };
+    let done = refresh(&mut alice, 4).await;
+    assert_eq!(done["filled"], json!(["paper", "summary"]));
+    assert_eq!(done["summary"], "This is it or it");
+    // Nothing changes the second time, nor a summary that somebody wrote.
+    assert_eq!(refresh(&mut alice, 4).await["filled"], json!([]));
+    let done = refresh(&mut alice, 3).await;
+    assert_eq!(
+        (&done["filled"], &done["summary"]),
+        (&json!([]), &json!("Edited"))
+    );
+}
+
+#[tokio::test]
+async fn a_paper_not_found_is_not_a_failed_lookup() {
+    let state = state(Config::default()).await;
+    let app = router(state.clone());
+    let mut alice = setup(&app).await;
+    let list = default_list(&state, "alice").await;
+    state
+        .fetcher
+        .serve(&openalex_url("10.1000/down"), "<html>Try later</html>");
+    serve_paper(&state, "10.1000/bad", None, "Acta", true);
+    let mut papers = Vec::new();
+    for url in [
+        "https://doi.org/10.1000/none",
+        "https://doi.org/10.1000/down",
+        "https://doi.org/10.1000/bad",
+        "https://example.org/paper.pdf",
+    ] {
+        let new = json!({"url": url, "type": "paper"});
+        papers.push(id(&alice.add_item(&list, new).await.json()));
+    }
+    look_up_waiting(&state).await;
+    for (paper, stand, said) in [
+        (
+            &papers[0],
+            "not_found",
+            "Not found: OpenAlex has no paper with the DOI 10.1000/none.",
+        ),
+        (&papers[1], "failed", "The lookup failed"),
+        (&papers[2], "found", "Retracted: this paper was withdrawn"),
+        (&papers[3], "no_id", "its address has no arXiv id or DOI"),
+    ] {
+        let details = &alice.item(paper).await["paper"];
+        assert_eq!(details["state"], stand);
+        let retracted = if stand == "found" {
+            json!(true)
+        } else {
+            Value::Null
+        };
+        assert_eq!(details["retracted"], retracted);
+        let page = alice.get(&format!("/items/{paper}")).await.body;
+        assert!(page.contains(said), "{said}");
+    }
+
+    // Refresh tries again.
+    serve_paper(&state, "10.1000/down", None, "Acta", false);
+    let uri = format!("/items/{}", papers[1]);
+    let res = alice
+        .post(&format!("{uri}/refresh"), &[("note", "Typed.")])
+        .await;
+    assert_eq!(res.location(), uri);
+    assert!(
+        alice
+            .get(&uri)
+            .await
+            .body
+            .contains("Filled in: paper details.")
+    );
+    let item = alice.item(&papers[1]).await;
+    assert_eq!(
+        (&item["paper"]["state"], &item["note"]),
+        (&json!("found"), &json!("Typed."))
+    );
+
+    // A failure leaves what was found, and says so; a 404 is an answer.
+    state.fetcher.serve(&openalex_url("10.1000/down"), "{}");
+    alice.post(&format!("{uri}/refresh"), &[]).await;
+    let page = alice.get(&uri).await.body;
+    assert!(page.contains("The paper could not be looked up."), "{page}");
+    assert_eq!(alice.item(&papers[1]).await["paper"], item["paper"]);
+    let Fetcher::Stub(pages) = &state.fetcher else {
+        unreachable!()
+    };
+    pages.lock().await.remove(&openalex_url("10.1000/down"));
+    alice.post(&format!("{uri}/refresh"), &[]).await;
+    let details = &alice.item(&papers[1]).await["paper"];
+    assert_eq!(
+        (&details["state"], &details["bibtex"]),
+        (&json!("not_found"), &Value::Null)
+    );
+}
+
+#[tokio::test]
+async fn refresh_looks_up_older_papers() {
+    let state = state(Config::default()).await;
+    let app = router(state.clone());
+    let mut alice = setup(&app).await;
+    let list = default_list(&state, "alice").await;
+    serve_paper(&state, "10.1000/x", None, "Acta", false);
+    let new = json!({"url": "https://doi.org/10.1000/x", "type": "paper"});
+    let paper = id(&alice.add_item(&list, new).await.json());
+    // As added before papers were looked up.
+    sqlx::query("DELETE FROM papers")
+        .execute(&state.db)
+        .await
+        .unwrap();
+    look_up_waiting(&state).await;
+    assert_eq!(alice.item(&paper).await["paper"]["state"], "never");
+
+    let page = format!("/items/{paper}");
+    let uri = format!("{page}/refresh");
+    let mut bob = bob(&app, &state, &list, "viewer").await;
+    assert!(!bob.get(&page).await.body.contains(&uri));
+    assert_eq!(bob.post(&uri, &[]).await.status, StatusCode::FORBIDDEN);
+    add_user(&state, "carol", PASSWORD).await;
+    let mut carol = Browser::new(&app);
+    carol.login("carol", PASSWORD).await;
+    assert_eq!(carol.post(&uri, &[]).await.status, StatusCode::NOT_FOUND);
+    assert_eq!(
+        alice.post_raw(&uri, &[]).await.status,
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(alice.item(&paper).await["paper"]["state"], "never");
+    alice.post(&uri, &[]).await;
+    assert_eq!(alice.item(&paper).await["paper"]["state"], "found");
+}
+
+#[tokio::test]
+async fn the_details_follow_the_type() {
+    let state = state(Config::default()).await;
+    let mut alice = setup(&router(state.clone())).await;
+    let list = default_list(&state, "alice").await;
+    let there = alice.create_list(json!({"name": "There"})).await;
+    serve_paper(&state, "10.1000/x", None, "Acta", false);
+    let new = json!({"url": "https://doi.org/10.1000/x"});
+    let item = id(&alice.add_item(&list, new).await.json());
+    let uri = format!("/api/v1/items/{item}");
+
+    // It becomes a paper: looked up, by itself.
+    alice
+        .json(Method::PATCH, &uri, json!({"type": "paper"}), true)
+        .await;
+    assert_eq!(alice.item(&item).await["paper"]["state"], "waiting");
+    look_up_waiting(&state).await;
+    let found = alice.item(&item).await["paper"].clone();
+    assert_eq!(found["venue"], "Acta");
+    // Another edit, or a move, keeps the details.
+    let patch = json!({"title": "New", "list_id": there});
+    alice.json(Method::PATCH, &uri, patch, true).await;
+    assert_eq!(alice.item(&item).await["paper"], found);
+    // No longer a paper: forgotten, not hidden.
+    alice
+        .json(Method::PATCH, &uri, json!({"type": "article"}), true)
+        .await;
+    assert!(alice.item(&item).await.get("paper").is_none());
+    alice
+        .json(Method::PATCH, &uri, json!({"type": "paper"}), true)
+        .await;
+    assert_eq!(alice.item(&item).await["paper"]["state"], "waiting");
+
+    // An export leaves them out; an import looks its papers up.
+    look_up_waiting(&state).await;
+    let export = alice.get("/api/v1/export").await;
+    assert!(!export.body.contains("Acta"));
+    alice.json(Method::DELETE, &uri, json!({}), true).await;
+    alice.import_export(&export.json()).await;
+    let items = alice
+        .get(&format!("/api/v1/lists/{there}/items"))
+        .await
+        .json();
+    let item = id(&items[0]);
+    assert_eq!(alice.item(&item).await["paper"]["state"], "waiting");
+    look_up_waiting(&state).await;
+    assert_eq!(alice.item(&item).await["paper"]["venue"], "Acta");
+}
+
+#[tokio::test]
+async fn the_openalex_key_is_used_and_never_given_back() {
+    let state = state(Config::default()).await;
+    let app = router(state.clone());
+    let mut alice = setup(&app).await;
+    let list = default_list(&state, "alice").await;
+    let log = Log::capture();
+    let form = |key: &'static str| {
+        [
+            ("name", "délire"),
+            ("ttl_high_days", "30"),
+            ("ttl_normal_days", "14"),
+            ("ttl_low_days", "5"),
+            ("openalex_key", key),
+        ]
+    };
+    for (key, venue) in [
+        (None, "No key"),
+        (Some("k3y-one"), "One"),
+        (Some("k3y-two"), "Two"),
+    ] {
+        serve_paper(&state, "10.1000/x", key, venue, false);
+    }
+    let new = json!({"url": "https://doi.org/10.1000/x", "type": "paper"});
+    let paper = id(&alice.add_item(&list, new).await.json());
+    let asked_with = async |alice: &mut Browser| {
+        alice.post(&format!("/items/{paper}/refresh"), &[]).await;
+        alice.item(&paper).await["paper"]["venue"].clone()
+    };
+    assert_eq!(asked_with(&mut alice).await, "No key");
+
+    let res = alice.post("/admin", &form(" k3y-one ")).await;
+    assert_eq!(res.location(), "/admin?saved");
+    assert_eq!(asked_with(&mut alice).await, "One");
+    // A blank field keeps it, and so does the API without the field.
+    alice.post("/admin", &form("")).await;
+    alice.patch_settings(json!({"name": "x"})).await;
+    assert_eq!(asked_with(&mut alice).await, "One");
+    let res = alice
+        .patch_settings(json!({"openalex_key": "k3y-two"}))
+        .await;
+    assert_eq!(res.json()["has_openalex_key"], true);
+    assert!(!res.body.contains("k3y"));
+    assert_eq!(asked_with(&mut alice).await, "Two");
+
+    // Refused values are not repeated, and change nothing.
+    for bad in ["k3y three", "k3y\nfour", "k3yé"] {
+        let res = alice.post("/admin", &form(bad)).await;
+        assert_eq!(res.status, StatusCode::UNPROCESSABLE_ENTITY);
+        assert!(!res.body.contains("k3y"));
+    }
+    let long = "k".repeat(201);
+    for bad in ["", " ", &long] {
+        let res = alice.patch_settings(json!({"openalex_key": bad})).await;
+        assert_eq!(res.status, StatusCode::UNPROCESSABLE_ENTITY);
+    }
+    assert_eq!(asked_with(&mut alice).await, "Two");
+    for uri in [
+        "/admin",
+        "/api/v1/admin/settings",
+        "/api/v1/export",
+        "/api/v1/me",
+    ] {
+        assert!(!alice.get(uri).await.body.contains("k3y"), "{uri}");
+    }
+    let page = alice.get("/admin").await.body;
+    assert!(page.contains("A key is set."));
+
+    // Too short to show any of it.
+    assert!(page.contains(&format!("placeholder=\"{}\"", "*".repeat(16))));
+
+    let res = alice.post("/admin/openalex-key/remove", &[]).await;
+    assert!(res.body.contains("Key removed.") && !res.body.contains("A key is set."));
+    assert_eq!(asked_with(&mut alice).await, "No key");
+    assert!(!alice.get("/admin").await.body.contains("A key is set."));
+    alice
+        .patch_settings(json!({"openalex_key": "k3y-one"}))
+        .await;
+    let res = alice.patch_settings(json!({"openalex_key": null})).await;
+    assert_eq!(res.json()["has_openalex_key"], false);
+    assert_eq!(asked_with(&mut alice).await, "No key");
+
+    let log = log.text();
+    assert!(
+        log.contains("has_openalex_key") && !log.contains("k3y"),
+        "{log}"
+    );
+}
+
+#[tokio::test]
+async fn admins_recognise_and_test_the_openalex_key() {
+    let state = state(Config::default()).await;
+    let app = router(state.clone());
+    let mut alice = setup(&app).await;
+    const TEST: &str = "/admin/openalex-key/test";
+    let url = openalex_url("10.48550/arXiv.1706.03762");
+    state.fetcher.serve(&format!("{url} stored-k3y-1234"), "{}");
+    for (key, status) in [("wrong", 401), ("busy", 429)] {
+        let url = format!("{url} {key}");
+        state.fetcher.fail(&url, Fault::Http(status));
+    }
+    // Without a key, there is nothing to test.
+    assert!(!alice.get("/admin").await.body.contains(TEST));
+    let res = alice.post(TEST, &[]).await;
+    assert!(res.body.contains("up to 200 characters"));
+
+    alice
+        .patch_settings(json!({"openalex_key": "stored-k3y-1234"}))
+        .await;
+    let page = alice.get("/admin").await.body;
+    assert!(page.contains("****1234\"") && !page.contains("k3y-1234"));
+    for (typed, went) in [
+        ("", "The key works."),
+        ("wrong", "OpenAlex refuses this key."),
+        ("busy", "The key could not be tested"),
+        ("not a key", "up to 200 characters"),
+    ] {
+        let res = alice.post(TEST, &[("openalex_key", typed)]).await;
+        assert_eq!(res.status, StatusCode::OK);
+        assert!(res.body.contains(went), "{typed}");
+        // The one typed is not saved.
+        assert!(res.body.contains("****1234\""), "{typed}");
+    }
+
+    let list = default_list(&state, "alice").await;
+    let mut bob = bob(&app, &state, &list, "viewer").await;
+    for uri in [TEST, "/admin/openalex-key/remove"] {
+        assert_eq!(bob.post(uri, &[]).await.status, StatusCode::FORBIDDEN);
+    }
+    assert!(alice.get("/admin").await.body.contains("****1234\""));
+}
+
+#[tokio::test]
+async fn lookups_go_on_after_too_many_requests_and_database_errors() {
+    let state = state(Config::default()).await;
+    let mut alice = setup(&router(state.clone())).await;
+    let list = default_list(&state, "alice").await;
+    let mut papers = Vec::new();
+    for doi in ["10.1000/a", "10.1000/b"] {
+        state.fetcher.fail(&openalex_url(doi), Fault::Http(429));
+        let new = json!({"url": format!("https://doi.org/{doi}"), "type": "paper"});
+        papers.push(id(&alice.add_item(&list, new).await.json()));
+    }
+    assert!(!delire::papers::look_up_waiting(&state).await.unwrap());
+    for paper in &papers {
+        assert_eq!(alice.item(paper).await["paper"]["state"], "waiting");
+    }
+    // Refresh does not wait: it says that it failed.
+    alice
+        .post(&format!("/items/{}/refresh", papers[1]), &[])
+        .await;
+    assert_eq!(alice.item(&papers[1]).await["paper"]["state"], "failed");
+
+    // Nothing wakes the lookups again: they go on by themselves, once the database works too.
+    let rename = async |from: &str, to: &str| {
+        let sql = format!("ALTER TABLE {from} RENAME TO {to}");
+        let sql = sqlx::AssertSqlSafe(sql);
+        sqlx::query(sql).execute(&state.db).await.unwrap();
+    };
+    rename("papers", "broken").await;
+    let log = Log::capture();
+    let retry = std::time::Duration::from_millis(5);
+    let lookups = tokio::spawn(delire::papers::keep_looking_up(state.clone(), retry));
+    let logged = async |message: &str| {
+        for _ in 0..1000 {
+            if log.text().contains(message) {
+                return;
+            }
+            tokio::time::sleep(retry).await;
+        }
+        panic!("{message} is not in {}", log.text());
+    };
+    logged("paper lookups failed").await;
+    rename("broken", "papers").await;
+    logged("too many requests to OpenAlex").await;
+    serve_paper(&state, "10.1000/a", None, "Acta", false);
+    logged("paper looked up").await;
+    assert_eq!(alice.item(&papers[0]).await["paper"]["venue"], "Acta");
+    lookups.abort();
 }

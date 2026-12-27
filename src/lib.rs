@@ -18,6 +18,7 @@ pub mod lists;
 pub mod mcp;
 pub mod oidc;
 pub mod palette;
+pub mod papers;
 pub mod search;
 pub mod sources;
 pub mod stats;
