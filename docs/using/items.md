@@ -38,7 +38,7 @@ The button with a stack of cards, next to the search box, shows your queue one i
 
 - **Done**, **Not for me** and **Snooze** answer the item and bring the next one.
 - **Skip** leaves the item as it is and brings the next one. What you skip or snooze does not come again until you start over.
-- **Undo** takes back Done or Not for me and shows that item again. After Skip or Snooze, **Go back** shows the item again, but a snooze stays.
+- **Undo** takes back Done or Not for me and shows that item again. After Skip or Snooze, **Go back** shows the item again, but a snooze stays. You can go back this way to the first item, then on again with **Skip**; items you answered are passed over, except the last one, which **Undo** brings back.
 - **Open** leads to the original page, in a new tab, and a click on the title to the item's page.
 - **My note**, under the item, saves as you type.
 
@@ -50,7 +50,7 @@ When several of your lists have the same link, it shows once, with the names of 
 
 - What you had already archived in one list stays as it was, and **Undo** only brings back what you just archived.
 - It expires when it has expired in every list. If it is a Must in one of them, it stays.
-- Your note stays on one item. On the item's page, **Also in** leads to the others.
+- Your note stays on one item. At the end of the item, **also in** leads to the others.
 - If someone adds the link to another of your lists later, it is back in your queue.
 
 The number next to each list in the sidebar counts that list alone, so they can add up to more than Unread.
@@ -122,7 +122,7 @@ An item gets to your archive because you marked it Done or Not for me, or becaus
 | `/` | Search |
 | `?` | List the shortcuts |
 
-In [One at a time](#one-at-a-time), `j` is Skip, `k` is Undo or Go back, and `o` opens the original.
+In [One at a time](#one-at-a-time), `j` is Skip, `k` is Undo or Go back, up to the first item, and `o` opens the original.
 
 ## Make it yours
 

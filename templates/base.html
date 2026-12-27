@@ -54,7 +54,7 @@
   <footer>
     <a href="/about">{{ ctx.t("nav-about") }}</a>
     {#- Shown by app.js, which the shortcuts need. -#}
-    {% if ctx.nav.is_some() %}<button type="button" popovertarget="shortcuts" hidden>{{ ctx.t("shortcuts-title") }}</button>{% endif %}
+    {% block shortcuts %}{% if ctx.nav.is_some() %}<button type="button" popovertarget="shortcuts" hidden>{{ ctx.t("shortcuts-title") }}</button>{% endif %}{% endblock %}
   </footer>
   {% if let Some(nav) = ctx.nav %}
   <div id="account-menu" class="panel account-menu" popover>
