@@ -23,7 +23,7 @@ Under Settings, Connections, drag the bookmarklet to your bookmarks bar. On any 
 
 ## From your browser's bookmarks
 
-Export your bookmarks from the browser, or from a tool such as Pinboard or Karakeep, as an HTML file. Then, under Settings, Preferences, press **Import a file** and choose the list and the importance they all get. Their time starts at the import, whatever their age: with importance Must, they never expire.
+Export your bookmarks from the browser, or from a tool such as Pinboard or Karakeep, as an HTML file. Then, under Settings, Preferences, press **Import a file**, keep **Bookmarks** as the source, and choose the list and the importance they all get. Their time starts at the import, whatever their age: with importance Must, they never expire.
 
 Titles and tags are kept; folders, descriptions and dates are not. No page is read, so items have no summary or image until you press **Refresh** on them.
 

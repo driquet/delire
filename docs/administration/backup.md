@@ -58,7 +58,7 @@ Each user can download their lists and items as JSON under Settings, Preferences
 
 ## Move to another instance
 
-Under Settings, Preferences, **Import a file** takes that export back, up to 20 MB:
+Under Settings, Preferences, **Import a file**, with **délire** as the source, takes that export back, up to 20 MB:
 
 - Each list goes into the same list if you are on it, else into one of the same name that you can edit, else into a new one that you own. Importing a file twice adds nothing twice.
 - Items keep the day they were added and the day they expire, with your status, favourite, note and snoozes. What has expired since the export is in Archive.

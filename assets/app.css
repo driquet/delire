@@ -417,6 +417,19 @@ label > select, .row-actions select {
   background-size: .3rem .3rem;
   background-repeat: no-repeat;
 }
+input[type="file"] { padding: .35rem; cursor: pointer; }
+::file-selector-button {
+  margin-right: .75rem;
+  padding: .45rem 1rem;
+  background: color-mix(in srgb, var(--accent) 14%, var(--surface));
+  border: 0;
+  border-radius: var(--pill);
+  color: var(--accent);
+  font: inherit;
+  font-size: .9rem;
+  font-weight: 600;
+  cursor: pointer;
+}
 /* Grows with its text where field-sizing is supported (rows elsewhere), up to 12 lines. */
 label > textarea {
   min-height: calc(2lh + 1.1rem + 2px);
@@ -469,6 +482,12 @@ label > textarea.line { min-height: var(--tap); resize: none; }
 .chip input:checked + span { background: color-mix(in srgb, var(--imp) 12%, var(--surface)); box-shadow: inset 0 0 0 2px var(--imp); }
 .chip input:checked + span small { color: inherit; }
 .chip input:focus-visible + span { outline: 3px solid var(--accent); outline-offset: 2px; }
+/* Where an imported file comes from: its name, then its extension. */
+.origins { --imp: var(--accent); grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.origins .chip span { flex-wrap: nowrap; justify-content: space-between; padding-inline: .85rem; font-weight: 600; }
+.origins .chip span::before { content: none; }
+.origins .chip small { flex-basis: auto; }
+form:has([value="delire"]:checked) .for-others, form:not(:has([value="delire"]:checked)) .for-delire { display: none; }
 /* One choice of a few, on one track. */
 .segments { --imp: var(--accent); min-width: 0; margin: 0 0 var(--space-m); padding: 0; border: 0; }
 .segments legend { margin-bottom: var(--space-xs); padding: 0; font-size: var(--text-sm); font-weight: 600; }

@@ -66,6 +66,32 @@ impl Refusal {
     }
 }
 
+/// Where a file comes from, as picked in the form.
+#[derive(Clone, Copy, Default, PartialEq)]
+enum Origin {
+    #[default]
+    Bookmarks,
+    Delire,
+}
+
+impl Origin {
+    const ALL: [Origin; 2] = [Origin::Bookmarks, Origin::Delire];
+
+    fn code(self) -> &'static str {
+        match self {
+            Origin::Bookmarks => "bookmarks",
+            Origin::Delire => "delire",
+        }
+    }
+
+    fn extension(self) -> &'static str {
+        match self {
+            Origin::Bookmarks => ".html",
+            Origin::Delire => ".json",
+        }
+    }
+}
+
 /// What a file holds, checked.
 enum File {
     Bookmarks(Vec<Entry>, usize),
@@ -453,20 +479,30 @@ fn targets<'a>(file: &[FileList], mine: &'a [ListView]) -> Vec<Option<&'a ListVi
     targets
 }
 
-/// Imports `body` for `user`. `list_id` and `importance` are for bookmarks only.
+/// Imports `body` for `user`. `place` is for bookmarks only. A file of another origin than
+/// `expected` is refused.
 async fn import(
     state: &AppState,
     user: &User,
     body: Bytes,
-    list_id: Option<&str>,
-    importance: Importance,
+    place: &Place,
+    expected: Option<Origin>,
 ) -> anyhow::Result<std::result::Result<Imported, Refusal>> {
+    let refused = |status, key| Ok(Err(Refusal::Because(status, key)));
+    let importance = place.importance;
     let now = state.clock.now();
     let read = tokio::task::spawn_blocking(move || read(&body, importance, now));
     let file = match read.await? {
         Ok(file) => file,
         Err(refusal) => return Ok(Err(refusal)),
     };
+    let (origin, mismatch) = match file {
+        File::Bookmarks(..) => (Origin::Bookmarks, "error-import-is-bookmarks"),
+        File::Export(_) => (Origin::Delire, "error-import-is-delire"),
+    };
+    if expected.is_some_and(|e| e != origin) {
+        return refused(StatusCode::UNPROCESSABLE_ENTITY, mismatch);
+    }
     let mut done = Vec::new();
     // ponytail: one transaction, so other writes wait for it, a few seconds for the largest files;
     // store in batches if that ever shows.
@@ -474,11 +510,10 @@ async fn import(
     let mine = my_lists(&mut *tx, &user.id).await?;
     match file {
         File::Bookmarks(entries, invalid) => {
-            let refused = |status, key| Ok(Err(Refusal::Because(status, key)));
-            let Some(list_id) = list_id.filter(|id| !id.is_empty()) else {
+            if place.list_id.is_empty() {
                 return refused(StatusCode::UNPROCESSABLE_ENTITY, "error-import-list");
-            };
-            let Some(list) = mine.iter().find(|l| l.id == list_id) else {
+            }
+            let Some(list) = mine.iter().find(|l| l.id == place.list_id) else {
                 return refused(StatusCode::NOT_FOUND, "error-list");
             };
             if !list.writable() {
@@ -582,7 +617,7 @@ pub async fn post_import(
         return Ok(StatusCode::FORBIDDEN.into_response());
     }
     let done = match body {
-        Ok(body) => import(&state, &user, body, Some(&place.list_id), place.importance).await?,
+        Ok(body) => import(&state, &user, body, &place, None).await?,
         Err(err) if err.status() == StatusCode::PAYLOAD_TOO_LARGE => Err(TOO_LARGE),
         Err(err) => return Ok(err.into_response()),
     };
@@ -601,6 +636,7 @@ struct ImportPage {
     ctx: Ctx,
     /// The lists I can add to.
     writable: Vec<ListView>,
+    origin: Origin,
     form: Place,
     error: Option<String>,
     done: Option<Imported>,
@@ -631,17 +667,19 @@ pub async fn page(State(state): State<AppState>, user: User, ctx: Ctx) -> Result
     Ok(render(ImportPage {
         writable: writable_lists(&state.db, &user.id).await?,
         ctx,
+        origin: Origin::default(),
         form: Place::default(),
         error: None,
         done: None,
     }))
 }
 
-/// The form's file; the fields before it go to `place`. The CSRF token has to come first, so that
-/// nothing large is read for another site. The error is the status to answer.
+/// The form's file; the fields before it go to `origin` and `place`. The CSRF token has to come
+/// first, so that nothing large is read for another site. The error is the status to answer.
 async fn sent(
     mut form: Multipart,
     headers: &HeaderMap,
+    origin: &mut Origin,
     place: &mut Place,
 ) -> std::result::Result<Bytes, StatusCode> {
     let status = |err: MultipartError| err.status();
@@ -656,6 +694,11 @@ async fn sent(
             return Err(StatusCode::FORBIDDEN);
         }
         match name.as_str() {
+            "source" => {
+                let code = field.text().await.map_err(status)?;
+                let known = Origin::ALL.into_iter().find(|o| o.code() == code);
+                *origin = known.ok_or(StatusCode::UNPROCESSABLE_ENTITY)?;
+            }
             "list_id" => place.list_id = field.text().await.map_err(status)?,
             "importance" => {
                 let code = field.text().await.map_err(status)?;
@@ -677,9 +720,9 @@ pub async fn form(
     headers: HeaderMap,
     form: Multipart,
 ) -> Result {
-    let mut place = Place::default();
-    let done = match sent(form, &headers, &mut place).await {
-        Ok(file) => import(&state, &user, file, Some(&place.list_id), place.importance).await?,
+    let (mut origin, mut place) = (Origin::default(), Place::default());
+    let done = match sent(form, &headers, &mut origin, &mut place).await {
+        Ok(file) => import(&state, &user, file, &place, Some(origin)).await?,
         Err(StatusCode::PAYLOAD_TOO_LARGE) => Err(TOO_LARGE),
         Err(status) => return Ok(status.into_response()),
     };
@@ -691,6 +734,7 @@ pub async fn form(
     let page = ImportPage {
         writable: writable_lists(&state.db, &user.id).await?,
         ctx,
+        origin,
         form: place,
         error,
         done,

@@ -416,10 +416,12 @@ export-download = Télécharger mes données
 import-title = Import
 import-hint = Un export de délire rétablit ses listes, éléments et flux, avec vos statuts, favoris et notes. Un fichier de favoris ajoute ses liens à une liste. Un lien déjà dans la liste reste tel quel.
 import-open = Importer un fichier
-import-bookmarks = Pour les favoris d’un navigateur
-import-bookmarks-hint = Où vont les liens d’un fichier de favoris. Un export de délire a ses propres listes et importances.
+import-source = Source
+import-bookmarks = Favoris
+import-delire-hint = L’export rétablit ses propres listes, éléments et flux, avec vos statuts, favoris et notes.
+import-no-list = Les favoris vont dans une liste, et vous n’en avez aucune où ajouter.
 import-file = Fichier
-import-file-hint = Un export de délire (.json), ou les favoris exportés par un navigateur ou un autre outil (.html), jusqu’à 20 Mo.
+import-file-hint = Jusqu’à 20 Mo. Un lien déjà dans la liste reste tel quel.
 import-submit = Importer
 import-busy = Import en cours…
 import-done = Import terminé
@@ -440,6 +442,8 @@ import-invalid = { $n ->
    *[other] { $n } n’ont pas pu être importés
 }
 error-import-file = Ce fichier n’est ni un export de délire, ni un fichier de favoris.
+error-import-is-bookmarks = C’est un fichier de favoris. Choisissez Favoris comme source.
+error-import-is-delire = C’est un export de délire. Choisissez délire comme source.
 error-import-newer = Ce fichier vient de délire { $version }, plus récent. Mettez d’abord cette instance à jour.
 error-import-large = Ce fichier dépasse 20 Mo.
 error-import-list = Choisissez la liste où vont les favoris.
