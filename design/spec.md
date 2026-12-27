@@ -148,6 +148,13 @@ Every member of a list sees every member's status, favourite and note on that li
 - Checks run every hour (§9). A check that fails (no answer, an error status, over 1 MiB, not a feed) shows on the list's page and is tried again an hour later. Nobody gets an alert, and other sources go on.
 - Items are added by whoever added the source. A source belongs to the list: when that person leaves, is disabled or is deleted, it goes on, and its items are added by the owner who joined first and is active. While every member is disabled, it waits.
 - Removing a source keeps its items and drops the entries not added yet.
+- **What became of its items.** An item remembers the source that brought it. The Sources tab counts, for each source, the outcome of its last 30 items to leave the queue. What is still unread is left out: a busy feed would show little else.
+  - Each item counts once, for the whole list: read if any member read it, else not for me if any member said so, else expired once it is for everyone. Until then it is unread, and not counted. It leaves when the last member so far archives it or lets it expire. Favourites are counted apart: starred by any member, whatever the outcome.
+  - "Nobody has read any of these items" shows when there are at least 10, none was read and none is a favourite. It is a fact, not a fault: in the same colour as the rest.
+  - Shown as a shelf with one book per item, the last to leave on the right, whose height and colour both tell the outcome and whose tooltip gives the title. The counts are below it in text, without the outcomes that no item has; the shelf itself is hidden from screen readers.
+  - An item counts only while it is in the source's list. One moved away no longer does, nor does a deleted one. One the list already had when the feed brought it is not the source's.
+  - Items added before 0.4.0, or brought back by an import, have no source and are not counted. A feed removed and added again starts afresh.
+  - These are facts: délire never removes a source or changes its importance by itself ([ADR 0002](adr/0002-no-curation-logic-on-the-server.md)).
 
 ### 2.10 One link in several lists
 
@@ -208,7 +215,8 @@ SQLite, WAL mode. IDs are ULIDs (text) unless noted. Timestamps are UTC, RFC 333
 | canonical_url | TEXT | UNIQUE with list_id |
 | title | TEXT | |
 | type | TEXT | article, paper, post, video, rss, other |
-| source | TEXT NULL | |
+| source | TEXT NULL | Where it comes from, as text |
+| source_id | TEXT NULL | The source that brought it (§2.9); NULL for any other item, and once that source is removed |
 | importance | TEXT | must, high, normal, low |
 | why | TEXT NULL | Plain text |
 | summary | TEXT NULL | Plain text |
@@ -250,7 +258,7 @@ SQLite, WAL mode. IDs are ULIDs (text) unless noted. Timestamps are UTC, RFC 333
 
 **sessions**: SQLite store. **settings**: instance key/value (name, sign-up, default TTLs, snooze and session durations).
 
-Indexes: `items(list_id, canonical_url)` unique, `items(list_id, expires_at)`, `items(list_id, updated_at)`, `statuses(user_id, status)`, `statuses(item_id)`, `statuses(user_id, favourite)`, `api_tokens(hash)`.
+Indexes: `items(list_id, canonical_url)` unique, `items(list_id, expires_at)`, `items(list_id, updated_at)`, `statuses(user_id, status)`, `statuses(item_id)`, `statuses(user_id, favourite)`, `items(source_id)`, `api_tokens(hash)`.
 
 ## 4. REST API
 
@@ -399,7 +407,7 @@ The options have a list select (all my lists, or one, by its id) and a sort sele
 - Any agent through the API or MCP
 - A known URL opens the existing item with "Already in *list*"
 
-**Lists page**: My lists and Shared lists, as in the sidebar; create, rename, set TTLs, edit the description (hint: what the list is for, instructions for curators), choose the icon (a button before the name opens a grid of pictures, or None; saved with the form; it takes the place of the initial on this page, and comes before the name on the list's own page), manage members (add by email, for owners only; permission), leave, delete. A list opens its own page, which links to its queue and has four tabs, each with its own address: **General** (name, description, icon, expiry, Delete), **Members**, **Sources** (owners only) and **Follow**. Members who do not own it read its description and expiry in General. A changed permission applies at once. Removing a member or leaving asks first: their statuses, favourites and notes on the list are deleted. **Sources**: each feed with its address, importance, tags, last check and what went wrong, if anything; Change (importance and tags) and Remove, which asks first; and a form to add one, which reads the feed at once. Its first entries follow within moments: the page says how many are about to be added. A "!" on the tab says that the last check of a source failed. **Follow**: "Follow this list in a feed reader" makes my feed address (§2.8), shown once; Replace and Remove ask first. A member added by someone else sees a one-time alert on their next visit, linking to the list.
+**Lists page**: My lists and Shared lists, as in the sidebar; create, rename, set TTLs, edit the description (hint: what the list is for, instructions for curators), choose the icon (a button before the name opens a grid of pictures, or None; saved with the form; it takes the place of the initial on this page, and comes before the name on the list's own page), manage members (add by email, for owners only; permission), leave, delete. A list opens its own page, which links to its queue and has four tabs, each with its own address: **General** (name, description, icon, expiry, Delete), **Members**, **Sources** (owners only) and **Follow**. Members who do not own it read its description and expiry in General. A changed permission applies at once. Removing a member or leaving asks first: their statuses, favourites and notes on the list are deleted. **Sources**: each feed with its address, importance, tags, last check and what went wrong, if anything, and what became of its last 30 items to leave the queue (§2.9); Change (importance and tags) and Remove, which asks first; and a form to add one, which reads the feed at once. Its first entries follow within moments: the page says how many are about to be added. A "!" on the tab says that the last check of a source failed. **Follow**: "Follow this list in a feed reader" makes my feed address (§2.8), shown once; Replace and Remove ask first. A member added by someone else sees a one-time alert on their next visit, linking to the list.
 
 **Log in, sign-up and setup**: the logo, the instance's name and a line on what délire is, above one panel. With both login modes on, SSO comes first, then the password form. Choosing a password there, or in Settings, takes typing it twice. After an error, the email is kept and the focus goes to the field to correct.
 
@@ -524,13 +532,13 @@ AGPL-3.0-or-later. Under section 7(b), the about page must keep the author attri
 - Sidebar navigation; Unread, Favourites, Archive, Browse with search filters, Tags; PWA with share target, bookmarklet, keyboard shortcuts
 - REST API with OpenAPI, MCP over stdio and HTTP, API tokens
 - Atom feed per list, at a secret address per member
-- Sources: remote feeds read into a list every hour
+- Sources: remote feeds read into a list every hour, with what became of their items
 - `delire backup`, JSON export and import, bookmarks import
 - English and French
 - Binary, Docker image, docs
 
 **Later**
-- Stats per list (per importance and source: read, not interesting, expired, favourites), and reading stats for me
+- Stats per list (per importance: read, not interesting, expired, favourites), and reading stats for me
 - Import from wallabag and Karakeep JSON
 - Browser extension (Firefox, Chromium) to add the current page
 - MCP OAuth so remote clients connect without a pasted token

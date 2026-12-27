@@ -33,11 +33,18 @@ use crate::{
     export::ExportedSource,
     fetch::{Download, Fault, Validators, cut, squash},
     i18n::Lang,
-    items::{self, Importance, ItemType, NewItem, Permission, access, api_error, canonical_url},
+    items::{
+        self, Importance, ItemType, MemberState, NewItem, Permission, Reason, access, api_error,
+        canonical_url,
+    },
     lists::{self, CsrfForm, Refused, Tab},
     web::{Ctx, Result},
 };
 
+/// How many of a source's items its [`Outcomes`] count: the last that left the queue.
+const COUNTED: usize = 30;
+/// From how many of those délire says that nobody reads them.
+const SETTLED: usize = 10;
 /// How many entries the first check adds.
 const FIRST: usize = 5;
 /// How many entries a later check adds at most.
@@ -144,6 +151,97 @@ pub async fn of_owner(
         sources.insert(list, of_list);
     }
     Ok(sources)
+}
+
+/// What became of the items a source brought that left the queue last, each counted once whatever
+/// the number of members, but for the favourites, which are counted apart.
+#[derive(Default)]
+pub struct Outcomes {
+    /// The title and the outcome of each, the last to leave first, [`COUNTED`] at most.
+    pub items: Vec<(String, Reason)>,
+    pub favourite: i64,
+}
+
+impl Outcomes {
+    pub fn total(&self) -> i64 {
+        self.items.len() as i64
+    }
+
+    fn count(&self, reason: Reason) -> i64 {
+        self.items.iter().filter(|(_, r)| *r == reason).count() as i64
+    }
+
+    /// How many have each outcome, but for those that none has, with its translation key.
+    pub fn counts(&self) -> impl Iterator<Item = (Reason, &'static str, i64)> {
+        [
+            (Reason::Read, "source-read"),
+            (Reason::NotInteresting, "source-not-interesting"),
+            (Reason::Expired, "source-expired"),
+        ]
+        .into_iter()
+        .map(|(reason, key)| (reason, key, self.count(reason)))
+        .filter(|(_, _, n)| *n > 0)
+    }
+
+    /// Whether there are enough items to say that nobody reads them.
+    pub fn ignored(&self) -> bool {
+        self.count(Reason::Read) == 0 && self.favourite == 0 && self.items.len() >= SETTLED
+    }
+}
+
+/// An item's outcome for the whole list: read if anyone read it, else not interesting if anyone
+/// said so, else expired once it is for everyone. None while it is unread.
+fn outcome(states: &[MemberState]) -> Option<Reason> {
+    let any = |reason| states.iter().any(|s| s.reason == Some(reason));
+    [Reason::Read, Reason::NotInteresting]
+        .into_iter()
+        .find(|reason| any(*reason))
+        .or_else(|| {
+            states
+                .iter()
+                .all(|s| s.reason.is_some())
+                .then_some(Reason::Expired)
+        })
+}
+
+/// What became of the items of each source of list `list_id`, by source id. A source none of whose
+/// items left the queue is absent. Items moved to another list do not count: its members are not
+/// this list's.
+// Reads every member's state on the whole list, as the API does: expiry is not stored.
+pub async fn outcomes(
+    db: &SqlitePool,
+    list_id: &str,
+    now: Timestamp,
+) -> sqlx::Result<HashMap<String, Outcomes>> {
+    let items: Vec<(String, String, String)> = sqlx::query_as(
+        "SELECT id, title, source_id FROM items WHERE list_id = ?1 \
+         AND source_id IN (SELECT id FROM sources WHERE list_id = ?1)",
+    )
+    .bind(list_id)
+    .fetch_all(db)
+    .await?;
+    let states = items::states(&mut *db.acquire().await?, list_id, None, now).await?;
+    let mut left: Vec<_> = items
+        .into_iter()
+        .filter_map(|(id, title, source)| {
+            // None if it was deleted or moved meanwhile.
+            let states = states.get(&id)?;
+            let at = states.iter().filter_map(|s| s.archived_at).max();
+            let favourite = states.iter().any(|s| s.favourite);
+            Some((at, id, title, source, outcome(states)?, favourite))
+        })
+        .collect();
+    // The last to leave first.
+    left.sort_unstable_by(|a, b| (b.0, &b.1).cmp(&(a.0, &a.1)));
+    let mut outcomes: HashMap<String, Outcomes> = HashMap::new();
+    for (_, _, title, source, outcome, favourite) in left {
+        let of_source = outcomes.entry(source).or_default();
+        if of_source.items.len() < COUNTED {
+            of_source.items.push((title, outcome));
+            of_source.favourite += i64::from(favourite);
+        }
+    }
+    Ok(outcomes)
 }
 
 async fn one(db: &SqlitePool, list_id: &str, id: &str) -> sqlx::Result<Option<SourceView>> {
@@ -764,7 +862,14 @@ async fn add_entry(state: &AppState, source_id: &str, entry: Waiting) -> anyhow:
         .await?;
         let (list, by, dates) = (&entry.list_id, by.as_deref(), (now, expires_at.as_deref()));
         let id = items::insert(&mut tx, list, by, &item, thumbnail, dates, now).await?;
-        added = id.is_some();
+        if let Some(id) = id {
+            sqlx::query("UPDATE items SET source_id = ? WHERE id = ?")
+                .bind(source_id)
+                .bind(id)
+                .execute(&mut *tx)
+                .await?;
+            added = true;
+        }
     }
     tx.commit().await?;
     Ok(added)

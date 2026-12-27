@@ -84,6 +84,18 @@
         <small>{{ s.url }}</small>
         <small>{{ ctx.t(s.importance.key()) }}{% for tag in s.tags %} · {{ tag }}{% endfor %}</small>
         {% if let Some(problem) = s.problem(ctx.lang) %}<small class="problem">{{ problem }}</small>{% endif %}
+        {% if let Some(o) = outcomes.get(s.id.as_str()) %}
+        <div class="outcomes">
+          <small>{{ ctx.lang.t_n("source-last", o.total()) }}</small>
+          {#- One book for each item, the last to leave on the right. The counts below say the same. -#}
+          <div class="shelf" aria-hidden="true">{% for (title, reason) in o.items.iter().rev() %}<i class="{{ reason.key() }}" title="{{ title }} · {{ ctx.t(reason.key()) }}"></i>{% endfor %}</div>
+          <ul class="counts">
+            {% for (reason, key, n) in o.counts() %}<li><i class="{{ reason.key() }}" aria-hidden="true"></i>{{ ctx.lang.t_n(key, *n) }}</li>
+            {% endfor %}{% if o.favourite > 0 %}<li><span class="fav" aria-hidden="true">★</span>{{ ctx.lang.t_n("source-favourite", *o.favourite) }}</li>{% endif %}
+          </ul>
+        </div>
+        {% if o.ignored() %}<small>{{ ctx.t("source-ignored") }}</small>{% endif %}
+        {% endif %}
         {% if s.waiting > 0 %}<small>{{ ctx.lang.t_n("source-waiting", *s.waiting) }}</small>{% endif %}
         <small>{{ ctx.t("source-checked") }} {% call w::when(ctx, s.checked_at) %}{% endcall %}</small>
       </div>

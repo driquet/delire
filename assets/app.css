@@ -863,6 +863,21 @@ body:has(.guide) > header { position: static; justify-content: center; margin-to
 .panel > .rows:last-child > li:last-child { padding-bottom: 0; }
 .rows li.none { display: block; color: var(--muted); }
 .rows small { display: block; color: var(--muted); font-size: .8rem; }
+/* What became of a source's items: a book each on a shelf, lower the less it was wanted, so that the
+   colour does not say it alone. */
+.rows li:has(.outcomes) { align-items: start; }
+.outcomes { margin: var(--space-s) 0 var(--space-xs); }
+.shelf { display: flex; align-items: flex-end; gap: 2px; width: fit-content; max-width: 100%; height: 2rem; margin: var(--space-xs) 0; border-bottom: 2px solid color-mix(in srgb, var(--fg) 22%, var(--surface)); }
+.shelf i { width: 8px; min-width: 2px; height: 100%; border-radius: 2px 2px 0 0; }
+i.reason-read { background: var(--accent); }
+i.reason-not-interesting { background: color-mix(in srgb, var(--muted) 85%, var(--surface)); }
+i.reason-expired { background: color-mix(in srgb, var(--muted) 45%, var(--surface)); }
+.shelf .reason-not-interesting { height: 60%; }
+.shelf .reason-expired { height: 28%; }
+.rows .counts { display: flex; flex-wrap: wrap; gap: 0 var(--space-m); margin: 0; padding: 0; list-style: none; }
+.rows .counts li { display: flex; align-items: center; gap: .4rem; padding: 0; border: 0; font-size: .8rem; }
+.counts i { width: .6rem; height: .6rem; border-radius: 2px; }
+.counts .fav { color: var(--star); }
 .rows small.problem { color: var(--imp-must); font-weight: 600; }
 .rows em {
   display: inline-block;

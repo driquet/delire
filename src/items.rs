@@ -1786,6 +1786,9 @@ pub struct MemberState {
     /// Not told to the others: it would show their breaks and snoozes.
     #[serde(skip)]
     deadline: Option<Timestamp>,
+    /// When they archived it, or its deadline if it expired; None unless archived.
+    #[serde(skip)]
+    pub(crate) archived_at: Option<Timestamp>,
 }
 
 /// A member's status row on an item, or its absence, with what [`effective`] needs.
@@ -1801,6 +1804,7 @@ struct StateRow {
     reason: Option<Reason>,
     deadline: Option<String>,
     reset_at: String,
+    archived_at: Option<String>,
     favourite: bool,
     note: Option<String>,
 }
@@ -1809,7 +1813,7 @@ struct StateRow {
 /// Members are ordered by name.
 // Reads every member's state on the whole list; narrow to the items asked for if
 // lists reach thousands of items.
-async fn states(
+pub(crate) async fn states(
     conn: &mut SqliteConnection,
     list_id: &str,
     only: Option<&str>,
@@ -1818,7 +1822,7 @@ async fn states(
     let rows: Vec<StateRow> = sqlx::query_as(
         "SELECT items.id AS item_id, items.importance, items.created_at, items.expires_at, \
          m.user_id, u.display_name AS name, s.status, s.reason, s.deadline, \
-         COALESCE(s.reset_at, items.created_at) AS reset_at, \
+         COALESCE(s.reset_at, items.created_at) AS reset_at, s.archived_at, \
          COALESCE(s.favourite, 0) AS favourite, s.note FROM items \
          JOIN memberships m ON m.list_id = items.list_id JOIN users u ON u.id = m.user_id \
          LEFT JOIN statuses s ON s.item_id = items.id AND s.user_id = m.user_id \
@@ -1846,6 +1850,11 @@ async fn states(
             favourite: r.favourite,
             note: r.note,
             deadline,
+            archived_at: match reason {
+                Some(Reason::Expired) => deadline,
+                Some(_) => r.archived_at.as_deref().map(parse_time),
+                None => None,
+            },
         });
     }
     Ok(states)
