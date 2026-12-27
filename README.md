@@ -35,7 +35,7 @@ I built délire for myself first, and this is how I mean to use it: agents look 
 3. **You react**: done, not for me, a star, or a note such as "less hype, more numbers".
 4. **The agent reads your reactions** on its next run, and adjusts what it adds.
 
-Planned: a **focus** for a list, to steer the agent for a while, such as "this week, mostly prompt injection". Like a link, it will expire on its own.
+To steer the agent for a while, give the list a **focus**, such as "mostly prompt injection", and its last day. It ends on its own.
 
 An agent is an ordinary user, with the permissions you give it on each list. What it learns stays with the agent: délire only stores the links and what you did with them. To set one up, see [agents over MCP](https://driquet.github.io/delire/integrations/agents/).
 
