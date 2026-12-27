@@ -951,7 +951,7 @@ i.reason-expired { background: color-mix(in srgb, var(--muted) 45%, var(--surfac
 .stats small { display: block; color: var(--muted); font-size: .8rem; font-weight: 400; }
 .stats ~ .fold ul { margin: 0; padding-left: 1.1rem; }
 .stats thead i { display: block; width: 1.2rem; height: .4rem; margin: 0 0 .3rem auto; border-radius: 2px; }
-@media (min-width: 30.01rem) { .stats.mine :is(thead th, td) { white-space: nowrap; } }
+.stats.mine :is(thead th, td) { white-space: nowrap; }
 /* What came in, above what became of what left; one scale for all the lists. */
 .bars { display: block; width: 100%; height: 19px; margin-top: .4rem; }
 .bars rect { stroke: var(--surface); stroke-width: 1px; }
@@ -966,10 +966,12 @@ i.in { background: color-mix(in srgb, var(--accent) 35%, var(--surface)); }
 .figures dd { margin: 0; font-size: 2.2rem; font-weight: 700; line-height: 1.15; }
 .figures .read dd { color: var(--accent); }
 .figures small { display: block; color: var(--muted); font-size: .92rem; font-weight: 400; }
-/* On phones, the name of a list has a line of its own, above its numbers. */
-@media (max-width: 30rem) {
+/* In a narrow panel, the name of a list has a line of its own, above its numbers. */
+.panel:has(> .stats.mine) { container-type: inline-size; }
+@container (max-width: 36rem) {
   .stats.mine tr { display: grid; grid-template-columns: 1.2fr 1.2fr 1fr 1fr 1.2fr; }
   .stats.mine :is(th, td) { padding-left: .25rem; }
+  .stats.mine :is(thead th, td) { white-space: normal; }
   .stats.mine thead th { align-self: end; font-size: .75rem; }
   .stats.mine th:first-child { grid-column: 1 / -1; padding: .5rem 0 0; }
 }
