@@ -35,7 +35,7 @@ If a step fails, the later ones do not run. All of this is free for a public rep
 2. **Write it down.**
     - `Cargo.toml`: the new `version`. Then run `cargo check`, which updates `Cargo.lock`; the build fails without that.
     - `CHANGELOG.md`: a new `## X.Y.Z` section above the others. Say what changes for users, and first what they must do when updating.
-    - For a new minor or major version: the image tag in `examples/compose.yaml` and `docs/installation/docker.md`, and `VERSION` in `docs/installation/binary.md`.
+    - For a new minor or major version: the image tag in `README.md`, `examples/compose.yaml` and `docs/installation/docker.md`, and `VERSION` in `docs/installation/binary.md`.
 3. **Check, commit and push.**
 
     ```sh

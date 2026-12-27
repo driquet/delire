@@ -6,7 +6,7 @@ délire is a self-hosted reading queue that cleans itself. Add links to lists, o
 
 !!! note "Alpha"
 
-    délire is usable every day, and likely to change. The [changelog](https://github.com/driquet/delire/blob/main/CHANGELOG.md) says what each version brings. Back up before each update.
+    délire is young, and likely to change. The [changelog](https://github.com/driquet/delire/blob/main/CHANGELOG.md) says what each version brings. Back up before each update.
 
 ## Features
 
