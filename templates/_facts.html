@@ -1,0 +1,8 @@
+{#- Who added it, when (exact on hover), its list and the others that have the link, and my deadline. -#}
+<p class="added">
+  <span title="{{ ctx.time(card.item.created_at) }}">{{ facts.added }}</span>
+  <span><span class="visually-hidden">{{ ctx.t("field-list") }}: </span>{{ facts.list }}</span>
+  {% if !facts.copies.is_empty() %}<span>{{ ctx.t("item-copies") }} {% for (list, id) in facts.copies %}{% if !loop.first %}, {% endif %}<a href="/items/{{ id }}">{{ list }}</a>{% endfor %}</span>{% endif %}
+  {% if let Some(expires) = facts.expires %}<span>{{ expires }}</span>{% endif %}
+  {% if let Some(snoozed) = card.snoozed %}<span>{{ snoozed }}</span>{% endif %}
+</p>

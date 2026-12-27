@@ -668,7 +668,7 @@ button[aria-disabled] { opacity: .7; cursor: progress; }
 .card > .meta, .card > .card-foot { grid-column: 1 / -1; }
 .meta { color: var(--muted); font-size: .8rem; }
 .card > .meta, .item-head > .meta { margin-bottom: .25rem; }
-.meta > :not(:last-child)::after { content: "\a0·"; color: var(--muted); font-weight: 400; }
+.meta > :not(:last-child)::after, .added > :not(:last-child)::after { content: "\a0·"; color: var(--muted); font-weight: 400; }
 .meta .imp { color: var(--imp); font-weight: 700; }
 .meta .new-label { color: var(--accent); font-weight: 700; }
 .card .left { color: var(--imp-must); font-weight: 600; white-space: nowrap; }
@@ -1052,27 +1052,27 @@ body:has(.about) > footer { display: none; }
 .user-head h2, .user-head p { margin: 0; }
 .user-head .off { color: var(--imp-must); }
 
-/* Item page: what it is, Open, then why and summary; feedback below. */
+/* Item page: what it is, Open, why and summary, then who added it and when; feedback below. */
 .item { margin-top: 1.75rem; }
 @media (max-width: 47.99rem) { .item { margin-top: var(--space-m); } }
 .item-head { display: grid; grid-template-columns: minmax(0, 1fr) auto; column-gap: var(--space-m); }
 .item-head > * { grid-column: 1; margin: 0; }
 .item-head h1 { font-size: clamp(1.35rem, 1.1rem + 1.2vw, 1.75rem); line-height: 1.2; overflow-wrap: anywhere; text-wrap: pretty; }
-.item-head > .thumb { grid-column: 2; grid-row: 2; margin-top: .2rem; }
-.item-head > :is(.meta, .details) { grid-column: 1 / -1; }
-/* One quiet line of facts under the title. */
-.item-head > .details { display: flex; flex-wrap: wrap; gap: .1rem var(--space-m); margin-top: var(--space-s); font-size: var(--text-sm); }
-.details dt, .details dd { display: inline; margin: 0; font-size: inherit; letter-spacing: 0; text-transform: none; }
+/* Beside the line above the title too: next to the title alone, it left a hole under a short one.
+   What is taller than the two hangs in the space above Open. */
+.item-head > .thumb { grid-column: 2; grid-row: 1 / span 2; margin-bottom: calc(-1 * var(--space-m)); }
 .item-open { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-xs); margin: var(--space-m) 0 0; }
 .item-open .button { gap: .4rem; margin-right: var(--space-xs); }
 .item-open form.countdown { margin: 0; padding: 0; border: 0; }
-/* On phones Open and the star fill a row, Snooze takes the next. */
+/* On most phones they fit on one row; Snooze takes the next if not. */
 @media (max-width: 30rem) {
-  .item-open .button { flex: 1 1 calc(100% - 4rem); justify-content: center; }
+  .item-open { column-gap: 0; }
+  .item-open .button { padding-inline: 1rem; }
 }
 .item > h2 { margin: var(--space-l) 0 var(--space-xs); color: var(--muted); font-size: var(--text-sm); letter-spacing: 0; }
 .item > .why { margin: 0; padding: .7rem .9rem; border-radius: var(--radius-s); background: var(--field); line-height: 1.5; white-space: pre-line; }
 .item > .tags { margin-top: var(--space-m); }
+.added { margin: var(--space-m) 0 0; padding-top: var(--space-s); border-top: 1px solid var(--edge); color: var(--muted); font-size: var(--text-sm); overflow-wrap: anywhere; }
 .more-from { margin: var(--space-m) 0 0; font-size: var(--text-sm); }
 .feedback { scroll-margin-top: 5rem; }
 .feedback:focus { outline: none; }

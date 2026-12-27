@@ -3103,6 +3103,7 @@ async fn one_at_a_time_goes_through_the_queue() {
     assert!(page.contains(r#"href="/one-at-a-time?q=is%3Aunread" aria-label="One at a time""#));
     let first = bob.get("/one-at-a-time").await.body;
     assert_eq!(one(&first), Some("Must"));
+    assert!(first.contains("Added by alice 2 days ago") && !first.contains("expires on"));
     assert!(first.contains("4 left") && first.contains(r#"<h1 tabindex="-1" autofocus>"#));
     assert!(!first.contains(r#"class="sidebar""#) && !first.contains(">Undo<"));
     // A must cannot be snoozed: Skip leaves it.
@@ -3110,6 +3111,7 @@ async fn one_at_a_time_goes_through_the_queue() {
     let page = skip(&mut bob, &first, &must, "").await;
     assert_eq!(one(&page), Some("High"));
     assert!(page.contains("Still unread: Must") && page.contains("3 left"));
+    assert!(page.contains("expires on 2"));
     let page = follow(&mut bob, &page, "Go back").await;
     assert_eq!(one(&page), Some("Must"));
     let page = skip(&mut bob, &page, &must, "").await;
@@ -3316,6 +3318,7 @@ async fn one_at_a_time_shows_a_link_once() {
     state.clock.advance(days(1));
     let page = alice.get("/one-at-a-time").await.body;
     assert_eq!(one(&page), Some("New"));
+    assert!(page.contains("also in <a href="));
     let page = press(&mut alice, &page, "Snooze").await;
     assert_eq!(card_titles(&alice.get("/").await.body), ["Old", "Other"]);
     assert_eq!(one(&page), Some("Other"));
@@ -3691,7 +3694,7 @@ async fn a_link_in_several_lists_shows_once() {
     assert_eq!(page.matches("also in Papers, Work").count(), 1);
     // Its page leads to the others.
     let page = alice.get(&format!("/items/{high}")).await.body;
-    assert!(page.contains("<dt>Also in</dt>") && page.contains("in every list of yours"));
+    assert!(page.contains("also in <a href=") && page.contains("in every list of yours"));
     assert_eq!(page.matches(r#"<a href="/items/"#).count(), 2);
     // Bob, on one of them, is told nothing.
     add_membership(&state, &work, "bob", "viewer").await;
@@ -4672,7 +4675,7 @@ async fn an_item_snoozed_three_times_says_so() {
             .get(&page)
             .await
             .body
-            .contains(" · snoozed 3 times</dd>")
+            .contains("<span>snoozed 3 times</span>")
     );
     state.clock.advance(days(12));
     alice.login("alice", PASSWORD).await;
@@ -5430,13 +5433,13 @@ async fn star_note_and_item_page() {
     assert!(page.contains(&format!(r#"hx-post="/items/{x}/refresh" hx-params="csrf""#)));
     assert!(page.contains(&format!(r#"hx-post="/items/{x}/note""#)));
     assert!(page.contains(r#"name="reason" value="not_interesting""#));
-    // The source, Open, then the details: adder, date, list, expiry.
+    // The source, Open, then the facts: adder, date, list, expiry.
     assert!(page.contains(r#"class="source">Example Blog"#));
     assert!(page.contains(r#"href="https://example.org/x" target="_blank""#));
-    assert!(page.contains("Added by</dt> <dd>alice</dd>"));
-    assert!(page.contains("Added on</dt> <dd>2"));
-    assert!(page.contains("List</dt> <dd>"));
-    assert!(page.contains("Expires on</dt> <dd>2"));
+    let (_, facts) = page.split_once(r#"<p class="added">"#).unwrap();
+    let (facts, _) = facts.split_once("</p>").unwrap();
+    assert!(facts.contains("Added by alice ") && facts.contains(r#"<span title="2"#));
+    assert!(facts.contains("List: </span>") && facts.contains("expires on 2"));
     // Open scrolls to the feedback (app.js).
     assert!(page.contains("data-open") && page.contains("panel feedback"));
     // Every tag, and the source, lead to Browse.

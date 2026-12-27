@@ -1,11 +1,11 @@
 {% extends "base.html" %}
 {% import "_icons.html" as icons %}
-{% block title %}{% if let Some(card) = card %}{{ card.item.title }}{% else %}{{ ctx.t("one-title") }}{% endif %}{% endblock %}
+{% block title %}{% if let Some((card, _)) = shown %}{{ card.item.title }}{% else %}{{ ctx.t("one-title") }}{% endif %}{% endblock %}
 {% block content %}
 <div class="one">
   <div class="one-head">
     <p class="back"><a href="{{ queue }}">{{ ctx.t("one-leave") }}</a></p>
-    {% if card.is_some() %}<p>{{ left }}</p>{% endif %}
+    {% if shown.is_some() %}<p>{{ left }}</p>{% endif %}
   </div>
   {#- The heading's description, as the heading takes the focus on each page. -#}
   {% if let Some(p) = previous %}
@@ -25,7 +25,7 @@
     {% endif %}
   </div>
   {% endif %}
-  {% if let Some(card) = card %}
+  {% if let Some((card, facts)) = shown %}
   {% let id = card.item.id.as_str() %}
   {% let detail = true %}
   {% let last_call = false %}
@@ -44,6 +44,7 @@
       {% include "_snooze.html" %}
     </div>
     {% include "_item_text.html" %}
+    {% include "_facts.html" %}
   </article>
   <div class="panel my-note">
     {% include "_note.html" %}

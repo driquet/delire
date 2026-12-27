@@ -50,7 +50,7 @@ When several of your lists have the same link, it shows once, with the names of 
 
 - What you had already archived in one list stays as it was, and **Undo** only brings back what you just archived.
 - It expires when it has expired in every list. If it is a Must in one of them, it stays.
-- Your note stays on one item. On the item's page, **Also in** leads to the others.
+- Your note stays on one item. At the end of the item, **also in** leads to the others.
 - If someone adds the link to another of your lists later, it is back in your queue.
 
 The number next to each list in the sidebar counts that list alone, so they can add up to more than Unread.

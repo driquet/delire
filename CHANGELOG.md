@@ -9,6 +9,7 @@ What changes for the people who use or run délire, newest version first. Versio
 - **One at a time**: a button next to the search box goes through your queue, or any search, one item per page: Open, Done, Snooze, Not for me or Skip, and the next one comes. You can write your note there too. Undo goes back to the item before. It also goes through what fits in the time you have. In the mode, `j` skips and `k` goes back, as far as the first item.
 - **My statistics**, in the sidebar: what came in and what you read, in items and hours, what was not for you, what expired and your favourites, over all your lists and for each. It covers the last month, quarter or year, or the days you choose, and points out lists that take in far more than you read.
 - **How a list fares**: its page, under **General**, says how many items its members read, marked not for me, let expire or starred in the last month, by importance. Every member sees it. In the API, `GET /api/v1/lists/{id}/stats?since=…` does it from any moment.
+- **An item's page** has no hole left under a short title. Who added it, when, its list and when it expires are now one line at the end. On a phone, Open, ★ and Snooze share a row when they fit.
 
 ## 0.3.0
 

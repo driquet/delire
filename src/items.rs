@@ -2995,9 +2995,7 @@ pub struct OneQuery {
 struct OnePage {
     ctx: Ctx,
     /// None at the end.
-    card: Option<Card>,
-    /// "Why, by *adder*".
-    why_by: String,
+    shown: Option<(Card, Facts)>,
     /// "12 left", this one included.
     left: String,
     previous: Option<Previous>,
@@ -3009,6 +3007,63 @@ struct OnePage {
     next: String,
     /// The next item, leaving this one unread: for Skip and Snooze.
     later: String,
+}
+
+/// Where an item comes from and until when it stays, on its page and in One at a time.
+struct Facts {
+    /// "Why, by *adder*".
+    why_by: String,
+    /// "Added by *adder* 3 days ago".
+    added: String,
+    /// Its list's name.
+    list: String,
+    /// My other lists that have the link, each with the id of its item there.
+    copies: Vec<(String, String)>,
+    /// "expires on *date*", while it can.
+    expires: Option<String>,
+}
+
+/// The [`Facts`] of `item`, which has `left` before it leaves my queue.
+async fn facts(
+    state: &AppState,
+    user_id: &str,
+    ctx: &Ctx,
+    item: &Item,
+    left: Option<SignedDuration>,
+) -> sqlx::Result<Facts> {
+    let now = state.clock.now();
+    let (list, adder): (String, Option<String>) = sqlx::query_as(
+        "SELECT l.name, u.display_name FROM items JOIN lists l ON l.id = items.list_id \
+         LEFT JOIN users u ON u.id = items.added_by WHERE items.id = ?",
+    )
+    .bind(&item.id)
+    .fetch_one(&state.db)
+    .await?;
+    let adder = adder.unwrap_or_else(|| ctx.t("user-deleted"));
+    let copies = copies(
+        &mut *state.db.acquire().await?,
+        user_id,
+        &item.canonical_url,
+        now,
+    )
+    .await?
+    .into_iter()
+    .filter(|(copy, _)| copy.item.id != item.id)
+    .map(|(copy, list)| (list, copy.item.id))
+    .collect();
+    let ago = ctx.ago(&item.created_at);
+    Ok(Facts {
+        why_by: ctx.lang.t_args("item-why-by", &[("name", &adder)]),
+        added: ctx
+            .lang
+            .t_args("item-added", &[("name", &*adder), ("ago", &*ago)]),
+        list,
+        copies,
+        expires: left.map(|left| {
+            let date = &ctx.time(&(now + left).to_string())[..10];
+            ctx.lang.t_args("item-expires-on", &[("date", date)])
+        }),
+    })
 }
 
 /// The item to go back to: the one I just left, or the latest before it still there.
@@ -3138,20 +3193,21 @@ pub async fn one(
     let id = current
         .as_ref()
         .map_or_else(String::new, |f| f.view.item.id.clone());
-    let adder = current.as_ref().and_then(|f| f.adder.clone());
-    let adder = adder.unwrap_or_else(|| ctx.t("user-deleted"));
-    let several = my_lists(&state.db, &user.id).await?.len() > 1;
-    let current = current.into_iter().collect();
-    let card = cards(&state, &user.id, &ctx, current, several, picked)
-        .await?
-        .pop();
+    let shown = match current {
+        Some(f) => {
+            let facts = facts(&state, &user.id, &ctx, &f.view.item, f.left).await?;
+            // The facts name the lists.
+            let card = cards(&state, &user.id, &ctx, vec![f], false, None).await?;
+            card.into_iter().next().map(|card| (card, facts))
+        }
+        None => None,
+    };
     let skip = match query.skip.as_str() {
         "" => id.clone(),
         skip => format!("{skip}.{id}"),
     };
     Ok(render(OnePage {
-        card,
-        why_by: ctx.lang.t_args("item-why-by", &[("name", &adder)]),
+        shown,
         left,
         previous,
         queue: search_page("/", &q, picked, query.sort),
@@ -3752,16 +3808,7 @@ struct ItemPage {
     writable: Vec<ListView>,
     states: Vec<MemberState>,
     back: String,
-    /// Its list's name.
-    list: String,
-    /// My other lists that have the link, each with the id of its item there.
-    copies: Vec<(String, String)>,
-    /// The adder's display name, or "a deleted user".
-    added_by: String,
-    /// My deadline's date, while it is in my queue.
-    expires_on: Option<String>,
-    /// "Why, by *adder*".
-    why_by: String,
+    facts: Facts,
     /// "More from *source*" and its Browse link.
     more_from: Option<(String, String)>,
 }
@@ -3783,48 +3830,20 @@ async fn show_item(state: &AppState, user: &User, ctx: Ctx, id: &str, refreshed:
     let now = state.clock.now();
     let ItemDetail { view, states } = detail(&state.db, &item, &user.id, now).await?;
     let resume = Breaks::of(&state.db, &user.id).await?.resume(now);
-    let (list, added_by): (String, Option<String>) = sqlx::query_as(
-        "SELECT l.name, u.display_name FROM items JOIN lists l ON l.id = items.list_id \
-         LEFT JOIN users u ON u.id = items.added_by WHERE items.id = ?",
-    )
-    .bind(&item.id)
-    .fetch_one(&state.db)
-    .await?;
-    let copies = copies(
-        &mut *state.db.acquire().await?,
-        &user.id,
-        &item.canonical_url,
-        now,
-    )
-    .await?
-    .into_iter()
-    .filter(|(copy, _)| copy.item.id != item.id)
-    .map(|(copy, list)| (list, copy.item.id))
-    .collect();
     let left = view.left(now);
-    let expires_on = view
-        .deadline
-        .as_deref()
-        .filter(|_| view.status == Status::Unread)
-        .map(|d| ctx.time(d)[..10].to_owned());
+    let facts = facts(state, &user.id, &ctx, &item, left).await?;
     let more_from = item.source.as_deref().map(|s| {
         let text = ctx.lang.t_args("item-more-from", &[("source", s)]);
         (text, search_href("source", s))
     });
-    let added_by = added_by.unwrap_or_else(|| ctx.t("user-deleted"));
-    let why_by = ctx.lang.t_args("item-why-by", &[("name", &added_by)]);
     let page = ItemPage {
-        why_by,
         back: format!("/items/{}", view.item.id),
         card: Card::new(view, left, None, false, &ctx, now, resume),
-        copies,
+        facts,
         editor: member.permission >= Permission::Editor,
         refreshed,
         writable: writable_lists(&state.db, &user.id).await?,
         states,
-        list,
-        added_by,
-        expires_on,
         more_from,
         ctx,
     };
