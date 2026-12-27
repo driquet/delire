@@ -36,6 +36,9 @@
   {#- Marked while a time is picked. -#}
   <button type="button" class="icon-button{% if no_limit.is_some() %} active{% endif %}" popovertarget="pick" aria-label="{{ ctx.t("pick-title") }}" title="{{ ctx.t("pick-title") }}">{% call icons::dice(20) %}{% endcall %}</button>
   {% endif %}
+  {% if let Some(one) = one %}
+  <a class="icon-button" href="{{ one }}" aria-label="{{ ctx.t("one-title") }}" title="{{ ctx.t("one-title") }}">{% call icons::one() %}{% endcall %}</a>
+  {% endif %}
   {% for l in lists %}{% if query.list == l.id %}
   <a class="icon-button" href="/lists/{{ l.id }}" aria-label="{{ ctx.t("list-settings-open") }}" title="{{ ctx.t("list-settings-open") }}">{% call icons::gear(20) %}{% endcall %}</a>
   {% endif %}{% endfor %}

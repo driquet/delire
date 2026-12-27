@@ -1894,7 +1894,9 @@ async fn set_note(
 ) -> sqlx::Result<()> {
     sqlx::query(
         "INSERT INTO statuses (item_id, user_id, status, note, changed_at) \
-         VALUES (?, ?, 'unread', ?, ?) ON CONFLICT (item_id, user_id) DO UPDATE SET \
+         SELECT ?1, ?2, 'unread', ?3, ?4 WHERE ?3 IS NOT NULL \
+         OR EXISTS (SELECT 1 FROM statuses WHERE item_id = ?1 AND user_id = ?2) \
+         ON CONFLICT (item_id, user_id) DO UPDATE SET \
          note = excluded.note, changed_at = excluded.changed_at \
          WHERE statuses.note IS NOT excluded.note",
     )
@@ -2667,6 +2669,8 @@ struct HomePage {
     /// In Pick for me, on my queue or with `fits:`: each of [`TIMES`], the same search in that
     /// time, and whether it is the one picked.
     times: Vec<(i64, String, bool)>,
+    /// One at a time on this search, if it finds something unread.
+    one: Option<String>,
     /// What to say without cards.
     empty: String,
 }
@@ -2760,6 +2764,49 @@ pub(crate) async fn writable_lists(db: &SqlitePool, user_id: &str) -> sqlx::Resu
     Ok(lists)
 }
 
+/// The cards of what a search found, in the list `picked` if any. `several`: I have several lists, so
+/// over all of them a card names its own.
+async fn cards(
+    state: &AppState,
+    user_id: &str,
+    ctx: &Ctx,
+    found: Vec<Found>,
+    several: bool,
+    picked: Option<&str>,
+) -> sqlx::Result<Vec<Card>> {
+    let now = state.clock.now();
+    let resume = Breaks::of(&state.db, user_id).await?.resume(now);
+    let seen = previous_visit(&state.db, user_id).await?;
+    let links = links(&state.db, user_id).await?;
+    let cards = found.into_iter().map(|Found { view, left, .. }| {
+        let names: Vec<&str> = links
+            .get(&view.item.canonical_url)
+            .into_iter()
+            .flatten()
+            .filter(|(id, _)| Some(id.as_str()) != picked)
+            .map(|(_, name)| name.as_str())
+            .collect();
+        let names = names.join(", ");
+        let lists = match picked {
+            None => several.then_some(names),
+            Some(_) => {
+                (!names.is_empty()).then(|| ctx.lang.t_args("item-also-in", &[("lists", &*names)]))
+            }
+        };
+        let new = is_new(&view.item, seen.as_deref(), user_id);
+        Card::new(view, left, lists, new, ctx, now, resume)
+    });
+    Ok(cards.collect())
+}
+
+/// `path`, `/` or [`ONE`], on a search.
+fn search_page(path: &str, q: &str, list: Option<&str>, sort: Option<Sort>) -> String {
+    let list = list.map(|l| format!("&list={}", encode(l)));
+    let sort = sort.map(|s| format!("&sort={}", s.code()));
+    let (list, sort) = (list.unwrap_or_default(), sort.unwrap_or_default());
+    format!("{path}?q={}{list}{sort}", encode(q))
+}
+
 /// The one viewing screen: the add form, the search box and the items it finds. `back` is
 /// where the card buttons come back to; `form.list_id` picks the list the add form adds to.
 async fn home_page(
@@ -2783,14 +2830,11 @@ async fn home_page(
     let picked = Some(query.list.as_str()).filter(|l| !l.is_empty());
     // An unknown list shows nothing, like one with no items: its existence does not leak.
     let now = state.clock.now();
-    let breaks = Breaks::of(&state.db, &user.id).await?;
-    let resume = breaks.resume(now);
-    let on_break = breaks
+    let on_break = Breaks::of(&state.db, &user.id)
+        .await?
         .current(user, now)
         .filter(|_| matches!(page, Page::Unread | Page::LastCall))
         .map(|on_break| (on_break.notice(&ctx.lang), Some("/settings#break".into())));
-    let seen = previous_visit(&state.db, &user.id).await?;
-    let named = lists.len() > 1 && picked.is_none();
     // Taken out, to see what it leaves out.
     let fits = filter.fits.take();
     let mut views = items_for(
@@ -2829,28 +2873,7 @@ async fn home_page(
         }
         _ => Vec::new(),
     };
-    let links = links(&state.db, &user.id).await?;
-    let cards = views
-        .into_iter()
-        .map(|found| {
-            let Found { view, left, .. } = found;
-            let names: Vec<&str> = links
-                .get(&view.item.canonical_url)
-                .into_iter()
-                .flatten()
-                .filter(|(id, _)| Some(id.as_str()) != picked)
-                .map(|(_, name)| name.as_str())
-                .collect();
-            let names = names.join(", ");
-            let lists = match picked {
-                None => named.then_some(names),
-                Some(_) => (!names.is_empty())
-                    .then(|| ctx.lang.t_args("item-also-in", &[("lists", &*names)])),
-            };
-            let new = is_new(&view.item, seen.as_deref(), &user.id);
-            Card::new(view, left, lists, new, &ctx, now, resume)
-        })
-        .collect::<Vec<_>>();
+    let cards = cards(state, &user.id, &ctx, views, lists.len() > 1, picked).await?;
     // Items are only removed by hand (ADR 0004): none in my lists means none added yet.
     let welcome = page == Page::Unread
         && cards.is_empty()
@@ -2883,12 +2906,7 @@ async fn home_page(
     let mut summary = if welcome { Vec::new() } else { summary };
     summary.extend(on_break);
     let rest = search::without_fits(&q);
-    let href = |q: &str| {
-        let sort = query.sort.map(|s| format!("&sort={}", s.code()));
-        let list = picked.map(|l| format!("&list={}", encode(l)));
-        let (list, sort) = (list.unwrap_or_default(), sort.unwrap_or_default());
-        format!("/?q={}{list}{sort}", encode(q))
-    };
+    let href = |q: &str| search_page("/", q, picked, query.sort);
     let queue = filter.terms.contains(&Term {
         not: false,
         word: Word::Is(Is::Unread),
@@ -2902,6 +2920,8 @@ async fn home_page(
         }));
     }
     let no_limit = fits.map(|_| href(&rest));
+    let unread = cards.iter().any(|card| card.status == Status::Unread);
+    let one = unread.then(|| search_page(ONE, &q, picked, query.sort));
     let heading = lists
         .iter()
         .find(|l| page == Page::Unread && Some(l.id.as_str()) == picked)
@@ -2926,6 +2946,7 @@ async fn home_page(
         summary,
         no_limit,
         times,
+        one,
         empty,
     };
     Ok((status, render(page)).into_response())
@@ -2941,6 +2962,195 @@ pub async fn home(
 ) -> Result {
     let back = uri.path_and_query().map_or("/", |p| p.as_str()).into();
     home_page(&state, &user, ctx, query, back, ItemForm::default(), None).await
+}
+
+/// Where One at a time is.
+pub const ONE: &str = "/one-at-a-time";
+
+/// The query string of [`ONE`]: the search, as in [`PageQuery`], and where I am in it. Nothing is
+/// stored. Several ids are joined by dots.
+// ponytail: some 280 skipped items make a URL of 8 KB, which some proxies refuse.
+#[derive(Deserialize)]
+pub struct OneQuery {
+    q: Option<String>,
+    sort: Option<Sort>,
+    #[serde(default)]
+    list: String,
+    /// With `fits:`, what it picked at the start: it would pick anew after each answer.
+    #[serde(default)]
+    picks: String,
+    /// What I skipped or snoozed, still unread.
+    #[serde(default)]
+    skip: String,
+    /// The item to show, rather than the first: the one I went back to.
+    #[serde(default)]
+    item: String,
+    /// The item before this one, for Undo.
+    #[serde(default)]
+    last: String,
+}
+
+#[derive(Template)]
+#[template(path = "one.html")]
+struct OnePage {
+    ctx: Ctx,
+    /// None at the end.
+    card: Option<Card>,
+    /// "Why, by *adder*".
+    why_by: String,
+    /// "12 left", this one included.
+    left: String,
+    previous: Option<Previous>,
+    /// Out of the mode: the same search on `/`.
+    queue: String,
+    /// This item again, for the star.
+    here: String,
+    /// The next item, once this one is archived.
+    next: String,
+    /// The next item, leaving this one unread: for Skip and Snooze.
+    later: String,
+}
+
+/// The item I just left.
+struct Previous {
+    id: String,
+    /// "Archived: *title*", or "Still unread: *title*".
+    text: String,
+    /// I archived it: Undo.
+    archived: bool,
+    /// Back to it; None once the search no longer finds it.
+    href: Option<String>,
+}
+
+/// The canonical URLs of items by their ids, joined by dots.
+async fn urls_of(db: &SqlitePool, ids: &str) -> sqlx::Result<HashSet<String>> {
+    let ids: Vec<&str> = ids.split('.').collect();
+    let urls: Vec<String> = sqlx::query_scalar(
+        "SELECT canonical_url FROM items WHERE id IN (SELECT value FROM json_each(?))",
+    )
+    .bind(SqlJson(ids))
+    .fetch_all(db)
+    .await?;
+    Ok(urls.into_iter().collect())
+}
+
+/// One at a time: the first unread item of a search, alone on the page. Each answer leads back here,
+/// to the next.
+pub async fn one(
+    State(state): State<AppState>,
+    user: User,
+    ctx: Ctx,
+    Query(query): Query<OneQuery>,
+) -> Result {
+    let now = state.clock.now();
+    let q = query.q.unwrap_or_else(|| "is:unread".into());
+    let picked = Some(query.list.as_str()).filter(|l| !l.is_empty());
+    let items_query = ItemsQuery {
+        q: q.clone(),
+        sort: Some(query.sort.unwrap_or(Page::of(&q).sort())),
+        ..ItemsQuery::default()
+    };
+    let (mut filter, _) = items_query.filter().expect("only q and sort are set");
+    let fits = filter.fits.is_some();
+    if !query.picks.is_empty() {
+        filter.fits = None;
+    }
+    let mut found = items_for(
+        &mut *state.db.acquire().await?,
+        &user.id,
+        picked,
+        Per::Link,
+        &filter,
+        now,
+    )
+    .await?;
+    found.retain(|f| f.view.status == Status::Unread);
+    let mut picks = String::new();
+    if fits && query.picks.is_empty() {
+        let ids: Vec<&str> = found.iter().map(|f| f.view.item.id.as_str()).collect();
+        picks = ids.join(".");
+    } else if fits {
+        let urls = urls_of(&state.db, &query.picks).await?;
+        found.retain(|f| urls.contains(&f.view.item.canonical_url));
+        picks = query.picks;
+    }
+
+    let start = search_page(ONE, &q, picked, query.sort);
+    let href = |skip: &str, item: &str, last: &str| {
+        let mut href = start.clone();
+        for (name, value) in [
+            ("picks", picks.as_str()),
+            ("skip", skip),
+            ("item", item),
+            ("last", last),
+        ] {
+            if !value.is_empty() {
+                href += &format!("&{name}={}", encode(value));
+            }
+        }
+        href
+    };
+    let previous = match item_for(&state.db, &query.last, &user.id).await? {
+        Some((item, _)) => {
+            let reason = view(&state.db, &item.id, &user.id, now).await?.reason;
+            let there = reason.is_some()
+                || found
+                    .iter()
+                    .any(|f| f.view.item.canonical_url == item.canonical_url);
+            let key = match reason {
+                Some(_) => "one-archived",
+                None => "one-kept",
+            };
+            // One that expired meanwhile was not my doing.
+            (reason != Some(Reason::Expired)).then(|| Previous {
+                text: ctx.lang.t_args(key, &[("title", &item.title)]),
+                href: there.then(|| href(&query.skip, &item.id, "")),
+                archived: reason.is_some(),
+                id: item.id,
+            })
+        }
+        None => None,
+    };
+
+    // By link, not by id: another copy may now stand for it.
+    let skipped = urls_of(&state.db, &query.skip).await?;
+    let asked = urls_of(&state.db, &query.item).await?;
+    found.retain(|f| {
+        let url = &f.view.item.canonical_url;
+        asked.contains(url) || !skipped.contains(url)
+    });
+    let left = ctx.lang.t_n("one-left", found.len() as i64);
+    let at = found
+        .iter()
+        .position(|f| asked.contains(&f.view.item.canonical_url));
+    let current = (!found.is_empty()).then(|| found.swap_remove(at.unwrap_or(0)));
+    let id = current
+        .as_ref()
+        .map_or_else(String::new, |f| f.view.item.id.clone());
+    let adder = current.as_ref().and_then(|f| f.adder.clone());
+    let adder = adder.unwrap_or_else(|| ctx.t("user-deleted"));
+    let several = my_lists(&state.db, &user.id).await?.len() > 1;
+    let current = current.into_iter().collect();
+    let card = cards(&state, &user.id, &ctx, current, several, picked)
+        .await?
+        .pop();
+    let skip = match query.skip.as_str() {
+        "" => id.clone(),
+        // Skipped again, after Go back.
+        skip if skip.contains(&id) => skip.to_owned(),
+        skip => format!("{skip}.{id}"),
+    };
+    Ok(render(OnePage {
+        card,
+        why_by: ctx.lang.t_args("item-why-by", &[("name", &adder)]),
+        left,
+        previous,
+        queue: search_page("/", &q, picked, query.sort),
+        here: href(&query.skip, &id, &query.last),
+        next: href(&query.skip, "", &id),
+        later: href(&skip, "", &id),
+        ctx,
+    }))
 }
 
 pub async fn favourites() -> Redirect {
@@ -3179,8 +3389,13 @@ pub async fn status_form(
     if !auth::csrf_ok(&headers, Some(&form.csrf)) {
         return Ok(StatusCode::FORBIDDEN.into_response());
     }
+    // One at a time goes on when the item is gone, or became a must that cannot be snoozed.
+    let refused = |status: StatusCode| match form.back.starts_with(ONE) {
+        true => Redirect::to(back(&form.back)).into_response(),
+        false => status.into_response(),
+    };
     let Some((item, _)) = item_for(&state.db, &id, &user.id).await? else {
-        return Ok(StatusCode::NOT_FOUND.into_response());
+        return Ok(refused(StatusCode::NOT_FOUND));
     };
     let Ok(reason) = wanted(form.status, form.reason) else {
         return Ok(StatusCode::UNPROCESSABLE_ENTITY.into_response());
@@ -3191,7 +3406,7 @@ pub async fn status_form(
     let now = state.clock.now();
     let mut tx = db::write(&state.db).await?;
     let Ok(changed) = answer(&mut tx, &item, &user.id, reason, form.undo, now).await? else {
-        return Ok(StatusCode::UNPROCESSABLE_ENTITY.into_response());
+        return Ok(refused(StatusCode::UNPROCESSABLE_ENTITY));
     };
     if let Some(note) = new_note {
         set_note(&mut *tx, &item.id, &user.id, note, now).await?;
@@ -3330,10 +3545,13 @@ pub struct NoteForm {
     csrf: String,
     #[serde(default)]
     note: String,
+    /// From Skip, in One at a time: the next item.
+    later: Option<String>,
 }
 
-/// The item page's note form; saving it empty clears the note. htmx, saving as I type, gets a 204:
-/// nothing to swap in, and not to be taken for the login page a redirect would lead to.
+/// The note form of the item page and of One at a time; saving it empty clears the note. htmx, saving
+/// as I type, gets a 204: nothing to swap in, and not to be taken for the login page a redirect
+/// would lead to.
 pub async fn note_form(
     State(state): State<AppState>,
     user: User,
@@ -3344,8 +3562,13 @@ pub async fn note_form(
     if !auth::csrf_ok(&headers, Some(&form.csrf)) {
         return Ok(StatusCode::FORBIDDEN.into_response());
     }
+    let next = form.later.map(|later| Redirect::to(back(&later)));
     let Some((item, _)) = item_for(&state.db, &id, &user.id).await? else {
-        return Ok(StatusCode::NOT_FOUND.into_response());
+        // One at a time goes on when the item is gone.
+        return Ok(next.map_or(
+            StatusCode::NOT_FOUND.into_response(),
+            Redirect::into_response,
+        ));
     };
     let Ok(note) = note(form.note) else {
         return Ok(StatusCode::UNPROCESSABLE_ENTITY.into_response());
@@ -3354,7 +3577,8 @@ pub async fn note_form(
     if headers.contains_key("hx-request") {
         return Ok(StatusCode::NO_CONTENT.into_response());
     }
-    Ok(Redirect::to(&format!("/items/{}", item.id)).into_response())
+    let next = next.unwrap_or_else(|| Redirect::to(&format!("/items/{}", item.id)));
+    Ok(next.into_response())
 }
 
 #[derive(Deserialize)]

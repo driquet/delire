@@ -1,0 +1,71 @@
+{% extends "base.html" %}
+{% import "_icons.html" as icons %}
+{% block title %}{% if let Some(card) = card %}{{ card.item.title }}{% else %}{{ ctx.t("one-title") }}{% endif %}{% endblock %}
+{% block content %}
+<div class="one">
+  <div class="one-head">
+    <p class="back"><a href="{{ queue }}">{{ ctx.t("one-leave") }}</a></p>
+    {% if card.is_some() %}<p>{{ left }}</p>{% endif %}
+  </div>
+  {#- The heading's description, as the heading takes the focus on each page. -#}
+  {% if let Some(p) = previous %}
+  <div class="notice previous">
+    <p id="previous">{{ p.text }}</p>
+    {% if let Some(href) = p.href %}
+    {% if p.archived %}
+    <form method="post" action="/items/{{ p.id }}/status">
+      <input type="hidden" name="csrf" value="{{ ctx.csrf }}">
+      <input type="hidden" name="back" value="{{ href }}">
+      <input type="hidden" name="undo" value="true">
+      <button name="status" value="unread">{{ ctx.t("item-undo") }}</button>
+    </form>
+    {% else %}
+    <a class="button" href="{{ href }}">{{ ctx.t("one-back") }}</a>
+    {% endif %}
+    {% endif %}
+  </div>
+  {% endif %}
+  {% if let Some(card) = card %}
+  {% let id = card.item.id.as_str() %}
+  {% let detail = true %}
+  {% let last_call = false %}
+  <article class="panel item">
+    <div class="item-head">
+      {% include "_meta.html" %}
+      <h1 tabindex="-1" autofocus{% if previous.is_some() %} aria-describedby="previous"{% endif %}><a href="/items/{{ id }}">{{ card.item.title }}</a></h1>
+      {% if card.item.thumbnail %}<img class="thumb" src="/api/v1/items/{{ id }}/thumbnail" alt="" width="72" height="72">{% endif %}
+    </div>
+    <div class="item-open">
+      <a class="button primary" href="{{ card.item.url }}" target="_blank" rel="noopener noreferrer" data-open>{{ ctx.t("item-open") }}{% call icons::external() %}{% endcall %}</a>
+      {% let favourite = card.favourite %}
+      {% let back = here %}
+      {% include "_star.html" %}
+      {% let back = later %}
+      {% include "_snooze.html" %}
+    </div>
+    {% include "_item_text.html" %}
+  </article>
+  <div class="panel my-note">
+    {% include "_note.html" %}
+  </div>
+  {#- Each button keeps what is typed in the note. -#}
+  <form class="panel feedback" id="feedback-form" method="post" action="/items/{{ id }}/status" tabindex="-1">
+    <input type="hidden" name="csrf" value="{{ ctx.csrf }}">
+    <input type="hidden" name="back" value="{{ next }}">
+    <input type="hidden" name="status" value="archived">
+    <div class="form-actions">
+      <button class="next" formaction="/items/{{ id }}/note" name="later" value="{{ later }}">{{ ctx.t("one-skip") }}</button>
+      <button name="reason" value="not_interesting">{{ ctx.t("item-not-interesting") }}</button>
+      <button class="primary done" name="reason" value="read">{{ ctx.t("item-done") }}</button>
+    </div>
+  </form>
+  {% else %}
+  <div class="empty">
+    <h1 tabindex="-1" autofocus{% if previous.is_some() %} aria-describedby="previous"{% endif %}>{{ ctx.t("one-end") }}</h1>
+  </div>
+  {% endif %}
+</div>
+{#- Shown by app.js, as in base.html. -#}
+<p class="one-foot"><button type="button" popovertarget="shortcuts" hidden>{{ ctx.t("shortcuts-title") }}</button></p>
+{% include "_shortcuts.html" %}
+{% endblock %}

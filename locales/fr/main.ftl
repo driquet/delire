@@ -332,6 +332,17 @@ tags-items = { $n ->
 pick-title = Choisis pour moi
 random = Surprends-moi
 random-title = Un non-lu au hasard
+one-title = Un par un
+one-leave = Retour à la file
+one-left = { $n ->
+    [one] 1 restant
+   *[other] { $n } restants
+}
+one-archived = Archivé : { $title }
+one-kept = Toujours non lu : { $title }
+one-back = Y revenir
+one-skip = Passer
+one-end = C’était le dernier.
 search-options = Filtres
 nav-admin = Administration
 admin-title = Administration

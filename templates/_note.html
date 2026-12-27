@@ -1,0 +1,6 @@
+{#- My note, sent by #feedback-form. It also saves as I type (app.js shows how that went): one request at
+    a time, then the latest text, so an older one never lands last. No answer is swapped in. -#}
+<label>{{ ctx.t("note-title") }}
+  <textarea name="note" form="feedback-form" rows="3" maxlength="2000" placeholder="{{ ctx.t("note-placeholder") }}" hx-post="/items/{{ id }}/note" hx-trigger="input delay:800ms, change, save" hx-sync="this:queue last" hx-swap="none" hx-request='{"timeout": 15000}'>{% if let Some(note) = card.note %}{{ note }}{% endif %}</textarea>
+</label>
+<p class="note-state" role="status" data-saving="{{ ctx.t("note-saving") }}" data-saved="{{ ctx.t("note-saved") }}" data-failed="{{ ctx.t("note-failed") }}"></p>

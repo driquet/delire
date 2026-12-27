@@ -79,18 +79,7 @@
     </nav>
     {% endif %}
   </div>
-  <div id="shortcuts" class="panel help-popover" popover role="dialog" aria-labelledby="shortcuts-heading" tabindex="-1" autofocus>
-    <h2 id="shortcuts-heading">{{ ctx.t("shortcuts-title") }}</h2>
-    <dl>
-      <dt><kbd>j</kbd>, <kbd>k</kbd></dt><dd>{{ ctx.t("shortcuts-move") }}</dd>
-      <dt><kbd>o</kbd></dt><dd>{{ ctx.t("shortcuts-open") }}</dd>
-      <dt><kbd>d</kbd></dt><dd>{{ ctx.t("shortcuts-done") }}</dd>
-      <dt><kbd>s</kbd></dt><dd>{{ ctx.t("shortcuts-snooze") }}</dd>
-      <dt><kbd>f</kbd></dt><dd>{{ ctx.t("shortcuts-favourite") }}</dd>
-      <dt><kbd>/</kbd></dt><dd>{{ ctx.t("shortcuts-search") }}</dd>
-      <dt><kbd>?</kbd></dt><dd>{{ ctx.t("shortcuts-help") }}</dd>
-    </dl>
-  </div>
+  {% include "_shortcuts.html" %}
   {% endif %}
 </body>
 </html>

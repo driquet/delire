@@ -99,6 +99,10 @@ _Avoid_: Pause, vacation mode, snooze all
 The items of a member's queue that expire in less than 3 days, on one page where they snooze each or archive it as not interesting, or all at once.
 _Avoid_: Expiring soon, triage, inbox
 
+**One at a time**:
+A mode that goes through the unread items of a search, each alone on its page; answering one, or skipping it, brings the next. Not a layout.
+_Avoid_: Focus (another feature), triage, reader
+
 **Favourite**:
 A member's star on an item, whatever its status: worth keeping, more than merely read. Visible to every member.
 _Avoid_: Like, bookmark, rating

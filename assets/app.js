@@ -166,7 +166,7 @@ if (grid) {
 
 // My note saves as I type (the hx- attributes of its field). Here: how that went, and never losing
 // text. Only a 204 is a save: a lost session answers with the login page.
-const note = document.querySelector(".feedback textarea[name=note]");
+const note = document.querySelector("textarea[name=note]");
 if (note) {
   const state = document.querySelector(".note-state");
   let unsaved = false;
@@ -197,18 +197,20 @@ if (note) {
     const button = held;
     held = null;
     // After a failure the page stays, with the text; the same button then sends it itself.
-    if (saved && button) note.form.requestSubmit(button);
+    if (saved && button) button.form.requestSubmit(button);
   });
-  note.form.addEventListener("submit", (event) => {
+  document.addEventListener("submit", (event) => {
+    if (event.defaultPrevented) return; // htmx sends it.
     if (event.submitter?.matches(".save-note")) {
       event.preventDefault();
       unsaved = true;
       htmx.trigger(note, "save");
     } else if (sent !== null) {
       // Done and Move send the note too: they wait their turn, or the older text could land after it.
+      // Snooze and the star do not send it, but would leave before it is saved.
       event.preventDefault();
       held = event.submitter;
-    } else {
+    } else if (event.target === note.form) {
       unsaved = false;
     }
   });
@@ -231,6 +233,9 @@ if (shortcuts) {
     d: ".done, #feedback-form button:is([value=read], [value=unread])",
     s: ".countdown button",
     f: ".star button",
+    // One at a time: Skip, and back to the item before.
+    j: ".next",
+    k: ".previous :is(button, a)",
   };
   let last = null; // The card j and k go on from.
   const focus = (card) => {
@@ -256,8 +261,8 @@ if (shortcuts) {
     const { key } = event;
     if (event.ctrlKey || event.metaKey || event.altKey) return;
     if (event.target.closest("input, select, textarea") || document.querySelector(":popover-open, .menu[open]")) return;
-    if (key === "j" || key === "k") {
-      const cards = [...document.querySelectorAll(".card")];
+    const cards = [...document.querySelectorAll(".card")];
+    if (cards.length && (key === "j" || key === "k")) {
       focus(cards[cards.indexOf(last) + (key === "j" ? 1 : -1)]);
     } else if (event.repeat) {
       // A key held down must not go through the whole list.
@@ -272,7 +277,7 @@ if (shortcuts) {
     } else if (Object.hasOwn(clicks, key)) {
       // On a list, only the card whose focus shows.
       const card = document.querySelector(".card:has(:focus-visible)");
-      const button = (card ?? document.querySelector("main:has(> .item)"))?.querySelector(clicks[key]);
+      const button = (card ?? document.querySelector("main:has(> :is(.item, .one))"))?.querySelector(clicks[key]);
       if (!button?.checkVisibility({ visibilityProperty: true })) return;
       focus(card); // The button may be about to go.
       button.click();

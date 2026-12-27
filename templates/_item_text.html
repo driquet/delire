@@ -1,0 +1,13 @@
+{% if let Some(why) = card.item.why %}
+<h2>{{ why_by }}</h2>
+<p class="why">{{ why }}</p>
+{% endif %}
+{% if let Some(summary) = card.item.summary %}
+<h2>{{ ctx.t("field-summary") }}</h2>
+<p class="summary">{{ summary }}</p>
+{% endif %}
+{% if !card.tags.is_empty() %}
+<ul class="tags small">
+  {% for (tag, href) in card.tags %}<li><a href="{{ href }}">{{ tag }}</a></li>{% endfor %}
+</ul>
+{% endif %}
