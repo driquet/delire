@@ -9558,6 +9558,21 @@ async fn my_statistics_tell_what_came_in_and_what_became_of_it() {
     assert!(body.contains("without a length: 2 of those that came in, 1 of those read."));
     assert!(!body.contains("At least 3 times"));
 
+    // Mine only, and the periods one click away: the month is the one shown.
+    assert!(body.contains("<h1 class=\"page-title\">My statistics</h1>"));
+    let current = |body: &str| {
+        let (_, rest) = body.split_once(r#"" aria-current="page">Last "#)?;
+        Some(rest.split_once('<')?.0.to_owned())
+    };
+    assert_eq!(current(&body).as_deref(), Some("month"));
+    for period in ["quarter", "year"] {
+        let (before, _) = body.split_once(&format!(">Last {period}<")).unwrap();
+        let (_, link) = before.rsplit_once("href=\"").unwrap();
+        let body = alice.get(link.trim_end_matches('"')).await.body;
+        assert_eq!(current(&body).as_deref(), Some(period));
+        assert_eq!(row(&body, "Blogs"), "2 30 min 1 20 min 0 0 0");
+    }
+
     // The day it expired; the snoozed one does later.
     let on = |n: i64| {
         let day = day(&state, n);
@@ -9565,6 +9580,7 @@ async fn my_statistics_tell_what_came_in_and_what_became_of_it() {
     };
     let (expired, today) = (on(-1), on(0));
     let body = alice.get(&expired).await.body;
+    assert_eq!(current(&body), None);
     assert_eq!(row(&body, "All lists"), "0 0 min 0 0 min 0 1 1");
     assert_eq!(stats_row(&body, "Blogs"), None);
     assert!(alice.get(&today).await.body.contains("Nothing came in"));

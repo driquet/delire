@@ -644,6 +644,17 @@ guide-feeds-list = Votre liste
 guide-feeds-out = Lecteur de flux
 
 stats-title = Statistiques
+stats-mine = Mes statistiques
+stats-mine-text = Vous seulement : ce qui est arrivé dans votre file, et ce que vous en avez fait. Pour tous les membres d’une liste ensemble, ouvrez la page de la liste.
+stats-period = Période
+stats-last-month = Dernier mois
+stats-last-quarter = Dernier trimestre
+stats-last-year = Dernière année
+stats-days = Du { $from } au { $to }
+stats-choose = Choisir les jours
+stats-i-read = J’ai lu
+stats-how = Comment les éléments comptent
+stats-hint-bars = La première barre est ce qui est arrivé, la seconde ce qui a quitté votre file. Ce que vous avez lu a pu arriver avant cette période.
 stats-from = Du
 stats-to = Au
 stats-show = Afficher

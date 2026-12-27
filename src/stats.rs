@@ -166,14 +166,14 @@ pub async fn get_list_stats(
     Ok(Json(stats).into_response())
 }
 
-/// The first day of the month that ends on `to`, included.
-fn month_before(to: Date) -> Date {
-    to.saturating_add(1.day()).saturating_sub(1.month())
+/// The first day of the `months` that end on `to`, included.
+fn months_before(to: Date, months: i64) -> Date {
+    to.saturating_add(1.day()).saturating_sub(months.months())
 }
 
 /// The first day of the last month for `user`, and when it starts.
 pub(crate) fn last_month(user: &User, now: Timestamp) -> anyhow::Result<(Date, Timestamp)> {
-    let from = month_before(now.to_zoned_datetime(user.zone()).date());
+    let from = months_before(now.to_zoned_datetime(user.zone()).date(), 1);
     Ok((from, from.to_zoned_datetime(user.zone())?.timestamp()))
 }
 
@@ -229,15 +229,43 @@ impl Tally {
         self.outcomes.add(outcome, came_in, favourite);
     }
 
+    /// How many left my queue.
+    fn went_out(&self) -> i64 {
+        self.outcomes.read + self.outcomes.not_interesting + self.outcomes.expired
+    }
+
     fn is_empty(&self) -> bool {
+        self.came_in + self.went_out() == 0
+    }
+
+    /// The parts of the bar of what left my queue: a class, where it starts and how wide it is, in
+    /// percents of `scale` items.
+    fn parts(&self, scale: i64) -> Vec<(&'static str, f64, f64)> {
         let out = &self.outcomes;
-        self.came_in + out.read + out.not_interesting + out.expired == 0
+        let mut start = 0;
+        [
+            (Reason::Read, out.read),
+            (Reason::NotInteresting, out.not_interesting),
+            (Reason::Expired, out.expired),
+        ]
+        .into_iter()
+        .filter(|(_, n)| *n > 0)
+        .map(|(reason, n)| {
+            let part = (reason.key(), percent(start, scale), percent(n, scale));
+            start += n;
+            part
+        })
+        .collect()
     }
 
     /// Whether far more came in than I read.
     fn far_more(&self) -> bool {
         self.came_in >= MANY && self.came_in >= FAR_MORE * self.outcomes.read
     }
+}
+
+fn percent(n: i64, scale: i64) -> f64 {
+    n as f64 * 100.0 / scale.max(1) as f64
 }
 
 /// An item of one of my lists.
@@ -329,21 +357,48 @@ impl PeriodQuery {
         };
         let start = |day: Date| Some(day.to_zoned_datetime(user.zone()).ok()?.timestamp());
         let to = day(&self.to, now.to_zoned_datetime(user.zone()).date())?;
-        let from = day(&self.from, month_before(to))?;
+        let from = day(&self.from, months_before(to, 1))?;
         let bounds = start(from)?..start(to.tomorrow().ok()?)?;
         (from <= to).then_some((from, to, bounds))
     }
 }
 
+/// The periods one click away, up to today: a message and how many months.
+const SHORTCUTS: [(&str, i64); 3] = [
+    ("stats-last-month", 1),
+    ("stats-last-quarter", 3),
+    ("stats-last-year", 12),
+];
+
 #[derive(Template)]
 #[template(path = "stats.html")]
 struct StatsPage {
     ctx: Ctx,
+    /// A message, the first day, and whether it is the period shown.
+    shortcuts: [(&'static str, String, bool); 3],
     /// As typed if refused.
     from: String,
     to: String,
     /// None if the period was refused.
     stats: Option<(Tally, Vec<(String, Tally)>)>,
+}
+
+impl StatsPage {
+    /// Whether the days are not those of a shortcut.
+    fn other_days(&self) -> bool {
+        !self.shortcuts.iter().any(|s| s.2)
+    }
+}
+
+/// How many items the widest bar stands for: the same for all, so that they compare.
+fn scale(total: &Tally, lists: &[(String, Tally)]) -> i64 {
+    lists
+        .iter()
+        .map(|(_, tally)| tally)
+        .chain([total])
+        .map(|t| t.came_in.max(t.went_out()))
+        .max()
+        .unwrap_or(0)
 }
 
 /// My statistics, for a period.
@@ -354,10 +409,18 @@ pub async fn page(
     Query(query): Query<PeriodQuery>,
 ) -> Result {
     let now = state.clock.now();
-    let Some((from, to, bounds)) = query.period(&user, now) else {
+    let period = query.period(&user, now);
+    let today = now.to_zoned_datetime(user.zone()).date();
+    let shortcuts = SHORTCUTS.map(|(key, months)| {
+        let first = months_before(today, months);
+        let shown = matches!(&period, Some((from, to, _)) if (*from, *to) == (first, today));
+        (key, first.to_string(), shown)
+    });
+    let Some((from, to, bounds)) = period else {
         let PeriodQuery { from, to } = query;
         let page = StatsPage {
             ctx,
+            shortcuts,
             from,
             to,
             stats: None,
@@ -366,6 +429,7 @@ pub async fn page(
     };
     Ok(render(StatsPage {
         ctx,
+        shortcuts,
         from: from.to_string(),
         to: to.to_string(),
         stats: Some(mine(&state.db, &user.id, &bounds, now).await?),

@@ -1,44 +1,64 @@
 {% extends "base.html" %}
-{% block title %}{{ ctx.t("stats-title") }}{% endblock %}
+{% block title %}{{ ctx.t("stats-mine") }}{% endblock %}
+{#- The numbers beside say the same. -#}
+{% macro bars(t, scale) %}<svg class="bars" aria-hidden="true"><rect class="in" width="{{ crate::stats::percent(*t.came_in, *scale) }}%" height="8" rx="2"/>{% for (class, x, width) in t.parts(*scale) %}<rect class="{{ class }}" x="{{ x }}%" y="11" width="{{ width }}%" height="8" rx="2"/>{% endfor %}</svg>{% endmacro %}
 {% macro cells(ctx, t) %}<td>{{ t.came_in }}<small>{{ t.came_in_length.text(ctx) }}</small></td><td>{{ t.outcomes.read }}<small>{{ t.read_length.text(ctx) }}</small></td><td>{{ t.outcomes.not_interesting }}</td><td>{{ t.outcomes.expired }}</td><td>{{ t.outcomes.favourite }}</td>{% endmacro %}
 {% block content %}
-<h1 class="page-title">{{ ctx.t("stats-title") }}</h1>
+<h1 class="page-title">{{ ctx.t("stats-mine") }}</h1>
+<p class="lede">{{ ctx.t("stats-mine-text") }}</p>
+<nav class="tabs" aria-label="{{ ctx.t("stats-period") }}">
+  {% for (key, from, shown) in shortcuts %}
+  <a href="/stats?from={{ from }}"{% if *shown %} aria-current="page"{% endif %}>{{ ctx.t(key) }}</a>
+  {% endfor %}
+</nav>
 {% if stats.is_none() %}<p class="error" role="alert">{{ ctx.t("error-period") }}</p>{% endif %}
 <section class="panel">
-  <form method="get" action="/stats">
-    <div class="field-grid">
-      <label>{{ ctx.t("stats-from") }}
-        <input name="from" type="date" value="{{ from }}" placeholder="YYYY-MM-DD">
-      </label>
-      <label>{{ ctx.t("stats-to") }}
-        <input name="to" type="date" value="{{ to }}" placeholder="YYYY-MM-DD">
-      </label>
-    </div>
-    <div class="form-actions"><button class="primary" type="submit">{{ ctx.t("stats-show") }}</button></div>
-  </form>
+  <details class="fold"{% if self.other_days() %} open{% endif %}>
+    <summary>{% if stats.is_some() %}{{ ctx.lang.t_args("stats-days", [("from", from.as_str()), ("to", to.as_str())]) }}{% else %}{{ ctx.t("stats-choose") }}{% endif %}</summary>
+    <form method="get" action="/stats">
+      <div class="field-grid">
+        <label>{{ ctx.t("stats-from") }}
+          <input name="from" type="date" value="{{ from }}" placeholder="YYYY-MM-DD">
+        </label>
+        <label>{{ ctx.t("stats-to") }}
+          <input name="to" type="date" value="{{ to }}" placeholder="YYYY-MM-DD">
+        </label>
+      </div>
+      <div class="form-actions"><button class="primary" type="submit">{{ ctx.t("stats-show") }}</button></div>
+    </form>
+  </details>
 </section>
 {% if let Some((total, lists)) = stats %}
 {% if lists.is_empty() %}
 <p class="empty">{{ ctx.t("stats-empty") }}</p>
 {% else %}
+{% let scale = crate::stats::scale(total, lists) %}
 <section class="panel">
+  <dl class="figures">
+    <div class="read"><dt>{{ ctx.t("stats-i-read") }}</dt><dd>{{ total.outcomes.read }}<small>{{ total.read_length.text(ctx) }}</small></dd></div>
+    <div><dt>{{ ctx.t("stats-in") }}</dt><dd>{{ total.came_in }}<small>{{ total.came_in_length.text(ctx) }}</small></dd></div>
+  </dl>
   <table class="stats mine">
-    <thead><tr><th scope="col">{{ ctx.t("field-list") }}</th><th scope="col">{{ ctx.t("stats-in") }}</th><th scope="col">{{ ctx.t("reason-read") }}</th><th scope="col">{{ ctx.t("reason-not-interesting") }}</th><th scope="col">{{ ctx.t("reason-expired") }}</th><th scope="col">{{ ctx.t("nav-favourites") }}</th></tr></thead>
+    <thead><tr><th scope="col">{{ ctx.t("field-list") }}</th><th scope="col"><i class="in" aria-hidden="true"></i>{{ ctx.t("stats-in") }}</th><th scope="col"><i class="reason-read" aria-hidden="true"></i>{{ ctx.t("reason-read") }}</th><th scope="col"><i class="reason-not-interesting" aria-hidden="true"></i>{{ ctx.t("reason-not-interesting") }}</th><th scope="col"><i class="reason-expired" aria-hidden="true"></i>{{ ctx.t("reason-expired") }}</th><th scope="col">{{ ctx.t("nav-favourites") }}</th></tr></thead>
     <tbody>
-      <tr class="total"><th scope="row">{{ ctx.t("lists-all") }}</th>{% call cells(ctx, total) %}{% endcall %}</tr>
+      <tr class="total"><th scope="row">{{ ctx.t("lists-all") }}{% call bars(total, scale) %}{% endcall %}</th>{% call cells(ctx, total) %}{% endcall %}</tr>
       {% for (name, t) in lists %}
-      <tr><th scope="row">{{ name }}{% if t.far_more() %}<small>{{ ctx.t("stats-far-more") }}</small>{% endif %}</th>{% call cells(ctx, t) %}{% endcall %}</tr>
+      <tr><th scope="row">{{ name }}{% if t.far_more() %}<small>{{ ctx.t("stats-far-more") }}</small>{% endif %}{% call bars(t, scale) %}{% endcall %}</th>{% call cells(ctx, t) %}{% endcall %}</tr>
       {% endfor %}
     </tbody>
   </table>
   {% if total.came_in_length.unknown + total.read_length.unknown > 0 %}
   <p>{{ ctx.lang.t_args("stats-unknown", [("in", total.came_in_length.unknown.to_string().as_str()), ("read", total.read_length.unknown.to_string().as_str())]) }}</p>
   {% endif %}
-  <ul class="hint">
-    <li>{{ ctx.t("stats-hint-now") }}</li>
-    <li>{{ ctx.t("stats-hint-links") }}</li>
-    <li>{{ ctx.t("stats-hint-favourites") }}</li>
-  </ul>
+  <details class="fold">
+    <summary>{{ ctx.t("stats-how") }}</summary>
+    <ul class="hint">
+      <li>{{ ctx.t("stats-hint-bars") }}</li>
+      <li>{{ ctx.t("stats-hint-now") }}</li>
+      <li>{{ ctx.t("stats-hint-links") }}</li>
+      <li>{{ ctx.t("stats-hint-favourites") }}</li>
+    </ul>
+  </details>
 </section>
 {% endif %}
 {% endif %}

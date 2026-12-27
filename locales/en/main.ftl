@@ -623,6 +623,17 @@ guide-feeds-list = Your list
 guide-feeds-out = Feed reader
 
 stats-title = Statistics
+stats-mine = My statistics
+stats-mine-text = Only about you: what came into your queue, and what you did with it. For all the members of a list together, open the list’s page.
+stats-period = Period
+stats-last-month = Last month
+stats-last-quarter = Last quarter
+stats-last-year = Last year
+stats-days = From { $from } to { $to }
+stats-choose = Choose the days
+stats-i-read = I read
+stats-how = How items count
+stats-hint-bars = The first bar is what came in, the second what left your queue. What you read may have come in before this period.
 stats-from = From
 stats-to = To
 stats-show = Show

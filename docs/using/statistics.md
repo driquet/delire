@@ -4,11 +4,13 @@ What came in, and what became of it. délire only tells you: it never changes a 
 
 ## My statistics
 
-**Statistics**, at the bottom of the sidebar, covers the last month, or the days you choose, in your time zone. It gives, over all your lists and then for each:
+**My statistics**, at the bottom of the sidebar, is only about you. It covers the last month, quarter or year up to today, or the days you choose, in your time zone. It gives, over all your lists and then for each:
 
 - **Came in**: the items added, and how long they take together
 - **Read**: those you marked Done, and how long they take
 - **Not for me**, **Expired** and **Favourites**
+
+Under each list, the first bar is what came in, the second what left your queue: read, not for me and expired. When the first is longer, your queue grows. What you read may have come in before the period.
 
 **At least 3 times as many came in as I read** shows on such a list, from 10 items in.
 

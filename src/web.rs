@@ -135,7 +135,7 @@ impl Ctx {
             "browse" => "browse-title",
             "lists" => "lists-title",
             "tags" => "tags-title",
-            "stats" => "stats-title",
+            "stats" => "stats-mine",
             "settings" => "settings-title",
             "admin" => "admin-title",
             "about" => "about-title",
