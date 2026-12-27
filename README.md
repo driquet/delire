@@ -9,7 +9,7 @@ You save more links than you will ever read. In délire, each one has an importa
 ## Try it
 
 ```sh
-docker run --rm -p 127.0.0.1:8080:8080 -e DELIRE_PUBLIC_URL=http://127.0.0.1:8080 ghcr.io/driquet/delire:0.2
+docker run --rm -p 127.0.0.1:8080:8080 -e DELIRE_PUBLIC_URL=http://127.0.0.1:8080 ghcr.io/driquet/delire:0.3
 ```
 
 Open <http://127.0.0.1:8080> and create the first account. Everything is forgotten when you stop it with Ctrl+C. For an instance to keep, install it [with Docker](https://driquet.github.io/delire/installation/docker/) or as a [binary](https://driquet.github.io/delire/installation/binary/).
@@ -22,7 +22,7 @@ délire is an alpha: young, and likely to change. Back up before each update, an
 - **Fits the time you have.** Say you have 20 minutes, and it picks what you can read in them.
 - **Waits while you are away.** Take a reading break, and your deadlines move with it.
 - **Shares lists.** Each member has their own queue, favourites and notes.
-- **Takes links from anywhere**: a bookmarklet, Android's share sheet, RSS feeds, a REST API.
+- **Takes links from anywhere**: a bookmarklet, Android's share sheet, RSS feeds, a bookmarks file, a REST API.
 - **Works with agents, never needs one.** There is no AI in délire itself.
 - **Is easy to host**: one binary or one container, and one SQLite file. In English and French.
 
