@@ -47,6 +47,26 @@ curl -G -H "Authorization: Bearer $DELIRE_TOKEN" \
 
 To follow a list, keep the `X-As-Of` header of each answer and pass it as `updated_since` the next time. An item may come back twice; none is missed.
 
+## Statistics of a list
+
+What became of its items since a moment, by importance, for [all its members together](../using/statistics.md#a-lists-statistics):
+
+```sh
+curl -H "Authorization: Bearer $DELIRE_TOKEN" \
+  "$DELIRE_URL/api/v1/lists/$LIST_ID/stats?since=2027-01-01T00:00:00Z"
+```
+
+```json
+[
+  {"importance": "must", "read": 3, "not_interesting": 0, "expired": 0, "favourite": 1},
+  {"importance": "high", "read": 2, "not_interesting": 0, "expired": 2, "favourite": 0},
+  {"importance": "normal", "read": 4, "not_interesting": 1, "expired": 3, "favourite": 1},
+  {"importance": "low", "read": 5, "not_interesting": 1, "expired": 9, "favourite": 3}
+]
+```
+
+Without `since`, everything counts.
+
 ## Archive an item
 
 ```sh

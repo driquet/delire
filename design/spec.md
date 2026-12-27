@@ -175,6 +175,20 @@ An item belongs to one list, so a link in three of my lists is three items, with
 - A copy added after I archived the link is unread, like any new item.
 - **The API, MCP, Atom feeds and the export work with items**: they do not group, and a status or star set through the API is that of one item.
 
+### 2.11 Statistics
+
+What came in and what became of it, worked out from the dates and statuses already stored. These are facts: délire decides nothing from them ([ADR 0002](adr/0002-no-curation-logic-on-the-server.md)).
+
+- **An item counts by where it stands now**, on the day of its last change: archived as read or not interesting at `archived_at`, expired at the member's deadline, snoozes and breaks counted (§2.4). One unarchived since is neither read nor expired; past statuses are not kept.
+- **A star has no date**: a favourite counts when its item is otherwise counted in the period, as in or out.
+- An item counts in the list it is in now. One deleted, or on a list I left, counts nowhere.
+- **Mine** (`/stats`): for whole days in my timezone, the month up to today by default. What came in and what I read, in items and in minutes; not interesting, expired, favourites. Over all my lists, then for each list that has any.
+  - An item came in when it was added, or when I joined the list if later. One that had expired by then was never in my queue and does not count. On a list I made, older items were imported or moved in, and keep their own dates.
+  - Over all lists, a link counts once (§2.10): read if a copy is, else not interesting if a copy is, else expired with its last copy. A list counts its own items, so together they can exceed the total.
+  - Items without a length are left out of the hours; the page says how many.
+  - "At least 3 times as many came in as I read" shows on a list from 10 items in.
+- **A list's** (its General tab, for every member; `GET /lists/{id}/stats`): by importance, what became of its items for all its members, over the last month on the page and from `since` in the API. Each item has one **outcome**, whatever the number of members: read if any member read it, else not interesting if any said so, else expired once it is for all. It counts if a member read it (or said so) in the period, or if the last member's deadline is in it. Favourites are counted apart: starred by any member, among these items and those added in the period.
+
 ## 3. Data model
 
 SQLite, WAL mode. IDs are ULIDs (text) unless noted. Timestamps are UTC, RFC 3339 text. Schema changes ship as embedded migrations run on start. The SQL stays plain enough to port to another database later (§10).
@@ -270,6 +284,7 @@ Under `/api/v1`, JSON. Accepts a bearer token or a web session (with CSRF). A to
 | GET / PATCH / DELETE | `/lists/{id}` | viewer / owner / owner | One list; rename, description, icon, TTLs; delete. `icon` is one of the names in the OpenAPI document, or null; another is refused (422) |
 | GET / POST | `/lists/{id}/members` | viewer / owner | Members and permissions; add by `{"email", "permission"}` (default `viewer`). Each has a `user_id`, and an `email` that is null unless I own the list |
 | PATCH / DELETE | `/lists/{id}/members/{user_id}` | owner (DELETE self: any member) | Change a permission; remove, or leave for my own id. The last owner can be neither demoted nor removed (409) |
+| GET | `/lists/{id}/stats` | viewer | What became of the items, by importance, for all members (§2.11): `read`, `not_interesting`, `expired`, `favourite`; `since` (RFC 3339) for what happened from then on |
 | GET / POST | `/lists/{id}/sources` | owner | Feeds délire reads into the list (§2.9); add one by `{"url", "importance", "tags"}`. 409 if the list has it, 422 if no feed is found there |
 | PATCH / DELETE | `/lists/{id}/sources/{source_id}` | owner | Importance and tags of its next items; remove, keeping its items |
 | GET | `/lists/{id}/items` | viewer | `q` (search syntax, §6), `updated_since`, `sort=score\|importance\|date\|archived\|expires`; `include=states` adds every member's status, favourite and note |
@@ -337,7 +352,7 @@ The `add_item` description says `created: false` (the API's 200) means the URL i
 
 Server-rendered HTML (Askama) with htmx, mobile-first, installable as a PWA. All assets embedded, no build step, no CDN. Light and dark themes following the system. English and French via Fluent files; language from the user's setting, else `Accept-Language`.
 
-**Navigation**: a sidebar on wide screens: Unread, Favourites, Archive, Browse; then **My lists** (those I own) with a link to manage lists, and **Shared lists** (I am viewer or editor; hidden when there are none), each list with its icon, if it has one (once a list has one, the others leave its place empty, so names line up), and its unread count (a click shows Unread for that list, titled with the list's name); then Tags. On phones, a top bar with the page title and a menu button that opens the same sidebar (a `<details>` element, no script). **Account menu**: in the top right corner, on phones too, a round button with the initial of my display name opens a menu (a popover, no script): my display name and email, Settings, Admin (admins) and Log out.
+**Navigation**: a sidebar on wide screens: Unread, Favourites, Archive, Browse; then **My lists** (those I own) with a link to manage lists, and **Shared lists** (I am viewer or editor; hidden when there are none), each list with its icon, if it has one (once a list has one, the others leave its place empty, so names line up), and its unread count (a click shows Unread for that list, titled with the list's name); then Tags and My statistics. On phones, a top bar with the page title and a menu button that opens the same sidebar (a `<details>` element, no script). **Account menu**: in the top right corner, on phones too, a round button with the initial of my display name opens a menu (a popover, no script): my display name and email, Settings, Admin (admins) and Log out.
 
 **The logo's pile**: in the sidebar, the logo's cat sleeps on one book up to 10 unread links over all my lists, two up to 30, three above; a link in several lists counts once. During a reading break the cat is gone and the books stay. The logo keeps its size, so nothing moves. The favicon, the app's icons, About and the pages seen before logging in keep one book.
 
@@ -416,13 +431,15 @@ The options have a list select (all my lists, or one, by its id) and a sort sele
 - Any agent through the API or MCP
 - A known URL opens the existing item with "Already in *list*"
 
-**Lists page**: My lists and Shared lists, as in the sidebar; create, rename, set TTLs, edit the description (hint: what the list is for, instructions for curators), choose the icon (a button before the name opens a grid of pictures, or None; saved with the form; it takes the place of the initial on this page, and comes before the name on the list's own page), manage members (add by email, for owners only; permission), leave, delete. A list opens its own page, which links to its queue and has four tabs, each with its own address: **General** (name, description, icon, expiry, Delete), **Members**, **Sources** (owners only) and **Follow**. Members who do not own it read its description and expiry in General. A changed permission applies at once. Removing a member or leaving asks first: their statuses, favourites and notes on the list are deleted. **Sources**: each feed with its address, importance, tags, last check and what went wrong, if anything, and what became of its last 30 items to leave the queue (§2.9); Change (importance and tags) and Remove, which asks first; and a form to add one, which reads the feed at once. Its first entries follow within moments: the page says how many are about to be added. A "!" on the tab says that the last check of a source failed. **Follow**: "Follow this list in a feed reader" makes my feed address (§2.8), shown once; Replace and Remove ask first. A member added by someone else sees a one-time alert on their next visit, linking to the list.
+**Lists page**: My lists and Shared lists, as in the sidebar; create, rename, set TTLs, edit the description (hint: what the list is for, instructions for curators), choose the icon (a button before the name opens a grid of pictures, or None; saved with the form; it takes the place of the initial on this page, and comes before the name on the list's own page), manage members (add by email, for owners only; permission), leave, delete. A list opens its own page, which links to its queue and has four tabs, each with its own address: **General** (name, description, icon, expiry, statistics (§2.11), Delete), **Members**, **Sources** (owners only) and **Follow**. Members who do not own it read its description, expiry and statistics in General. A changed permission applies at once. Removing a member or leaving asks first: their statuses, favourites and notes on the list are deleted. **Sources**: each feed with its address, importance, tags, last check and what went wrong, if anything, and what became of its last 30 items to leave the queue (§2.9); Change (importance and tags) and Remove, which asks first; and a form to add one, which reads the feed at once. Its first entries follow within moments: the page says how many are about to be added. A "!" on the tab says that the last check of a source failed. **Follow**: "Follow this list in a feed reader" makes my feed address (§2.8), shown once; Replace and Remove ask first. A member added by someone else sees a one-time alert on their next visit, linking to the list.
 
 **Log in, sign-up and setup**: the logo, the instance's name and a line on what délire is, above one panel. With both login modes on, SSO comes first, then the password form. Choosing a password there, or in Settings, takes typing it twice. After an error, the email is kept and the focus goes to the field to correct.
 
 **Guide**: one idea per screen, each with a picture, a title and a sentence or two: expiry, add, feedback, lists, sharing, feeds. Each has its own address, `/guide/<name>`, and `/guide` goes to the first. Back, Next and Skip, which goes to Unread; the last one ends with "Add a link", which opens `/add`. A user's first login opens it, however the account was created, unless the login was on its way to another page, such as a shared link; nothing is stored, so that user only has the menu. **Guide** in the account menu opens it again. The times shown are the instance's. No sidebar, and my alerts wait for the next page. The pictures are HTML and CSS, so they follow the theme, palette and language. It needs no JavaScript. Logged out, the login comes back to the screen.
 
 **Tags page**: every tag on items in my lists, in alphabetical order under its first letter, with how many items have it (archived included, a link in several lists once); a click opens Browse on `tag:`. From 20 tags, the 8 most used (on two items at least) come first, and a box narrows the tags while typing (with JavaScript).
+
+**My statistics page**: it says that it is only about me (§2.11). Last month, Last quarter and Last year are one click away, each up to today; the first and last days are in a form folded behind the period. Then what I read and what came in, in large, and a table: all lists, then each list with something to count, in the sidebar's order. Under each name, a bar for what came in and one for what left my queue, split into read, not interesting and expired, all on one scale. How items count is folded below. On phones and small tablets, a list's name goes above its numbers. Days that are not valid are refused, and stay as typed.
 
 **Settings**: three tabs. Preferences: display name, layout (Cards, Dense list or Grid), theme, palette (each shown in its own colours), language, timezone (each with its current UTC offset); reading break (the day I am back; once on, until when, Change and End the break); and a button to download my data (§8). Security: active sessions (named by browser and system, mine first), password (local accounts). Connections: API tokens (name, expiry; secret shown once, with a ready-to-paste MCP configuration and links to the documentation on agents; revoking asks first), bookmarklet. Here and in Administration, times are told from now ("2 hours ago"), exact on hover, and a save is confirmed.
 
@@ -541,13 +558,13 @@ AGPL-3.0-or-later. Under section 7(b), the about page must keep the author attri
 - Sidebar navigation; Unread, Favourites, Archive, Browse with search filters, Tags; PWA with share target, bookmarklet, keyboard shortcuts
 - REST API with OpenAPI, MCP over stdio and HTTP, API tokens
 - Atom feed per list, at a secret address per member
+- Statistics: my reading over a period, and what became of a list's items by importance
 - Sources: remote feeds read into a list every hour, with what became of their items
 - `delire backup`, JSON export and import, bookmarks import
 - English and French
 - Binary, Docker image, docs
 
 **Later**
-- Stats per list (per importance: read, not interesting, expired, favourites), and reading stats for me
 - Import from wallabag and Karakeep JSON
 - Browser extension (Firefox, Chromium) to add the current page
 - MCP OAuth so remote clients connect without a pasted token

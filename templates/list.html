@@ -56,6 +56,21 @@
 </section>
 {% endif %}
 
+{% if let Some((since, stats)) = stats %}
+<section class="panel">
+  <h2>{{ ctx.t("stats-title") }}</h2>
+  <p class="hint">{{ ctx.lang.t_args("list-stats-hint", [("since", since.as_str())]) }}</p>
+  <table class="stats">
+    <thead><tr><th scope="col">{{ ctx.t("field-importance") }}</th><th scope="col">{{ ctx.t("reason-read") }}</th><th scope="col">{{ ctx.t("reason-not-interesting") }}</th><th scope="col">{{ ctx.t("reason-expired") }}</th><th scope="col">{{ ctx.t("nav-favourites") }}</th></tr></thead>
+    <tbody>
+      {% for s in stats %}
+      <tr><th scope="row">{{ ctx.t(s.importance.key()) }}</th><td>{{ s.outcomes.read }}</td><td>{{ s.outcomes.not_interesting }}</td><td>{{ s.outcomes.expired }}</td><td>{{ s.outcomes.favourite }}</td></tr>
+      {% endfor %}
+    </tbody>
+  </table>
+</section>
+{% endif %}
+
 {% if list.owned() %}
 <section class="panel">
   <details class="fold destroy">

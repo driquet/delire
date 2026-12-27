@@ -290,6 +290,8 @@ async fn openapi_lists_endpoints() {
     for method in ["patch", "delete"] {
         assert!(doc["paths"]["/api/v1/lists/{id}/members/{user_id}"][method].is_object());
     }
+    assert!(doc["paths"]["/api/v1/lists/{id}/stats"]["get"].is_object());
+    assert!(schemas["ListStats"].is_object());
     assert!(doc["paths"]["/api/v1/lists/{id}/sources"]["get"].is_object());
     assert!(doc["paths"]["/api/v1/lists/{id}/sources"]["post"].is_object());
     for method in ["patch", "delete"] {
@@ -418,6 +420,7 @@ async fn pages_have_no_inline_styles_or_scripts() {
         "/about",
         "/add",
         "/lists",
+        "/stats",
         &settings,
         &page,
         &edit,
@@ -9457,4 +9460,269 @@ async fn the_import_page_takes_a_file() {
     let res = alice.import_form(&fields).await;
     assert_eq!(res.status, StatusCode::OK);
     assert!(res.body.contains("new list"), "{}", res.body);
+}
+
+/// The cells of the statistics row that starts with `name`, separated by spaces.
+fn stats_row(body: &str, name: &str) -> Option<String> {
+    body.split("<tr").skip(1).find_map(|row| {
+        let row = row.split_once('>')?.1.split("</tr>").next()?;
+        let text: Vec<&str> = row
+            .split('<')
+            .filter_map(|part| part.split_once('>').map_or(Some(part), |(_, t)| Some(t)))
+            .map(str::trim)
+            .filter(|t| !t.is_empty())
+            .collect();
+        (text[0] == name).then(|| text[1..].join(" ").replace('\u{a0}', " "))
+    })
+}
+
+impl Browser {
+    /// Adds an item titled `title` to `list`; returns its id.
+    async fn add_for_stats(&mut self, list: &str, title: &str, more: Value) -> String {
+        let mut item = json!({"url": format!("https://example.org/{title}"), "title": title});
+        item.as_object_mut()
+            .unwrap()
+            .extend(more.as_object().unwrap().clone());
+        let res = self.add_item(list, item).await;
+        assert_eq!(res.status, StatusCode::CREATED, "{}", res.body);
+        id(&res.json())
+    }
+
+    async fn star(&mut self, id: &str) {
+        let uri = format!("/api/v1/items/{id}/favourite");
+        let res = self
+            .json(Method::PUT, &uri, json!({"favourite": true}), true)
+            .await;
+        assert_eq!(res.status, StatusCode::OK);
+    }
+
+    /// The API's statistics of `list`: read, not interesting, expired and favourites, from must to
+    /// low.
+    async fn list_stats(&mut self, list: &str, since: &str) -> Vec<[i64; 4]> {
+        let uri = format!("/api/v1/lists/{list}/stats?since={since}");
+        let res = self.get(&uri).await;
+        assert_eq!(res.status, StatusCode::OK, "{}", res.body);
+        let rows = res.json();
+        let rows = rows.as_array().unwrap();
+        let importances: Vec<&str> = rows
+            .iter()
+            .map(|r| r["importance"].as_str().unwrap())
+            .collect();
+        assert_eq!(importances, ["must", "high", "normal", "low"]);
+        let keys = ["read", "not_interesting", "expired", "favourite"];
+        rows.iter()
+            .map(|r| keys.map(|k| r[k].as_i64().unwrap()))
+            .collect()
+    }
+}
+
+#[tokio::test]
+async fn my_statistics_tell_what_came_in_and_what_became_of_it() {
+    let state = state(Config::default()).await;
+    let app = router(state.clone());
+    let mut alice = setup(&app).await;
+    let papers = alice.create_list(json!({"name": "Papers"})).await;
+    let blogs = alice.create_list(json!({"name": "Blogs"})).await;
+    assert!(alice.get("/stats").await.body.contains("Nothing came in"));
+
+    let low = |minutes: i64| json!({"importance": "low", "read_minutes": minutes});
+    let one = alice
+        .add_for_stats(&papers, "one", json!({"read_minutes": 90}))
+        .await;
+    let two = alice.add_for_stats(&papers, "two", json!({})).await;
+    let gone = alice.add_for_stats(&papers, "gone", low(30)).await;
+    let kept = alice.add_for_stats(&papers, "kept", low(5)).await;
+    let nope = alice.add_for_stats(&papers, "nope", json!({})).await;
+    // In two lists: one read in both, one that expires in one and stays in the other.
+    let both = alice.add_for_stats(&papers, "both", low(20)).await;
+    let again = alice.add_for_stats(&blogs, "both", low(20)).await;
+    alice.add_for_stats(&papers, "stays", low(10)).await;
+    let must = json!({"importance": "must", "read_minutes": 10});
+    alice.add_for_stats(&blogs, "stays", must).await;
+    for id in [&one, &two, &both, &again] {
+        alice.set_status(id, "read").await;
+    }
+    alice.set_status(&nope, "not_interesting").await;
+    alice.star(&gone).await;
+    state.clock.advance(days(4));
+    alice.set_status(&kept, "unread").await;
+    state.clock.advance(days(2));
+
+    let row = |body: &str, name: &str| stats_row(body, name).unwrap_or_default();
+    let body = alice.get("/stats").await.body;
+    assert_eq!(row(&body, "All lists"), "7 2 h 35 min 3 1 h 50 min 1 1 1");
+    assert_eq!(row(&body, "Papers"), "7 2 h 35 min 3 1 h 50 min 1 2 1");
+    assert_eq!(row(&body, "Blogs"), "2 30 min 1 20 min 0 0 0");
+    // Nothing there: not shown.
+    assert_eq!(stats_row(&body, "Reading"), None);
+    assert!(body.contains("without a length: 2 of those that came in, 1 of those read."));
+    assert!(!body.contains("At least 3 times"));
+
+    // Mine only, and the periods one click away: the month is the one shown.
+    assert!(body.contains("<h1 class=\"page-title\">My statistics</h1>"));
+    let current = |body: &str| {
+        let (_, rest) = body.split_once(r#"" aria-current="page">Last "#)?;
+        Some(rest.split_once('<')?.0.to_owned())
+    };
+    assert_eq!(current(&body).as_deref(), Some("month"));
+    for period in ["quarter", "year"] {
+        let (before, _) = body.split_once(&format!(">Last {period}<")).unwrap();
+        let (_, link) = before.rsplit_once("href=\"").unwrap();
+        let body = alice.get(link.trim_end_matches('"')).await.body;
+        assert_eq!(current(&body).as_deref(), Some(period));
+        assert_eq!(row(&body, "Blogs"), "2 30 min 1 20 min 0 0 0");
+    }
+
+    // The day it expired; the snoozed one does later.
+    let on = |n: i64| {
+        let day = day(&state, n);
+        format!("/stats?from={day}&to={day}")
+    };
+    let (expired, today) = (on(-1), on(0));
+    let body = alice.get(&expired).await.body;
+    assert_eq!(current(&body), None);
+    assert_eq!(row(&body, "All lists"), "0 0 min 0 0 min 0 1 1");
+    assert_eq!(stats_row(&body, "Blogs"), None);
+    assert!(alice.get(&today).await.body.contains("Nothing came in"));
+    let later = on(3);
+    state.clock.advance(days(4));
+    let body = alice.get(&later).await.body;
+    assert_eq!(row(&body, "Papers"), "0 0 min 0 0 min 0 1 0");
+
+    // Back in my queue, it is no longer read.
+    alice.set_status(&one, "unread").await;
+    let body = alice.get("/stats").await.body;
+    assert_eq!(row(&body, "All lists"), "7 2 h 35 min 2 20 min 1 2 1");
+
+    // Both days are kept as typed when refused.
+    let res = alice.get("/stats?from=2027-02-02&to=2027-02-01").await;
+    assert_eq!(res.status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert!(res.body.contains("Give days as YYYY-MM-DD"));
+    assert!(res.body.contains(r#"value="2027-02-02""#));
+    assert_eq!(stats_row(&res.body, "All lists"), None);
+    let res = Browser::new(&app).get("/stats").await;
+    assert_eq!(res.location(), "/login");
+}
+
+#[tokio::test]
+async fn my_statistics_point_out_lists_that_take_in_far_more_than_i_read() {
+    let state = state(Config::default()).await;
+    let app = router(state.clone());
+    let mut alice = setup(&app).await;
+    let list = alice.create_list(json!({"name": "Papers"})).await;
+    let mut ids = Vec::new();
+    for n in 0..10 {
+        assert!(!alice.get("/stats").await.body.contains("At least 3 times"));
+        ids.push(alice.add_for_stats(&list, &n.to_string(), json!({})).await);
+    }
+    for id in &ids[..4] {
+        assert!(alice.get("/stats").await.body.contains("At least 3 times"));
+        alice.set_status(id, "read").await;
+    }
+    assert!(!alice.get("/stats").await.body.contains("At least 3 times"));
+}
+
+#[tokio::test]
+async fn my_statistics_start_when_i_join_a_list() {
+    let state = state(Config::default()).await;
+    let app = router(state.clone());
+    let mut alice = setup(&app).await;
+    let list = alice.create_list(json!({"name": "Papers"})).await;
+    let private = alice.create_list(json!({"name": "Private"})).await;
+    alice.add_for_stats(&private, "secret", json!({})).await;
+    alice
+        .add_for_stats(&list, "low", json!({"importance": "low"}))
+        .await;
+    alice.add_for_stats(&list, "normal", json!({})).await;
+    state.clock.advance(days(6));
+    add_user(&state, "bob", PASSWORD).await;
+    let members = format!("/api/v1/lists/{list}/members");
+    let new = json!({"email": mail("bob"), "permission": "viewer"});
+    let res = alice.json(Method::POST, &members, new, true).await;
+    assert!(res.status.is_success(), "{}", res.body);
+    let mut bob = Browser::new(&app);
+    bob.login("bob", PASSWORD).await;
+
+    // What had expired never was in his queue; the rest came in as he joined.
+    let today = format!("/stats?from={}", day(&state, 0));
+    let body = bob.get(&today).await.body;
+    let papers = stats_row(&body, "Papers").unwrap();
+    assert_eq!(papers, "1 0 min 0 0 min 0 0 0");
+    assert!(!body.contains("Private"));
+    let body = alice.get("/stats").await.body;
+    let papers = stats_row(&body, "Papers").unwrap();
+    assert_eq!(papers, "2 0 min 0 0 min 0 1 0");
+}
+
+#[tokio::test]
+async fn list_statistics_count_each_item_once_for_all_members() {
+    let state = state(Config::default()).await;
+    let app = router(state.clone());
+    let mut alice = setup(&app).await;
+    let list = alice.create_list(json!({"name": "Papers"})).await;
+    let other = alice.create_list(json!({"name": "Other"})).await;
+    let mut bob = bob(&app, &state, &list, "viewer").await;
+    let high = json!({"importance": "high"});
+    let read = alice.add_for_stats(&list, "read", high.clone()).await;
+    let nope = alice.add_for_stats(&list, "nope", high).await;
+    let low = json!({"importance": "low"});
+    alice.add_for_stats(&list, "gone", low).await;
+    let must = json!({"importance": "must"});
+    let star = alice.add_for_stats(&list, "star", must).await;
+    let start = state.clock.now();
+    state.clock.advance(days(1));
+    alice.set_status(&read, "not_interesting").await;
+    bob.set_status(&read, "read").await;
+    bob.set_status(&nope, "not_interesting").await;
+    bob.star(&star).await;
+    // Expired for Bob only: Alice is away.
+    alice.away_until(&day(&state, 3)).await;
+    state.clock.advance(days(5));
+    let mut expected = vec![[0, 0, 0, 1], [1, 1, 0, 0], [0; 4], [0; 4]];
+    assert_eq!(alice.list_stats(&list, "").await, expected);
+    state.clock.advance(days(3));
+    expected[3][2] = 1;
+    assert_eq!(bob.list_stats(&list, "").await, expected);
+    assert_eq!(bob.list_stats(&list, &start.to_string()).await, expected);
+
+    // Its page says the same to a viewer.
+    let page = format!("/lists/{list}");
+    let body = bob.get(&page).await.body;
+    for (name, cells) in ["Must", "High", "Normal", "Low"].iter().zip(&expected) {
+        let cells = cells.map(|n| n.to_string()).join(" ");
+        assert_eq!(stats_row(&body, name), Some(cells), "{name}");
+    }
+
+    // From a moment on: that included, and stars of what came in or left since.
+    let left = start + days(1);
+    let since =
+        async |bob: &mut Browser, at: jiff::Timestamp| bob.list_stats(&list, &at.to_string()).await;
+    expected[0][3] = 0;
+    assert_eq!(since(&mut bob, left).await, expected);
+    expected[1] = [0; 4];
+    let after = left + jiff::SignedDuration::from_secs(1);
+    assert_eq!(since(&mut bob, after).await, expected);
+    assert_eq!(since(&mut bob, state.clock.now()).await, [[0; 4]; 4]);
+
+    // On another list, it is no longer this one's.
+    let uri = format!("/api/v1/items/{read}");
+    let to = json!({ "list_id": other });
+    alice.json(Method::PATCH, &uri, to, true).await;
+    assert_eq!(bob.list_stats(&list, "").await[1], [0, 1, 0, 0]);
+
+    // Only its members, with a token or not.
+    let stats = |list: &str| format!("/api/v1/lists/{list}/stats");
+    for uri in [stats(&other), stats("nope"), format!("/lists/{other}")] {
+        assert_eq!(bob.get(&uri).await.status, StatusCode::NOT_FOUND, "{uri}");
+    }
+    let token = bob.new_token(json!({"name": "agent"})).await;
+    for (list, status) in [(&list, StatusCode::OK), (&other, StatusCode::NOT_FOUND)] {
+        let res = bearer(&app, Method::GET, &stats(list), &token, None).await;
+        assert_eq!(res.status, status);
+    }
+    let res = get(app.clone(), &stats(&list)).await;
+    assert_eq!(res.status, StatusCode::UNAUTHORIZED);
+    let res = bob.get(&format!("{}?since=yesterday", stats(&list))).await;
+    assert_eq!(res.status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(res.json()["error"], "Invalid since date.");
 }

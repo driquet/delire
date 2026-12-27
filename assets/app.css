@@ -939,6 +939,43 @@ i.reason-expired { background: color-mix(in srgb, var(--muted) 45%, var(--surfac
 .ask h2 { margin-bottom: var(--space-xs); }
 .ask p { margin: 0 0 var(--space-m); color: var(--muted); font-size: .92rem; }
 
+/* Numbers in columns, the names on the left. */
+.stats { width: 100%; border-collapse: collapse; font-size: .92rem; font-variant-numeric: tabular-nums; }
+.stats :is(th, td) { padding: .5rem 0 .5rem .5rem; text-align: right; vertical-align: top; }
+.stats th:first-child { padding-left: 0; text-align: left; }
+.stats thead th { color: var(--muted); font-size: .8rem; font-weight: 500; vertical-align: bottom; }
+.stats tbody th { font-weight: 500; }
+.stats tbody tr { border-top: 1px solid var(--edge); }
+.stats.mine th:first-child { overflow-wrap: anywhere; }
+.stats .total > * { font-weight: 700; }
+.stats small { display: block; color: var(--muted); font-size: .8rem; font-weight: 400; }
+.stats ~ .fold ul { margin: 0; padding-left: 1.1rem; }
+.stats thead i { display: block; width: 1.2rem; height: .4rem; margin: 0 0 .3rem auto; border-radius: 2px; }
+.stats.mine :is(thead th, td) { white-space: nowrap; }
+/* What came in, above what became of what left; one scale for all the lists. */
+.bars { display: block; width: 100%; height: 19px; margin-top: .4rem; }
+.bars rect { stroke: var(--surface); stroke-width: 1px; }
+i.in { background: color-mix(in srgb, var(--accent) 35%, var(--surface)); }
+.bars .in { fill: color-mix(in srgb, var(--accent) 35%, var(--surface)); }
+.bars .reason-read { fill: var(--accent); }
+.bars .reason-not-interesting { fill: color-mix(in srgb, var(--muted) 85%, var(--surface)); }
+.bars .reason-expired { fill: color-mix(in srgb, var(--muted) 45%, var(--surface)); }
+.lede { margin: 0 0 var(--space-m); color: var(--muted); }
+.figures { display: flex; gap: calc(2 * var(--space-l)); margin: 0 0 var(--space-m); }
+.figures dt { color: var(--muted); font-size: .92rem; }
+.figures dd { margin: 0; font-size: 2.2rem; font-weight: 700; line-height: 1.15; }
+.figures .read dd { color: var(--accent); }
+.figures small { display: block; color: var(--muted); font-size: .92rem; font-weight: 400; }
+/* In a narrow panel, the name of a list has a line of its own, above its numbers. */
+.panel:has(> .stats.mine) { container-type: inline-size; }
+@container (max-width: 36rem) {
+  .stats.mine tr { display: grid; grid-template-columns: 1.2fr 1.2fr 1fr 1fr 1.2fr; }
+  .stats.mine :is(th, td) { padding-left: .25rem; }
+  .stats.mine :is(thead th, td) { white-space: normal; }
+  .stats.mine thead th { align-self: end; font-size: .75rem; }
+  .stats.mine th:first-child { grid-column: 1 / -1; padding: .5rem 0 0; }
+}
+
 /* A form folded behind its title, which opens it. */
 .fold > summary { display: flex; align-items: center; gap: .85rem; min-height: var(--tap); font-weight: 650; list-style: none; cursor: pointer; }
 .fold > summary::-webkit-details-marker { display: none; }

@@ -23,6 +23,7 @@ nav = [
     { "Adding links" = "using/adding.md" },
     { "Search" = "using/search.md" },
     { "Feeds" = "using/feeds.md" },
+    { "Statistics" = "using/statistics.md" },
   ] },
   { "Integrations" = [
     { "API and tokens" = "integrations/api.md" },

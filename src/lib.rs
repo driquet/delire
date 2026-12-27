@@ -19,5 +19,6 @@ pub mod oidc;
 pub mod palette;
 pub mod search;
 pub mod sources;
+pub mod stats;
 pub mod tokens;
 pub mod web;
