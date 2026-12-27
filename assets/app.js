@@ -20,6 +20,14 @@ document.addEventListener("change", (event) => {
   for (const ttl of event.target.form.querySelectorAll("[data-ttl]")) ttl.textContent = dataset[ttl.dataset.ttl];
 });
 
+// The file picker offers the files of the source picked, which the browser may restore.
+const narrow = () => {
+  const picked = document.querySelector("[data-accept]:checked");
+  if (picked) picked.form.elements.file.accept = picked.dataset.accept;
+};
+document.addEventListener("change", narrow);
+window.addEventListener("pageshow", narrow);
+
 // The add panel opens ready for a URL. (toggle does not bubble)
 document.addEventListener("toggle", (event) => {
   if (event.target.matches("details.add[open]")) event.target.querySelector("[name=url]").focus();

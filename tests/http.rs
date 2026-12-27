@@ -8986,7 +8986,7 @@ async fn the_import_page_takes_a_file() {
 
     let export = export.to_string();
     let res = alice
-        .import_form(&[("csrf", &csrf), ("file", &export)])
+        .import_form(&[("csrf", &csrf), ("source", "delire"), ("file", &export)])
         .await;
     assert!(
         res.body.contains("0 added, 1 already there"),
@@ -9005,6 +9005,32 @@ async fn the_import_page_takes_a_file() {
     assert_eq!(res.status, StatusCode::PAYLOAD_TOO_LARGE);
     assert!(res.body.contains("over 20 MB"));
 
+    // Each source takes its own files, and the choices stay.
+    let choice = |code| format!(r#"value="{code}" data-accept="#);
+    for (source, file, error) in [
+        ("bookmarks", &export, "Choose délire as the source"),
+        ("delire", &file, "Choose Bookmarks as the source"),
+    ] {
+        let fields = [
+            ("csrf", csrf.as_str()),
+            ("source", source),
+            ("list_id", &list),
+            ("importance", "low"),
+            ("file", file),
+        ];
+        let res = alice.import_form(&fields).await;
+        assert_eq!(res.status, StatusCode::UNPROCESSABLE_ENTITY);
+        assert!(res.body.contains(error), "{}", res.body);
+        let (_, input) = res.body.split_once(&choice(source)).unwrap();
+        assert!(input.split('>').next().unwrap().ends_with(" checked"));
+        assert!(res.body.contains(&format!(r#"value="{list}" selected"#)));
+        assert!(res.body.contains(r#"value="low" checked"#));
+    }
+    let res = alice
+        .import_form(&[("csrf", &csrf), ("source", "pocket"), ("file", &file)])
+        .await;
+    assert_eq!(res.status, StatusCode::UNPROCESSABLE_ENTITY);
+
     // The token first, and the right one.
     for fields in [
         &[("file", file.as_str()), ("csrf", &csrf)][..],
@@ -9014,4 +9040,26 @@ async fn the_import_page_takes_a_file() {
         let res = alice.import_form(fields).await;
         assert_eq!(res.status, StatusCode::FORBIDDEN);
     }
+
+    // Without a list to add to, a délire export still brings its own.
+    let deleted = sqlx::query("DELETE FROM lists").execute(&state.db).await;
+    assert!(deleted.unwrap().rows_affected() > 0);
+    let page = alice.get("/settings/import").await.body;
+    assert!(page.contains("you have none that you can add to"));
+    assert!(!page.contains(r#"name="importance""#));
+    let fields = [
+        ("csrf", csrf.as_str()),
+        ("source", "bookmarks"),
+        ("file", &file),
+    ];
+    let res = alice.import_form(&fields).await;
+    assert_eq!(res.status, StatusCode::UNPROCESSABLE_ENTITY);
+    let fields = [
+        ("csrf", csrf.as_str()),
+        ("source", "delire"),
+        ("file", &export),
+    ];
+    let res = alice.import_form(&fields).await;
+    assert_eq!(res.status, StatusCode::OK);
+    assert!(res.body.contains("new list"), "{}", res.body);
 }

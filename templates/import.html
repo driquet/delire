@@ -18,15 +18,24 @@
   {#- The server reads the fields in this order, the file last. -#}
   <input type="hidden" name="csrf" value="{{ ctx.csrf }}">
   {% if let Some(error) = error %}<p class="error" role="alert">{{ error }}</p>{% endif %}
-  <p class="hint">{{ ctx.t("import-hint") }}</p>
-  {% if !writable.is_empty() %}
-  <h2>{{ ctx.t("import-bookmarks") }}</h2>
-  <p class="hint">{{ ctx.t("import-bookmarks-hint") }}</p>
-  {% let adding = true %}
-  {% include "_place_fields.html" %}
-  {% endif %}
+  <fieldset class="chips origins">
+    <legend>{{ ctx.t("import-source") }}</legend>
+    {% for o in Origin::ALL %}
+    <label class="chip"><input type="radio" name="source" value="{{ o.code() }}" data-accept="{{ o.extension() }}"{% if o == origin %} checked{% endif %}><span>{% if o == Origin::Delire %}délire{% else %}{{ ctx.t("import-bookmarks") }}{% endif %} <small>{{ o.extension() }}</small></span></label>
+    {% endfor %}
+  </fieldset>
+  {#- The style sheet shows one of the two, by the source picked. -#}
+  <p class="hint for-delire">{{ ctx.t("import-delire-hint") }}</p>
+  <div class="for-others">
+    {% if writable.is_empty() %}
+    <p class="hint">{{ ctx.t("import-no-list") }} <a href="/lists">{{ ctx.t("nav-lists-manage") }}</a></p>
+    {% else %}
+    {% let adding = true %}
+    {% include "_place_fields.html" %}
+    {% endif %}
+  </div>
   <label>{{ ctx.t("import-file") }}
-    <input name="file" type="file" accept=".json,.html,.htm" required aria-describedby="import-file-hint">
+    <input name="file" type="file" accept=".html,.json" required aria-describedby="import-file-hint">
   </label>
   <p class="hint" id="import-file-hint">{{ ctx.t("import-file-hint") }}</p>
   <div class="form-actions"><button class="primary" type="submit" data-busy="{{ ctx.t("import-busy") }}">{{ ctx.t("import-submit") }}</button></div>
