@@ -2,6 +2,11 @@
 
 What changes for the people who use or run délire, newest version first. Versions follow [semantic versioning](https://semver.org); before 1.0.0, any `0.X.0` can change how things work.
 
+## 0.4.0
+
+- **Before updating**, [back up](https://driquet.github.io/delire/administration/backup/): the update changes the database, and 0.3.0 cannot open it afterwards.
+- **Is a feed worth keeping?** Under each source of a list, the **Sources** tab now says what became of the last 30 items it added: read, not for me, expired, still unread, and how many are favourites. When at least 10 have left the queue and nobody read or starred any, it says that too. délire never removes a feed by itself. Items added before this version are not counted.
+
 ## 0.3.0
 
 - **The cat's pile**: on wide screens, the logo's cat sleeps on one book, on two from 11 unread items, on three from 31. During a reading break, the cat is away too.

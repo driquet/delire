@@ -8593,6 +8593,142 @@ async fn the_list_page_adds_changes_and_removes_sources() {
 }
 
 #[tokio::test]
+async fn the_sources_tab_says_what_became_of_the_items() {
+    let state = state(Config::default()).await;
+    let app = router(state.clone());
+    let mut alice = setup(&app).await;
+    let list = alice.create_list(json!({"name": "Blogs"})).await;
+    let other = alice.create_list(json!({"name": "Other"})).await;
+    let mut bob = bob(&app, &state, &list, "editor").await;
+    let page = format!("/lists/{list}/sources");
+    // Mine, though the feed has it too, and one from before items remembered their source.
+    for n in [5, 0] {
+        let url = format!("https://blog.example/{n}");
+        let new = json!({"url": url, "title": "Mine", "source": "Blog", "importance": "must"});
+        alice.add_item(&list, new).await;
+    }
+    state.fetcher.serve(FEED, feed(&down_from(5)));
+    let source = id(&alice.add_source(&list, json!({ "url": FEED })).await.json());
+    assert!(!alice.get(&page).await.body.contains("Last "));
+    check(&state).await;
+    let shows = async |alice: &mut Browser, outcomes: &str| {
+        let body = alice.get(&page).await.body;
+        assert!(
+            body.contains(&format!("<small>{outcomes}</small>")),
+            "{body}"
+        );
+        assert!(!body.contains("Nobody has read"));
+    };
+    let unread = "Last 4 items: 0 read · 0 not for me · 0 expired · 4 unread · 0 favourites";
+    shows(&mut alice, unread).await;
+
+    // Each item counts once: read by anyone, else not for someone.
+    let mut ids = Vec::new();
+    for n in 1..=4 {
+        let found = alice
+            .get(&format!("/api/v1/lists/{list}/items?q=title:%22T%20{n}%22"))
+            .await;
+        ids.push(id(&found.json()[0]));
+    }
+    let [one, two, three, four] = &ids[..] else {
+        panic!("{ids:?}")
+    };
+    alice.set_status(four, "read").await;
+    bob.set_status(four, "not_interesting").await;
+    bob.set_status(three, "not_interesting").await;
+    let star = format!("/api/v1/items/{two}/favourite");
+    let body = json!({"favourite": true});
+    let res = bob.json(Method::PUT, &star, body, true).await;
+    assert_eq!(res.status, StatusCode::OK, "{}", res.body);
+    let some = "Last 4 items: 1 read · 1 not for me · 0 expired · 2 unread · 1 favourite";
+    shows(&mut alice, some).await;
+
+    // Expired once it is for everyone: Bob keeps one.
+    state.clock.advance(days(4));
+    bob.set_status(one, "unread").await;
+    state.clock.advance(days(2));
+    let some = "Last 4 items: 1 read · 1 not for me · 1 expired · 1 unread · 1 favourite";
+    shows(&mut alice, some).await;
+
+    // On another list, it is no longer this list's.
+    let uri = format!("/api/v1/items/{four}");
+    let to = |list: &str| json!({ "list_id": list });
+    alice.json(Method::PATCH, &uri, to(&other), true).await;
+    let left = "Last 3 items: 0 read · 1 not for me · 1 expired · 1 unread · 1 favourite";
+    shows(&mut alice, left).await;
+    alice.json(Method::PATCH, &uri, to(&list), true).await;
+    shows(&mut alice, some).await;
+
+    // The items stay without their source, and are not those of the same feed added again.
+    let res = alice.post(&format!("{page}/{source}/remove"), &[]).await;
+    assert_eq!(res.status, StatusCode::SEE_OTHER);
+    assert_eq!(alice.find(&list, "").await.len(), 6);
+    alice.add_source(&list, json!({ "url": FEED })).await;
+    check(&state).await;
+    assert!(!alice.get(&page).await.body.contains("Last "));
+}
+
+#[tokio::test]
+async fn a_source_nobody_reads_says_so() {
+    let state = state(Config::default()).await;
+    let app = router(state.clone());
+    let mut alice = setup(&app).await;
+    let list = alice.create_list(json!({"name": "Blogs"})).await;
+    let page = format!("/lists/{list}/sources");
+    state.fetcher.serve(FEED, feed(&down_from(5)));
+    alice.add_source(&list, json!({ "url": FEED })).await;
+    check(&state).await;
+    let ignored = async |alice: &mut Browser, outcomes: &str| {
+        let body = alice.get(&page).await.body;
+        assert!(body.contains(outcomes), "{body}");
+        body.contains("Nobody has read any of these items.")
+    };
+    // Too few, then too many that may still be read.
+    state.clock.advance(days(6));
+    assert!(!ignored(&mut alice, "5 expired · 0 unread").await);
+    state.fetcher.serve(FEED, feed(&down_from(10)));
+    check(&state).await;
+    assert!(!ignored(&mut alice, "5 expired · 5 unread").await);
+    state.clock.advance(days(6));
+    assert!(ignored(&mut alice, "10 expired · 0 unread").await);
+
+    // A star is enough, as is one item read.
+    let ten = alice
+        .get(&format!("/api/v1/lists/{list}/items?q=title:10"))
+        .await;
+    let ten = id(&ten.json()[0]);
+    let star = format!("/api/v1/items/{ten}/favourite");
+    for favourite in [true, false] {
+        let body = json!({ "favourite": favourite });
+        alice.json(Method::PUT, &star, body, true).await;
+        assert_eq!(ignored(&mut alice, "10 expired").await, !favourite);
+    }
+    alice.set_status(&ten, "read").await;
+    assert!(!ignored(&mut alice, "1 read · 0 not for me · 9 expired").await);
+
+    // Only the last 30 count.
+    for n in [30, 40] {
+        state.fetcher.serve(FEED, feed(&down_from(n)));
+        next_check(&state).await;
+    }
+    assert!(
+        !ignored(
+            &mut alice,
+            "Last 30 items: 0 read · 0 not for me · 0 expired · 30"
+        )
+        .await
+    );
+    state.clock.advance(days(6));
+    assert!(
+        ignored(
+            &mut alice,
+            "Last 30 items: 0 read · 0 not for me · 30 expired"
+        )
+        .await
+    );
+}
+
+#[tokio::test]
 async fn a_source_outlives_whoever_added_it() {
     let state = state(Config::default()).await;
     let app = router(state.clone());

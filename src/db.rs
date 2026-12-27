@@ -228,6 +228,44 @@ mod tests {
         assert_eq!(row, ("2027-01-01T00:00:00Z".into(), true, "N".into(), 0));
     }
 
+    #[tokio::test]
+    async fn items_of_0_3_0_have_no_source_and_outlive_a_new_one() {
+        let pool = SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await
+            .unwrap();
+        let run = async |sql: &'static str| sqlx::raw_sql(sql).execute(&pool).await.unwrap();
+        run(include_str!("../migrations/0001_init.sql")).await;
+        run(
+            "INSERT INTO lists (id, name, created_at) VALUES ('l', 'L', ''); \
+             INSERT INTO sources (id, list_id, url, name, importance, checked_at, created_at) \
+             VALUES ('s', 'l', 'u', 'Blog', 'low', '', ''); \
+             INSERT INTO items (id, list_id, url, canonical_url, title, type, source, importance, \
+             created_at, updated_at) VALUES ('old', 'l', '', 'a', 'T', 'rss', 'Blog', 'low', '', '')",
+        )
+        .await;
+        run(include_str!("../migrations/0005_item_sources.sql")).await;
+        run(
+            "INSERT INTO items (id, list_id, url, canonical_url, title, type, source, importance, \
+             created_at, updated_at, source_id) \
+             VALUES ('new', 'l', '', 'b', 'T', 'rss', 'Blog', 'low', '', '', 's')",
+        )
+        .await;
+        let items = async || -> Vec<(String, Option<String>, Option<String>)> {
+            sqlx::query_as("SELECT id, source, source_id FROM items ORDER BY rowid")
+                .fetch_all(&pool)
+                .await
+                .unwrap()
+        };
+        let item = |id: &str, source: Option<&str>| {
+            (id.to_owned(), Some("Blog".into()), source.map(Into::into))
+        };
+        assert_eq!(items().await, [item("old", None), item("new", Some("s"))]);
+        run("DELETE FROM sources").await;
+        assert_eq!(items().await, [item("old", None), item("new", None)]);
+    }
+
     #[cfg(unix)]
     #[tokio::test]
     async fn a_new_database_is_private_and_an_old_one_keeps_its_mode() {

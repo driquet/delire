@@ -33,11 +33,18 @@ use crate::{
     export::ExportedSource,
     fetch::{Download, Fault, Validators, cut, squash},
     i18n::Lang,
-    items::{self, Importance, ItemType, NewItem, Permission, access, api_error, canonical_url},
+    items::{
+        self, Importance, ItemType, MemberState, NewItem, Permission, Reason, Status, access,
+        api_error, canonical_url,
+    },
     lists::{self, CsrfForm, Refused, Tab},
     web::{Ctx, Result},
 };
 
+/// How many of a source's newest items its [`Outcomes`] count.
+const COUNTED: i64 = 30;
+/// How many of those must have left every queue before délire says that nobody reads them.
+const SETTLED: i64 = 10;
 /// How many entries the first check adds.
 const FIRST: usize = 5;
 /// How many entries a later check adds at most.
@@ -144,6 +151,70 @@ pub async fn of_owner(
         sources.insert(list, of_list);
     }
     Ok(sources)
+}
+
+/// What became of the newest items a source brought, each counted once whatever the number of
+/// members, but for the favourites, which are counted apart.
+#[derive(Default)]
+pub struct Outcomes {
+    /// How many items these are, [`COUNTED`] at most.
+    pub items: i64,
+    pub read: i64,
+    pub not_interesting: i64,
+    pub expired: i64,
+    pub unread: i64,
+    pub favourite: i64,
+}
+
+impl Outcomes {
+    fn count(&mut self, states: &[MemberState]) {
+        let any = |reason| states.iter().any(|s| s.reason == Some(reason));
+        self.items += 1;
+        *if any(Reason::Read) {
+            &mut self.read
+        } else if any(Reason::NotInteresting) {
+            &mut self.not_interesting
+        } else if states.iter().any(|s| s.status == Status::Unread) {
+            &mut self.unread
+        } else {
+            &mut self.expired
+        } += 1;
+        self.favourite += i64::from(states.iter().any(|s| s.favourite));
+    }
+
+    /// Whether enough of the items are settled to say that nobody reads them.
+    pub fn ignored(&self) -> bool {
+        self.read == 0 && self.favourite == 0 && self.items - self.unread >= SETTLED
+    }
+}
+
+/// What became of the items of each source of list `list_id`, by source id. A source without any
+/// is absent. Items moved to another list do not count: its members are not this list's.
+pub async fn outcomes(
+    db: &SqlitePool,
+    list_id: &str,
+    now: Timestamp,
+) -> sqlx::Result<HashMap<String, Outcomes>> {
+    let items: Vec<(String, String)> = sqlx::query_as(
+        "SELECT id, source_id FROM (SELECT id, source_id, ROW_NUMBER() OVER \
+         (PARTITION BY source_id ORDER BY created_at DESC, id DESC) AS place \
+         FROM items WHERE list_id = ?1 \
+         AND source_id IN (SELECT id FROM sources WHERE list_id = ?1)) WHERE place <= ?2",
+    )
+    .bind(list_id)
+    .bind(COUNTED)
+    .fetch_all(db)
+    .await?;
+    let ids: Vec<String> = items.iter().map(|(id, _)| id.clone()).collect();
+    let states = items::states(&mut *db.acquire().await?, list_id, Some(&ids), now).await?;
+    let mut outcomes: HashMap<String, Outcomes> = HashMap::new();
+    for (id, source) in items {
+        // Else it was deleted or moved meanwhile.
+        if let Some(states) = states.get(&id) {
+            outcomes.entry(source).or_default().count(states);
+        }
+    }
+    Ok(outcomes)
 }
 
 async fn one(db: &SqlitePool, list_id: &str, id: &str) -> sqlx::Result<Option<SourceView>> {
@@ -764,7 +835,14 @@ async fn add_entry(state: &AppState, source_id: &str, entry: Waiting) -> anyhow:
         .await?;
         let (list, by, dates) = (&entry.list_id, by.as_deref(), (now, expires_at.as_deref()));
         let id = items::insert(&mut tx, list, by, &item, thumbnail, dates, now).await?;
-        added = id.is_some();
+        if let Some(id) = id {
+            sqlx::query("UPDATE items SET source_id = ? WHERE id = ?")
+                .bind(source_id)
+                .bind(id)
+                .execute(&mut *tx)
+                .await?;
+            added = true;
+        }
     }
     tx.commit().await?;
     Ok(added)

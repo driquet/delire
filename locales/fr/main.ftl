@@ -572,6 +572,28 @@ source-waiting = { $n ->
     [one] 1 entrée sur le point d'être ajoutée
    *[other] { $n } entrées sur le point d'être ajoutées
 }
+source-last = { $n ->
+    [one] Dernier élément :
+   *[other] { $n } derniers éléments :
+}
+source-read = { $n ->
+    [one] { $n } lu
+   *[other] { $n } lus
+}
+source-not-interesting = { $n } pas pour moi
+source-expired = { $n ->
+    [one] { $n } expiré
+   *[other] { $n } expirés
+}
+source-unread = { $n ->
+    [one] { $n } non lu
+   *[other] { $n } non lus
+}
+source-favourite = { $n ->
+    [one] { $n } favori
+   *[other] { $n } favoris
+}
+source-ignored = Personne n’a lu un seul de ces éléments.
 source-change = Modifier
 source-change-hint = Pour les prochaines entrées. Les éléments déjà dans la liste ne changent pas.
 source-remove = Retirer

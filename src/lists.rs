@@ -29,7 +29,7 @@ use crate::{
     auth::{self, User},
     i18n::Lang,
     items::{Importance, Permission, access, api_error, text},
-    sources::{self, SourceForm, SourceView},
+    sources::{self, Outcomes, SourceForm, SourceView},
     web::{Ctx, Result, render},
 };
 
@@ -867,6 +867,8 @@ struct ListPage {
     error: Option<&'static str>,
     /// Empty unless I am an owner.
     sources: Vec<SourceView>,
+    /// By source id. Empty but on the Sources tab.
+    outcomes: HashMap<String, Outcomes>,
     source_form: SourceForm,
     /// When I made my feed address, if I have one.
     feed: Option<String>,
@@ -1036,12 +1038,18 @@ pub(crate) async fn list_page(
     } else {
         Vec::new()
     };
+    let outcomes = if list.owned() && tab == Tab::Sources {
+        sources::outcomes(&state.db, id, state.clock.now()).await?
+    } else {
+        HashMap::new()
+    };
     let status = error.map_or(StatusCode::OK, |(status, _)| status);
     let members = members(&state.db, id, user).await?;
     let page = ListPage {
         ctx,
         tab,
         sources,
+        outcomes,
         source_form: source,
         feed: atom::created_at(&state.db, id, &user.id).await?,
         new_feed,

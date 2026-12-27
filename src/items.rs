@@ -1805,14 +1805,14 @@ struct StateRow {
     note: Option<String>,
 }
 
-/// Every member's state on the items of `list_id`, or only on item `only`, by item id.
+/// Every member's state on the items of `list_id`, or on those of `only`, by item id.
 /// Members are ordered by name.
-// Reads every member's state on the whole list; narrow to the items asked for if
+// For the API, reads every member's state on the whole list; narrow to the items asked for if
 // lists reach thousands of items.
-async fn states(
+pub(crate) async fn states(
     conn: &mut SqliteConnection,
     list_id: &str,
-    only: Option<&str>,
+    only: Option<&[String]>,
     now: Timestamp,
 ) -> sqlx::Result<HashMap<String, Vec<MemberState>>> {
     let rows: Vec<StateRow> = sqlx::query_as(
@@ -1822,11 +1822,11 @@ async fn states(
          COALESCE(s.favourite, 0) AS favourite, s.note FROM items \
          JOIN memberships m ON m.list_id = items.list_id JOIN users u ON u.id = m.user_id \
          LEFT JOIN statuses s ON s.item_id = items.id AND s.user_id = m.user_id \
-         WHERE items.list_id = ?1 AND (?2 IS NULL OR items.id = ?2) \
+         WHERE items.list_id = ?1 AND (?2 IS NULL OR items.id IN (SELECT value FROM json_each(?2))) \
          ORDER BY u.display_name, m.user_id",
     )
     .bind(list_id)
-    .bind(only)
+    .bind(only.map(SqlJson))
     .fetch_all(&mut *conn)
     .await?;
     let breaks = Breaks::of_members(conn, list_id).await?;
@@ -2087,7 +2087,7 @@ async fn detail(
     let states = states(
         &mut *db.acquire().await?,
         &item.list_id,
-        Some(&item.id),
+        Some(std::slice::from_ref(&item.id)),
         now,
     )
     .await?

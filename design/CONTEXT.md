@@ -37,6 +37,10 @@ _Avoid_: Subscription, feed (alone), incoming feed
 What a feed holds. An entry of a source becomes an item once, or is skipped for good.
 _Avoid_: Item (until it is one), post, article
 
+**Outcome**:
+What became of an item for the list as a whole: read, not interesting, expired, or still unread. Read by one member is read. Shown per source, over its last 30 items.
+_Avoid_: Score, rating, performance
+
 **Description**:
 What a list is for, written by its owners. Agents read it with the list, so it also holds instructions to curators, such as where to look.
 _Avoid_: Brief, prompt

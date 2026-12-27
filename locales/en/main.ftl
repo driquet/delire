@@ -560,6 +560,19 @@ source-waiting = { $n ->
     [one] 1 entry about to be added
    *[other] { $n } entries about to be added
 }
+source-last = { $n ->
+    [one] Last item:
+   *[other] Last { $n } items:
+}
+source-read = { $n } read
+source-not-interesting = { $n } not for me
+source-expired = { $n } expired
+source-unread = { $n } unread
+source-favourite = { $n ->
+    [one] 1 favourite
+   *[other] { $n } favourites
+}
+source-ignored = Nobody has read any of these items.
 source-change = Change
 source-change-hint = For the next entries. Items already in the list do not change.
 source-remove = Remove
