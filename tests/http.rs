@@ -3170,6 +3170,58 @@ async fn one_at_a_time_goes_through_the_queue() {
 }
 
 #[tokio::test]
+async fn one_at_a_time_goes_all_the_way_back() {
+    let state = state(Config::default()).await;
+    let app = router(state.clone());
+    let mut alice = setup(&app).await;
+    let list = default_list(&state, "alice").await;
+    let mut ids = Vec::new();
+    for (title, importance) in [("A", "must"), ("B", "high"), ("C", "normal"), ("D", "low")] {
+        ids.push(add(&mut alice, &list, title, importance).await);
+    }
+    let [a, b, c, d] = &ids[..] else {
+        unreachable!()
+    };
+
+    // To the end, back to the first, and to the end again.
+    let mut page = alice.get("/one-at-a-time").await.body;
+    let (_, footer) = page.split_once("<footer>").unwrap();
+    assert!(footer.contains(r#"popovertarget="shortcuts""#));
+    for _ in 0..2 {
+        for (title, id) in [("A", a), ("B", b), ("C", c), ("D", d)] {
+            assert_eq!(one(&page), Some(title));
+            page = skip(&mut alice, &page, id, "").await;
+        }
+        assert!(one(&page).is_none());
+        for title in ["D", "C", "B", "A"] {
+            page = follow(&mut alice, &page, "Go back").await;
+            assert_eq!(one(&page), Some(title));
+        }
+        assert!(!page.contains("Go back"));
+    }
+
+    // Past an answer that is not the last one, without undoing it.
+    page = skip(&mut alice, &page, a, "").await;
+    page = press(&mut alice, &page, "Done").await;
+    page = skip(&mut alice, &page, c, "").await;
+    page = follow(&mut alice, &page, "Go back").await;
+    assert_eq!(one(&page), Some("C"));
+    assert!(!page.contains(">Undo<"));
+    page = follow(&mut alice, &page, "Go back").await;
+    assert_eq!(one(&page), Some("A"));
+    assert_eq!(alice.item(b).await["reason"], "read");
+    page = skip(&mut alice, &page, a, "").await;
+    assert_eq!(one(&page), Some("C"));
+
+    // Past an item deleted meanwhile.
+    let path = format!("/api/v1/items/{c}");
+    alice.json(Method::DELETE, &path, Value::Null, true).await;
+    page = skip(&mut alice, &page, c, "").await;
+    assert_eq!(one(&page), Some("D"));
+    assert_eq!(one(&follow(&mut alice, &page, "Go back").await), Some("A"));
+}
+
+#[tokio::test]
 async fn one_at_a_time_takes_notes() {
     let state = state(Config::default()).await;
     let app = router(state.clone());

@@ -317,10 +317,10 @@ header {
 main { flex: 1 0 auto; }
 footer { margin: var(--space-xl) 0 var(--space-m); text-align: center; font-size: .82rem; }
 footer a { color: var(--muted); }
-:is(footer, .one-foot) button { margin-left: var(--space-s); padding: 0 .5rem; background: none; color: var(--muted); font-size: inherit; font-weight: inherit; text-decoration: underline; }
-:is(footer, .one-foot) button:hover { color: var(--fg); }
+footer button { margin-left: var(--space-s); padding: 0 .5rem; background: none; color: var(--muted); font-size: inherit; font-weight: inherit; text-decoration: underline; }
+footer button:hover { color: var(--fg); }
 /* No keyboard shortcuts to look up on a phone; `?` still opens them. */
-@media (hover: none) { :is(footer, .one-foot) button { display: none; } }
+@media (hover: none) { footer button { display: none; } }
 
 /* ---------- Buttons ---------- */
 button, a.button {
@@ -1129,7 +1129,6 @@ html:has(.one) { scroll-padding-bottom: 6rem; }
 .one .feedback { position: sticky; bottom: var(--space-s); z-index: 2; padding: var(--space-s) var(--space-m); }
 .one .form-actions { gap: var(--space-xs); margin: 0; }
 .one .next { margin-right: auto; padding-inline: .5rem; background: none; color: var(--muted); }
-.one-foot { text-align: center; font-size: .82rem; }
 @media (max-width: 22.4rem) { .one .feedback { padding-inline: var(--space-s); } .one .feedback button { padding-inline: .9rem; } }
 
 /* ---------- Dense list and Grid ---------- */

@@ -65,7 +65,7 @@
   </div>
   {% endif %}
 </div>
-{#- Shown by app.js, as in base.html. -#}
-<p class="one-foot"><button type="button" popovertarget="shortcuts" hidden>{{ ctx.t("shortcuts-title") }}</button></p>
 {% include "_shortcuts.html" %}
 {% endblock %}
+{#- base.html has it with the sidebar only. -#}
+{% block shortcuts %}<button type="button" popovertarget="shortcuts" hidden>{{ ctx.t("shortcuts-title") }}</button>{% endblock %}

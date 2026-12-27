@@ -2979,7 +2979,7 @@ pub struct OneQuery {
     /// With `fits:`, what it picked at the start: it would pick anew after each answer.
     #[serde(default)]
     picks: String,
-    /// What I skipped or snoozed, still unread.
+    /// What I skipped or snoozed, still unread, in that order: the way back.
     #[serde(default)]
     skip: String,
     /// The item to show, rather than the first: the one I went back to.
@@ -3011,7 +3011,7 @@ struct OnePage {
     later: String,
 }
 
-/// The item I just left.
+/// The item to go back to: the one I just left, or the latest before it still there.
 struct Previous {
     id: String,
     /// "Archived: *title*", or "Still unread: *title*".
@@ -3090,27 +3090,38 @@ pub async fn one(
         }
         href
     };
-    let previous = match item_for(&state.db, &query.last, &user.id).await? {
-        Some((item, _)) => {
-            let reason = view(&state.db, &item.id, &user.id, now).await?.reason;
-            let there = reason.is_some()
-                || found
-                    .iter()
-                    .any(|f| f.view.item.canonical_url == item.canonical_url);
-            let key = match reason {
-                Some(_) => "one-archived",
-                None => "one-kept",
-            };
-            // One that expired meanwhile was not my doing.
-            (reason != Some(Reason::Expired)).then(|| Previous {
-                text: ctx.lang.t_args(key, &[("title", &item.title)]),
-                href: there.then(|| href(&query.skip, &item.id, "")),
-                archived: reason.is_some(),
-                id: item.id,
-            })
+    // The item I just left, then what I skipped before it, latest first, each with what was skipped
+    // by then: going back and on again goes through the same items. The first still there is it.
+    let trail: Vec<&str> = query.skip.split('.').filter(|id| !id.is_empty()).collect();
+    let answered = (!trail.contains(&query.last.as_str())).then_some((&*query.last, &trail[..]));
+    let skipped = (0..trail.len()).rev().map(|i| (trail[i], &trail[..i]));
+    let mut previous = None;
+    for (id, before) in answered.into_iter().chain(skipped) {
+        let Some((item, _)) = item_for(&state.db, id, &user.id).await? else {
+            continue;
+        };
+        let just_left = id == query.last;
+        let reason = view(&state.db, id, &user.id, now).await?.reason;
+        // Only the last answer can be undone. One that expired meanwhile was not my doing.
+        let archived = just_left && reason.is_some_and(|r| r != Reason::Expired);
+        let there = archived
+            || found
+                .iter()
+                .any(|f| f.view.item.canonical_url == item.canonical_url);
+        if !there && (!just_left || reason.is_some()) {
+            continue;
         }
-        None => None,
-    };
+        let key = if archived { "one-archived" } else { "one-kept" };
+        previous = Some(Previous {
+            text: ctx.lang.t_args(key, &[("title", &item.title)]),
+            href: there.then(|| href(&before.join("."), id, "")),
+            archived,
+            id: item.id,
+        });
+        if there {
+            break;
+        }
+    }
 
     // By link, not by id: another copy may now stand for it.
     let skipped = urls_of(&state.db, &query.skip).await?;
@@ -3136,8 +3147,6 @@ pub async fn one(
         .pop();
     let skip = match query.skip.as_str() {
         "" => id.clone(),
-        // Skipped again, after Go back.
-        skip if skip.contains(&id) => skip.to_owned(),
         skip => format!("{skip}.{id}"),
     };
     Ok(render(OnePage {
