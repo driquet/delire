@@ -9,7 +9,7 @@ use axum::{
     http::{HeaderMap, StatusCode},
     response::{IntoResponse, Redirect},
 };
-use jiff::Timestamp;
+use jiff::{Timestamp, civil::Date};
 use serde::{Deserialize, Deserializer, Serialize};
 use sqlx::{SqliteConnection, SqliteExecutor, SqlitePool};
 use ulid::Ulid;
@@ -27,6 +27,7 @@ use crate::{
     app::AppState,
     atom,
     auth::{self, User},
+    focus::{self, Focus, FocusForm},
     i18n::Lang,
     items::{Importance, Permission, access, api_error, text},
     sources::{self, Outcomes, SourceForm, SourceView},
@@ -60,6 +61,16 @@ impl ListView {
     }
 }
 
+/// A list, with what to look for in it at the moment.
+#[derive(Debug, Serialize, ToSchema)]
+pub struct ListDetail {
+    #[serde(flatten)]
+    list: ListView,
+    /// What to look for until a day, on top of the description: all of them apply, the first to
+    /// end first. Those that are over are left out.
+    focuses: Vec<Focus>,
+}
+
 /// Whether I own these lists, their heading's translation key, and the lists.
 pub type ListGroup<'a, T> = (bool, &'static str, Vec<&'a T>);
 
@@ -86,6 +97,26 @@ pub async fn my_lists(db: impl SqliteExecutor<'_>, user_id: &str) -> sqlx::Resul
         .bind(user_id)
         .fetch_all(db)
         .await
+}
+
+/// `lists`, which are `user`'s, with their focuses.
+async fn detailed(
+    state: &AppState,
+    user: &User,
+    lists: Vec<ListView>,
+) -> sqlx::Result<Vec<ListDetail>> {
+    let mut focuses = focus::of_user(&state.db, user, state.clock.now()).await?;
+    let lists = lists.into_iter().map(|list| ListDetail {
+        focuses: focuses.remove(&list.id).unwrap_or_default(),
+        list,
+    });
+    Ok(lists.collect())
+}
+
+/// List `id` of `user`, for the API.
+async fn list_json(state: &AppState, user: &User, id: &str) -> Result<Json<ListDetail>> {
+    let list = my_list(&state.db, &user.id, id).await?;
+    Ok(Json(detailed(state, user, vec![list]).await?.remove(0)))
 }
 
 async fn my_list(db: &SqlitePool, user_id: &str, id: &str) -> sqlx::Result<ListView> {
@@ -515,18 +546,19 @@ pub(crate) fn present<'de, D: Deserializer<'de>, T: Deserialize<'de>>(
 /// My lists, with my permission; the default one first.
 #[utoipa::path(get, path = "/api/v1/lists", tag = "lists",
     responses(
-        (status = OK, body = Vec<ListView>),
+        (status = OK, body = Vec<ListDetail>),
         (status = UNAUTHORIZED, description = "Not logged in"),
     ))]
 pub async fn list_lists(State(state): State<AppState>, user: User) -> Result {
-    Ok(Json(my_lists(&state.db, &user.id).await?).into_response())
+    let lists = my_lists(&state.db, &user.id).await?;
+    Ok(Json(detailed(&state, &user, lists).await?).into_response())
 }
 
 /// Create a list; I become its owner.
 #[utoipa::path(post, path = "/api/v1/lists", tag = "lists",
     request_body = NewList,
     responses(
-        (status = CREATED, body = ListView),
+        (status = CREATED, body = ListDetail),
         (status = UNAUTHORIZED, description = "Not logged in"),
         (status = FORBIDDEN, description = "Missing CSRF token"),
         (status = UNPROCESSABLE_ENTITY, description = "Invalid value", body = ApiError),
@@ -546,15 +578,15 @@ pub async fn create_list(
         Err(key) => return Ok(api_error(StatusCode::UNPROCESSABLE_ENTITY, key)),
     };
     let id = create(&state, &user.id, &settings).await?;
-    let list = my_list(&state.db, &user.id, &id).await?;
-    Ok((StatusCode::CREATED, Json(list)).into_response())
+    let list = list_json(&state, &user, &id).await?;
+    Ok((StatusCode::CREATED, list).into_response())
 }
 
 /// One of my lists.
 #[utoipa::path(get, path = "/api/v1/lists/{id}", tag = "lists",
     params(("id" = String, Path, description = "List id")),
     responses(
-        (status = OK, body = ListView),
+        (status = OK, body = ListDetail),
         (status = UNAUTHORIZED, description = "Not logged in"),
         (status = NOT_FOUND, description = "No such list, or not a member"),
     ))]
@@ -562,7 +594,7 @@ pub async fn get_list(State(state): State<AppState>, user: User, Path(id): Path<
     if let Err(status) = access(&state.db, &id, &user.id, Permission::Viewer).await? {
         return Ok(status.into_response());
     }
-    Ok(Json(my_list(&state.db, &user.id, &id).await?).into_response())
+    Ok(list_json(&state, &user, &id).await?.into_response())
 }
 
 /// Rename a list, change its description, its icon or its TTLs (owners only).
@@ -570,7 +602,7 @@ pub async fn get_list(State(state): State<AppState>, user: User, Path(id): Path<
     params(("id" = String, Path, description = "List id")),
     request_body = ListPatch,
     responses(
-        (status = OK, body = ListView),
+        (status = OK, body = ListDetail),
         (status = UNAUTHORIZED, description = "Not logged in"),
         (status = FORBIDDEN, description = "Not an owner, or missing CSRF token"),
         (status = NOT_FOUND, description = "No such list, or not a member"),
@@ -605,7 +637,7 @@ pub async fn patch_list(
         Err(key) => return Ok(api_error(StatusCode::UNPROCESSABLE_ENTITY, key)),
     };
     change(&state.db, &id, &settings).await?;
-    Ok(Json(my_list(&state.db, &user.id, &id).await?).into_response())
+    Ok(list_json(&state, &user, &id).await?.into_response())
 }
 
 /// Delete a list with its items and every member's status, favourite and note (owners only).
@@ -875,6 +907,11 @@ struct ListPage {
     feed: Option<String>,
     /// The address just made, shown this once.
     new_feed: Option<String>,
+    focuses: Vec<Focus>,
+    /// The first and last days a focus can end.
+    focus_days: (Date, Date),
+    /// The new focus refused.
+    focus_form: Option<FocusForm>,
     /// The first day of the statistics, and what they say. Only on the General tab.
     stats: Option<(String, Vec<ListStats>)>,
 }
@@ -986,6 +1023,8 @@ pub(crate) struct Sent {
     pub(crate) form: Option<ListForm>,
     /// Why the form was refused.
     pub(crate) error: Option<Refused>,
+    /// The new focus refused.
+    pub(crate) focus: Option<FocusForm>,
     /// The source refused.
     pub(crate) source: SourceForm,
     /// The feed address just made.
@@ -1000,6 +1039,23 @@ impl Sent {
             ..Sent::default()
         }
     }
+}
+
+/// List `id`'s page after a focus was refused, with what was typed for a new one.
+pub(crate) async fn focus_refused(
+    state: &AppState,
+    user: &User,
+    ctx: Ctx,
+    id: &str,
+    form: Option<FocusForm>,
+    key: &'static str,
+) -> Result {
+    let sent = Sent {
+        focus: form,
+        error: Some((StatusCode::UNPROCESSABLE_ENTITY, key)),
+        ..Sent::default()
+    };
+    list_page(state, user, ctx, id, sent).await
 }
 
 /// List `id`'s page after a source was refused, with what was typed.
@@ -1032,9 +1088,11 @@ pub(crate) async fn list_page(
         tab,
         form,
         error,
+        focus,
         source,
         new_feed,
     } = sent;
+    let now = state.clock.now();
     let list = my_list(&state.db, &user.id, id).await?;
     let sources = if list.owned() {
         sources::of_list(&state.db, id).await?
@@ -1042,12 +1100,11 @@ pub(crate) async fn list_page(
         Vec::new()
     };
     let outcomes = if list.owned() && tab == Tab::Sources {
-        sources::outcomes(&state.db, id, state.clock.now()).await?
+        sources::outcomes(&state.db, id, now).await?
     } else {
         HashMap::new()
     };
     let stats = if tab == Tab::General {
-        let now = state.clock.now();
         let (day, since) = stats::last_month(user, now)?;
         let stats = stats::of_list(&state.db, id, since, now).await?;
         Some((day.to_string(), stats))
@@ -1064,6 +1121,12 @@ pub(crate) async fn list_page(
         source_form: source,
         feed: atom::created_at(&state.db, id, &user.id).await?,
         new_feed,
+        focuses: focus::of_user(&state.db, user, now)
+            .await?
+            .remove(id)
+            .unwrap_or_default(),
+        focus_days: focus::days(user, now),
+        focus_form: focus,
         stats,
         form: form.unwrap_or_else(|| ListForm::from_list(&list)),
         list,

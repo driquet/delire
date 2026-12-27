@@ -292,6 +292,11 @@ async fn openapi_lists_endpoints() {
     }
     assert!(doc["paths"]["/api/v1/lists/{id}/stats"]["get"].is_object());
     assert!(schemas["ListStats"].is_object());
+    assert!(doc["paths"]["/api/v1/lists/{id}/focuses"]["post"].is_object());
+    for method in ["patch", "delete"] {
+        assert!(doc["paths"]["/api/v1/lists/{id}/focuses/{focus_id}"][method].is_object());
+    }
+    assert!(schemas["ListDetail"].is_object() && schemas["Focus"].is_object());
     assert!(doc["paths"]["/api/v1/lists/{id}/sources"]["get"].is_object());
     assert!(doc["paths"]["/api/v1/lists/{id}/sources"]["post"].is_object());
     for method in ["patch", "delete"] {
@@ -7127,6 +7132,8 @@ async fn mcp_tools_curate_a_shared_list() {
     let brief = json!({"description": "Small models, no hype"});
     let res = alice.json(Method::PATCH, &uri, brief, true).await;
     assert_eq!(res.status, StatusCode::OK, "{}", res.body);
+    let until = day(&state, 2);
+    alice.focus(&list, "Prefer papers with code", &until).await;
 
     // Not a member yet, then a viewer, then an editor.
     let add = json!({
@@ -7155,6 +7162,7 @@ async fn mcp_tools_curate_a_shared_list() {
         .find(|l| l["id"] == list.as_str())
         .unwrap();
     assert_eq!(shared["description"], "Small models, no hype");
+    assert_eq!(shared["focuses"][0]["text"], "Prefer papers with code");
     assert_eq!(shared["permission"], "editor");
 
     let added = tool(&app, &token, "add_item", add.clone()).await.unwrap();
@@ -9200,6 +9208,8 @@ async fn an_export_moves_to_another_instance() {
     alice.set_status(&read, "not_interesting").await;
     alice.favourite(&starred, true).await;
     alice.note(&starred, "Mine").await;
+    let until = self::day(&old, 8);
+    alice.focus(&papers, "With code", &until).await;
     // The export is made during a break, and imported on an instance that knows of none.
     let day = day(&old, 10);
     alice.away_until(&day).await;
@@ -9223,6 +9233,7 @@ async fn an_export_moves_to_another_instance() {
     assert_eq!(counts(&done[1]), [7, 0, 0, 0]);
     assert_eq!(counts(&done[2]), [2, 0, 1, 0]);
     let back = moved.export().await;
+    assert_eq!(back["lists"][1]["focuses"][0]["text"], "With code");
     assert_eq!(portable(&back), portable(&export));
 
     // Again: nothing twice.
@@ -9780,4 +9791,319 @@ async fn list_statistics_count_each_item_once_for_all_members() {
     let res = bob.get(&format!("{}?since=yesterday", stats(&list))).await;
     assert_eq!(res.status, StatusCode::UNPROCESSABLE_ENTITY);
     assert_eq!(res.json()["error"], "Invalid since date.");
+}
+
+impl Browser {
+    /// Sets a focus on `list` through the API; returns it.
+    async fn focus(&mut self, list: &str, text: &str, last_day: &str) -> Value {
+        let uri = format!("/api/v1/lists/{list}/focuses");
+        let focus = json!({"text": text, "last_day": last_day});
+        let res = self.json(Method::POST, &uri, focus, true).await;
+        assert_eq!(res.status, StatusCode::CREATED, "{}", res.body);
+        res.json()
+    }
+
+    /// The texts of the focuses of `list`, from the API.
+    async fn focuses(&mut self, list: &str) -> Vec<String> {
+        let one = self.get(&format!("/api/v1/lists/{list}")).await.json();
+        let all = self.get("/api/v1/lists").await.json();
+        let same = all.as_array().unwrap().iter().find(|l| l["id"] == list);
+        assert_eq!(same.unwrap()["focuses"], one["focuses"]);
+        let focuses = one["focuses"].as_array().unwrap();
+        let text = |f: &Value| f["text"].as_str().unwrap().to_owned();
+        focuses.iter().map(text).collect()
+    }
+
+    async fn live_in(&mut self, zone: &str) {
+        let zone = json!({"timezone": zone});
+        let res = self.json(Method::PATCH, "/api/v1/me", zone, true).await;
+        assert_eq!(res.status, StatusCode::OK, "{}", res.body);
+    }
+}
+
+#[tokio::test]
+async fn owners_set_change_and_end_focuses() {
+    let state = state(Config::default()).await;
+    let app = router(state.clone());
+    let mut alice = setup(&app).await;
+    let list = alice.create_list(json!({"name": "Papers"})).await;
+    let other = alice.create_list(json!({"name": "Blogs"})).await;
+    assert!(alice.focuses(&list).await.is_empty());
+
+    // The first to end first; on the same day, the first set.
+    let late = alice.focus(&list, " Late ", &day(&state, 9)).await;
+    alice.focus(&list, "Soon", &day(&state, 2)).await;
+    alice.focus(&list, "Soon too", &day(&state, 2)).await;
+    assert_eq!(late["text"], "Late");
+    assert_eq!(late["last_day"], day(&state, 9));
+    let end = format!("{}T00:00:00Z", day(&state, 10));
+    assert_eq!(late["ends_at"], end);
+    assert_eq!(alice.focuses(&list).await, ["Soon", "Soon too", "Late"]);
+    assert!(alice.focuses(&other).await.is_empty());
+
+    let all = format!("/api/v1/lists/{list}/focuses");
+    let uri = format!("{all}/{}", late["id"].as_str().unwrap());
+    let first = json!({"last_day": day(&state, 0)});
+    let res = alice.json(Method::PATCH, &uri, first, true).await;
+    assert_eq!(res.json()["text"], "Late", "absent fields are kept");
+    assert_eq!(alice.focuses(&list).await, ["Late", "Soon", "Soon too"]);
+    let res = alice
+        .json(Method::PATCH, &uri, json!({"text": "First"}), true)
+        .await;
+    assert_eq!(res.json()["last_day"], day(&state, 0));
+
+    for bad in [
+        json!({"text": " "}),
+        json!({"text": "x".repeat(501)}),
+        json!({"last_day": "soon"}),
+        json!({"last_day": ""}),
+        json!({"last_day": day(&state, -1)}),
+        json!({"last_day": day(&state, 366)}),
+    ] {
+        let res = alice.json(Method::PATCH, &uri, bad.clone(), true).await;
+        assert_eq!(res.status, StatusCode::UNPROCESSABLE_ENTITY, "{bad}");
+        assert!(res.json()["error"].is_string());
+        let mut new = json!({"text": "x", "last_day": day(&state, 1)});
+        let bad = bad.as_object().unwrap().clone();
+        new.as_object_mut().unwrap().extend(bad);
+        let res = alice.json(Method::POST, &all, new.clone(), true).await;
+        assert_eq!(res.status, StatusCode::UNPROCESSABLE_ENTITY, "{new}");
+    }
+    let good = json!({"text": "x", "last_day": day(&state, 365)});
+    // Another list's address does not reach it.
+    let elsewhere = uri.replace(&list, &other);
+    for method in [Method::PATCH, Method::DELETE] {
+        let res = alice
+            .json(method.clone(), &elsewhere, good.clone(), true)
+            .await;
+        assert_eq!(res.status, StatusCode::NOT_FOUND);
+        let res = alice.json(method, &uri, good.clone(), false).await;
+        assert_eq!(res.status, StatusCode::FORBIDDEN);
+    }
+    let res = alice.json(Method::POST, &all, good.clone(), false).await;
+    assert_eq!(res.status, StatusCode::FORBIDDEN);
+
+    // Members read them; only owners set them.
+    add_user(&state, "carol", PASSWORD).await;
+    let mut carol = Browser::new(&app);
+    carol.login("carol", PASSWORD).await;
+    let mut bob = bob(&app, &state, &list, "viewer").await;
+    for permission in ["viewer", "editor"] {
+        sqlx::query("UPDATE memberships SET permission = ? WHERE user_id = 'bob'")
+            .bind(permission)
+            .execute(&state.db)
+            .await
+            .unwrap();
+        assert_eq!(bob.focuses(&list).await, ["First", "Soon", "Soon too"]);
+        for (who, refused) in [
+            (&mut bob, StatusCode::FORBIDDEN),
+            (&mut carol, StatusCode::NOT_FOUND),
+        ] {
+            for (method, uri) in [
+                (Method::POST, &all),
+                (Method::PATCH, &uri),
+                (Method::DELETE, &uri),
+            ] {
+                let res = who.json(method.clone(), uri, good.clone(), true).await;
+                assert_eq!(res.status, refused, "{permission} {method}");
+            }
+            let page = uri.trim_start_matches("/api/v1");
+            let form = [("text", "x"), ("last_day", &day(&state, 1))];
+            for uri in [
+                format!("/lists/{list}/focuses"),
+                page.to_owned(),
+                format!("{page}/end"),
+            ] {
+                assert_eq!(who.post(&uri, &form).await.status, refused, "{uri}");
+            }
+        }
+    }
+
+    // With an owner's token.
+    let token = alice.new_token(json!({"name": "T"})).await;
+    let req = Request::delete(&uri)
+        .header(header::AUTHORIZATION, format!("Bearer {token}"))
+        .body(Body::empty())
+        .unwrap();
+    assert_eq!(send(app, req).await.status, StatusCode::NO_CONTENT);
+    assert_eq!(alice.focuses(&list).await, ["Soon", "Soon too"]);
+    let res = alice.json(Method::DELETE, &uri, json!({}), true).await;
+    assert_eq!(res.status, StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn a_focus_ends_for_everyone_with_the_last_day_of_whoever_set_it() {
+    let state = state(Config::default()).await;
+    let app = router(state.clone());
+    let mut alice = setup(&app).await;
+    let list = default_list(&state, "alice").await;
+    let mut bob = bob(&app, &state, &list, "owner").await;
+    alice.live_in("Pacific/Kiritimati").await;
+    bob.live_in("Pacific/Honolulu").await;
+    let zone = jiff::tz::TimeZone::get("Pacific/Kiritimati").unwrap();
+    let today = state.clock.now().to_zoned_datetime(zone.clone()).date();
+    let end = today.tomorrow().unwrap().to_zoned_datetime(zone).unwrap();
+
+    // Today there, a day ahead of Bob, who reads his own day.
+    let focus = alice.focus(&list, "Today", &today.to_string()).await;
+    assert_eq!(time(&focus["ends_at"]), end.timestamp());
+    let seen = &bob.get(&format!("/api/v1/lists/{list}")).await.json()["focuses"][0];
+    assert_eq!(seen["ends_at"], focus["ends_at"]);
+    let before = today.yesterday().unwrap().to_string();
+    assert_eq!(seen["last_day"], before);
+
+    // His form changes the text without moving the end, unless he picks another day.
+    let id = focus["id"].as_str().unwrap();
+    let uri = format!("/lists/{list}/focuses/{id}");
+    let form = [("text", "Changed"), ("last_day", before.as_str())];
+    let res = bob.post(&uri, &form).await;
+    assert_eq!(res.status, StatusCode::SEE_OTHER, "{}", res.body);
+    let seen = &alice.get(&format!("/api/v1/lists/{list}")).await.json()["focuses"][0];
+    assert_eq!(seen["text"], "Changed");
+    assert_eq!(seen["ends_at"], focus["ends_at"]);
+    // Nor does the API, for the day it gave him.
+    let api = format!("/api/v1{uri}");
+    let same = json!({"last_day": before});
+    let res = bob.json(Method::PATCH, &api, same, true).await;
+    assert_eq!(res.status, StatusCode::OK, "{}", res.body);
+    assert_eq!(res.json()["ends_at"], focus["ends_at"]);
+    // Another day is his, and ends where he lives.
+    let his = today.to_string();
+    let res = bob
+        .json(Method::PATCH, &api, json!({"last_day": his}), true)
+        .await;
+    let zone = jiff::tz::TimeZone::get("Pacific/Honolulu").unwrap();
+    let later = today.tomorrow().unwrap().to_zoned_datetime(zone).unwrap();
+    assert_eq!(time(&res.json()["ends_at"]), later.timestamp());
+    let back = json!({"last_day": his});
+    let res = alice.json(Method::PATCH, &api, back, true).await;
+    assert_eq!(res.json()["ends_at"], focus["ends_at"]);
+    // Alice moving house does not move it either.
+    alice.live_in("Europe/Paris").await;
+    let seen = &alice.get(&format!("/api/v1/lists/{list}")).await.json()["focuses"][0];
+    assert_eq!(seen["ends_at"], focus["ends_at"]);
+
+    // There until its very last second, then nowhere.
+    let left = end.timestamp().duration_since(state.clock.now());
+    state
+        .clock
+        .advance(left - jiff::SignedDuration::from_secs(1));
+    for who in [&mut alice, &mut bob] {
+        assert_eq!(who.focuses(&list).await, ["Changed"]);
+    }
+    state.clock.advance(jiff::SignedDuration::from_secs(1));
+    for who in [&mut alice, &mut bob] {
+        assert!(who.focuses(&list).await.is_empty());
+        let page = who.get(&format!("/lists/{list}")).await.body;
+        assert!(!page.contains("Changed"));
+        assert!(!who.export().await.to_string().contains("Changed"));
+        for method in [Method::PATCH, Method::DELETE] {
+            let res = who.json(method, &api, json!({"text": "x"}), true).await;
+            assert_eq!(res.status, StatusCode::NOT_FOUND);
+        }
+    }
+    // The next one takes its place.
+    let tomorrow = day(&state, 1);
+    alice.focus(&list, "Next", &tomorrow).await;
+    let kept: Vec<String> = sqlx::query_scalar("SELECT text FROM focuses")
+        .fetch_all(&state.db)
+        .await
+        .unwrap();
+    assert_eq!(kept, ["Next"]);
+}
+
+#[tokio::test]
+async fn the_list_page_sets_changes_and_ends_focuses() {
+    let state = state(Config::default()).await;
+    let app = router(state.clone());
+    let mut alice = setup(&app).await;
+    let list = default_list(&state, "alice").await;
+    let mut bob = bob(&app, &state, &list, "viewer").await;
+    let uri = format!("/lists/{list}");
+    let all = format!("{uri}/focuses");
+    let until = day(&state, 3);
+    assert!(alice.get(&uri).await.body.contains("Set a focus"));
+    assert!(!bob.get(&uri).await.body.contains("Focus"));
+
+    // Refused, what was typed stays, in a form left open.
+    let bad = [("text", "Papers <b>"), ("last_day", "2020-01-01")];
+    let res = alice.post(&all, &bad).await;
+    assert_eq!(res.status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert!(res.body.contains("Give the last day as YYYY-MM-DD"));
+    assert!(res.body.contains(r#"value="2020-01-01""#));
+    assert!(res.body.contains(r#"<details class="fold new" open>"#));
+    assert!(!res.body.contains("Papers <b>") && res.body.contains("Papers &#60;b&#62;"));
+    let good = [("text", "Papers <b>"), ("last_day", until.as_str())];
+    let res = alice.post_raw(&all, &good).await;
+    assert_eq!(res.status, StatusCode::FORBIDDEN);
+    let res = alice.post(&all, &good).await;
+    assert_eq!(res.status, StatusCode::SEE_OTHER);
+    assert_eq!(res.location(), uri);
+
+    let page = bob.get(&uri).await.body;
+    assert!(page.contains("Papers &#60;b&#62;") && page.contains(&format!("Last day: {until}")));
+    assert!(!page.contains("/focuses"));
+    let page = alice.get(&uri).await.body;
+    assert!(page.contains(&format!("Last day: {until}")));
+    let change = page.split(&format!(r#"action="{all}/"#)).nth(1).unwrap();
+    let one = format!("{all}/{}", change.split('"').next().unwrap());
+
+    let res = alice
+        .post(&one, &[("text", ""), ("last_day", &until)])
+        .await;
+    assert_eq!(res.status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert!(res.body.contains("Say what to look for"));
+    assert!(res.body.contains(r#"<details class="fold new">"#));
+    let next = day(&state, 4);
+    let res = alice
+        .post(&one, &[("text", "Posts"), ("last_day", &next)])
+        .await;
+    assert_eq!(res.status, StatusCode::SEE_OTHER);
+    let page = bob.get(&uri).await.body;
+    assert!(page.contains("Posts") && page.contains(&format!("Last day: {next}")));
+    for gone in ["first", "again"] {
+        let res = alice.post(&format!("{one}/end"), &[]).await;
+        assert_eq!(res.status, StatusCode::SEE_OTHER, "{gone}");
+        assert!(!bob.get(&uri).await.body.contains("Focus"));
+    }
+    assert_eq!(alice.post(&one, &good).await.status, StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn an_import_takes_the_focuses_of_new_lists_that_are_not_over() {
+    let state = state(Config::default()).await;
+    let mut alice = setup(&router(state.clone())).await;
+    let mine = alice.create_list(json!({"name": "Mine"})).await;
+    let focus = |text: &str, n: i64| {
+        let ends_at = (state.clock.now() + days(n)).to_string();
+        json!({"text": text, "ends_at": ends_at})
+    };
+    // Fractions of a second are dropped.
+    let now = state.clock.now();
+    let fraction = jiff::SignedDuration::from_millis(900);
+    let split = (now + days(2) + fraction).to_string();
+    let just_over = (now + fraction).to_string();
+    let focuses = json!([
+        focus("Later", 5),
+        focus("Now", 1),
+        focus("Over", 0),
+        focus("Year", 366),
+        focus("Far", 368),
+        {"text": "Split", "ends_at": split},
+        {"text": "Just over", "ends_at": just_over},
+        focus("", 1),
+        {"text": "When?", "ends_at": "soon"},
+        "bad",
+    ]);
+    let list =
+        |id: &str, name: &str| json!({"id": id, "name": name, "items": [], "focuses": focuses});
+    let export = json!({"version": 1, "lists": [list("x", "New"), list("y", "Mine")]});
+    let done = alice.import_export(&export).await;
+    assert_eq!(counts(&done[0]), [0, 0, 0, 4]);
+    let new = done[0]["id"].as_str().unwrap();
+    assert_eq!(alice.focuses(new).await, ["Now", "Split", "Later", "Year"]);
+    let list = alice.get(&format!("/api/v1/lists/{new}")).await.json();
+    assert_eq!(time(&list["focuses"][1]["ends_at"]), now + days(2));
+    assert_eq!(done[1]["id"], json!(mine));
+    assert!(alice.focuses(&mine).await.is_empty());
 }

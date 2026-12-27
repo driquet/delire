@@ -27,8 +27,8 @@ use utoipa_axum::{
 };
 
 use crate::{
-    account, admin, atom, auth, breaks, config::Config, export, fetch::Fetcher, guide, import,
-    items, lists, mcp, oidc, sources, stats, tokens, web,
+    account, admin, atom, auth, breaks, config::Config, export, fetch::Fetcher, focus, guide,
+    import, items, lists, mcp, oidc, sources, stats, tokens, web,
 };
 
 #[derive(Clone)]
@@ -118,6 +118,8 @@ pub fn router(state: AppState) -> Router {
             lists::remove_list
         ))
         .routes(routes!(stats::get_list_stats))
+        .routes(routes!(focus::post_focus))
+        .routes(routes!(focus::patch_focus, focus::delete_focus))
         .routes(routes!(sources::list_sources, sources::post_source))
         .routes(routes!(sources::patch_source, sources::delete_source))
         .routes(routes!(items::list_items, items::add_item))
@@ -161,6 +163,9 @@ pub fn router(state: AppState) -> Router {
             get(lists::general_tab).post(lists::save_form),
         )
         .route("/lists/{id}/delete", post(lists::delete_form))
+        .route("/lists/{id}/focuses", post(focus::add_form))
+        .route("/lists/{id}/focuses/{focus}", post(focus::change_form))
+        .route("/lists/{id}/focuses/{focus}/end", post(focus::end_form))
         .route(
             "/lists/{id}/members",
             get(lists::members_tab).post(lists::add_member_form),

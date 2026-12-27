@@ -14,6 +14,7 @@ use utoipa::ToSchema;
 use crate::{
     app::AppState,
     auth::User,
+    focus,
     items::{self, Importance, ItemType, ItemView, Reason, Status},
     lists::{ListView, my_lists},
     sources::{self, SourceView},
@@ -39,10 +40,18 @@ pub struct Export {
 struct ExportedList {
     #[serde(flatten)]
     list: ListView,
+    /// What to look for in it for a while, on top of its description.
+    focuses: Vec<ExportedFocus>,
     /// The feeds délire reads into it; null unless I am an owner, who alone sees them.
     sources: Option<Vec<ExportedSource>>,
     /// Newest first, archived and expired ones included.
     items: Vec<ExportedItem>,
+}
+
+#[derive(Serialize, Deserialize, ToSchema)]
+pub(crate) struct ExportedFocus {
+    pub(crate) text: String,
+    pub(crate) ends_at: String,
 }
 
 /// What it takes to add the source again.
@@ -136,7 +145,7 @@ impl From<ItemView> for ExportedItem {
 }
 
 /// My data as one JSON file: every list I am a member of, all its items, and my status,
-/// favourite and note on each, and the sources of the lists I own. Nothing about other members.
+/// favourite and note on each, the focuses of each list, and the sources of those I own. Nothing about other members.
 #[utoipa::path(get, path = "/api/v1/export", tag = "account", responses(
     (status = OK, body = Export, description = "Sent as a file to save, `delire-<date>.json`"),
     (status = UNAUTHORIZED, description = "Not logged in"),
@@ -149,6 +158,7 @@ pub async fn get_export(State(state): State<AppState>, user: User) -> Result<Res
         let list_id = view.item.list_id.clone();
         by_list.entry(list_id).or_default().push(view.into());
     }
+    let mut focuses = focus::of_user(&state.db, &user, now).await?;
     let mut sources = sources::of_owner(&state.db, &user.id).await?;
     let export = Export {
         version: VERSION,
@@ -157,6 +167,15 @@ pub async fn get_export(State(state): State<AppState>, user: User) -> Result<Res
         lists: lists
             .into_iter()
             .map(|list| ExportedList {
+                focuses: focuses
+                    .remove(&list.id)
+                    .unwrap_or_default()
+                    .into_iter()
+                    .map(|f| ExportedFocus {
+                        text: f.text,
+                        ends_at: f.ends_at,
+                    })
+                    .collect(),
                 sources: sources
                     .remove(&list.id)
                     .map(|s| s.into_iter().map(ExportedSource::from).collect()),

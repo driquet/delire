@@ -67,6 +67,20 @@ curl -H "Authorization: Bearer $DELIRE_TOKEN" \
 
 Without `since`, everything counts.
 
+## Set a focus
+
+An owner can say [what to look for in a list](../using/lists.md#focus) for a while:
+
+```sh
+curl -H "Authorization: Bearer $DELIRE_TOKEN" -H "Content-Type: application/json" \
+  -d '{"text": "Mostly prompt injection in email", "last_day": "2027-01-10"}' \
+  "$DELIRE_URL/api/v1/lists/$LIST_ID/focuses"
+```
+
+`last_day` is a day in your account's time zone, from today to 365 days from now. The answer has the focus's `id`, and `ends_at`, the moment it ends for everyone.
+
+Each list comes with its `focuses`, next to its `description`, the first to end first. Those that are over are left out. To change the text or the last day, `PATCH …/focuses/$FOCUS_ID`: sending back the `last_day` you were given does not move the end. To end it now, `DELETE` it.
+
 ## Archive an item
 
 ```sh

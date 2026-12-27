@@ -17,7 +17,7 @@ An agent can curate your lists over [MCP](https://modelcontextprotocol.io): it f
     ```
 
     The secret is shown once.
-3. **Describe the list.** The agent reads the list's description, so write there what the list is for, which sources to follow and what to leave out.
+3. **Describe the list.** The agent reads the list's description, so write there what the list is for, which sources to follow and what to leave out. For what matters only for a while, set a [focus](../using/lists.md#focus): the agent reads it too, and it ends on its own. No tool sets one.
 4. **Connect** in one of two ways.
 
     Over streamable HTTP, from anywhere that reaches your instance. When you create a token in Settings, this configuration is shown with your address and the token filled in. The names of the fields vary between agents: what matters is the address and the header.
@@ -54,7 +54,7 @@ An agent can curate your lists over [MCP](https://modelcontextprotocol.io): it f
 
 | Tool | Does |
 |---|---|
-| `list_lists` | The account's lists, with their descriptions |
+| `list_lists` | The account's lists, with their descriptions and focuses |
 | `add_item` | Adds an item from its URL alone, or with every field |
 | `list_items` | Searches a list, or returns what changed since the last look |
 | `get_item` | One item, with every member's status, favourite and note |

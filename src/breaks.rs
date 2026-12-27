@@ -26,7 +26,7 @@ use crate::{
 };
 
 /// The longest break. It catches a year mistyped.
-const MAX_DAYS: i64 = 365;
+pub(crate) const MAX_DAYS: i64 = 365;
 
 /// One member's breaks, each from its start to its end, oldest first and never overlapping.
 #[derive(Debug, Default, Clone)]

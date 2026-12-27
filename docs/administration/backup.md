@@ -63,7 +63,7 @@ Under Settings, Preferences, **Import a file**, with **délire** as the source, 
 - Each list goes into the same list if you are on it, else into one of the same name that you can edit, else into a new one that you own. Importing a file twice adds nothing twice.
 - Items keep the day they were added and the day they expire, with your status, favourite, note and snoozes. What has expired since the export is in Archive.
 - The feeds of lists you own come back too. Each starts like a feed just added, with its 5 newest entries, less the links the list already has.
-- A list already there keeps its settings, and its items stay as they are.
+- A new list gets its settings and the focuses that are not over. A list already there keeps its own, and its items stay as they are.
 
 To do again by hand: the members of your lists, your preferences, a reading break, API tokens, the addresses your feed reader follows, and thumbnails, which **Refresh** on an item brings back.
 

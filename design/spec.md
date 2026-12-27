@@ -48,6 +48,12 @@ The name is a French pun: « dé-lire », un-reading. délire is the cure for a 
 - Every member has a queue for the list, an agent included.
 - An owner adds a member directly by their whole email address, without an invitation; an address nobody has is said to be unknown, so that a typo shows. Owners see the members' addresses. The others see display names only, which need not be unique. The new member sees a one-time alert on their next visit ("Alice added you to *ML papers*") linking to the list, where they can leave.
 - A list's **description** says what the list is for. Agents read it with the list, so it is also where instructions to curators go, such as the sites to look at. The feeds délire reads itself are its sources (§2.9).
+- A list's **focuses** say what to look for in it for a while, on top of the description: "Mostly prompt injection in email. Prefer papers with code." A focus has a text (1 to 500 characters) and a last day.
+  - Only owners set, change or end one. Every member sees it.
+  - A list can have several. All of them apply; the first to end comes first, then the first set.
+  - The last day is from today to 365 days ahead, in the timezone of the owner who gives it. The focus ends with that day there: one moment, stored, the same for everyone. Each member is told the day it falls on in their own timezone. It does not move when the owner changes timezone, nor when another owner sends back the day they were shown, on the page or in the API.
+  - It ends on its own, with no job: once over, it is no longer returned or shown, and it is deleted when the next one is set on the list. Ending it early deletes it.
+  - délire stores and shows focuses, nothing more ([ADR 0002](adr/0002-no-curation-logic-on-the-server.md)): ranking and expiry do not change.
 - A list can have an **icon**, one of 50 or none, chosen by its owners and shown to all its members.
 - Rules:
   - Only an owner can delete a list; that deletes its items and every member's status, favourite and note on them.
@@ -117,7 +123,7 @@ The name is a French pun: « dé-lire », un-reading. délire is the cure for a 
 
 ### 2.5 Retention
 
-Items are kept until an editor hard-deletes them; nothing is deleted automatically ([ADR 0004](adr/0004-keep-every-item.md)). An expired item nobody touched is a clear signal for a curator, and the item is the list's memory of the URL (§2.2).
+Items are kept until an editor hard-deletes them; nothing is deleted automatically ([ADR 0004](adr/0004-keep-every-item.md)). An expired item nobody touched is a signal for a curator, weaker than one marked not interesting (it may only mean a busy week), and the item is the list's memory of the URL (§2.2).
 
 ### 2.6 Favourites and notes
 
@@ -215,6 +221,8 @@ SQLite, WAL mode. IDs are ULIDs (text) unless noted. Timestamps are UTC, RFC 333
 
 **lists**: `id`, `name`, `description` NULL, `ttl_high_days` NULL, `ttl_normal_days` NULL, `ttl_low_days` NULL (NULL = instance default), `created_at`, `icon` NULL (a name in `assets/list-icons.svg`, checked by the server).
 
+**focuses**: `id`, `list_id` (deleted with the list), `text`, `ends_at` (the end of its last day in the timezone of the owner who set it).
+
 **memberships**: `list_id`, `user_id` (PK together), `permission` (`viewer`, `editor`, `owner`), `created_at`.
 
 **alerts**: one-time messages to a user, shown on their next page and then deleted. `id`, `user_id`, `message` (plain text, written in the user's language), `url` NULL (where it leads), `created_at`. Removing a member, or deleting a list, deletes the alerts leading to that list.
@@ -280,8 +288,10 @@ Under `/api/v1`, JSON. Accepts a bearer token or a web session (with CSRF). A to
 
 | Method | Path | Permission | Purpose |
 |---|---|---|---|
-| GET / POST | `/lists` | — | My lists (with my permission, description and icon); create a list (I become owner) |
+| GET / POST | `/lists` | — | My lists (with my permission, description, focuses and icon); create a list (I become owner) |
 | GET / PATCH / DELETE | `/lists/{id}` | viewer / owner / owner | One list; rename, description, icon, TTLs; delete. `icon` is one of the names in the OpenAPI document, or null; another is refused (422) |
+| POST | `/lists/{id}/focuses` | owner | Set a focus (§2.1) by `{"text", "last_day": "2027-01-10"}`, a day in my timezone (422 out of range). Lists come with their `focuses`, each with its `id`, `text`, `last_day` in my timezone and `ends_at`; those that are over are left out |
+| PATCH / DELETE | `/lists/{id}/focuses/{focus_id}` | owner | Its text and last day; end it now. 404 once it is over |
 | GET / POST | `/lists/{id}/members` | viewer / owner | Members and permissions; add by `{"email", "permission"}` (default `viewer`). Each has a `user_id`, and an `email` that is null unless I own the list |
 | PATCH / DELETE | `/lists/{id}/members/{user_id}` | owner (DELETE self: any member) | Change a permission; remove, or leave for my own id. The last owner can be neither demoted nor removed (409) |
 | GET | `/lists/{id}/stats` | viewer | What became of the items, by importance, for all members (§2.11): `read`, `not_interesting`, `expired`, `favourite`; `since` (RFC 3339) for what happened from then on |
@@ -340,13 +350,13 @@ Same binary, two transports, both authenticated with the user's API token:
 
 | Tool | Wraps | Use |
 |---|---|---|
-| `list_lists` | GET /lists | Lists the agent is a member of, with each description |
+| `list_lists` | GET /lists | Lists the agent is a member of, each with its description and focuses |
 | `add_item` | POST /lists/{id}/items | Add an item (URL only or full); returns `created` and `item` |
 | `list_items` | GET /lists/{id}/items | Search with the §6 syntax, avoid duplicates, see what members did (`updated_since`, `include_states`); returns `items` and `as_of`, the next `updated_since` |
 | `get_item` | GET /items/{id} | One item with every member's status, favourite and note |
 | `update_item` | PATCH /items/{id} | Change importance, tags, title, summary; move |
 
-The `add_item` description says `created: false` (the API's 200) means the URL is already known and must not be retried. A tool call is a REST request made with the caller's token, so permissions, validation and the write limit are the API's own; `/mcp` takes tokens only, never a browser session. The documentation carries an agent skill, `skills/delire/SKILL.md`, which covers curating a list.
+The `add_item` description says `created: false` (the API's 200) means the URL is already known and must not be retried. A tool call is a REST request made with the caller's token, so permissions, validation and the write limit are the API's own; `/mcp` takes tokens only, never a browser session. No tool sets a focus: an agent reads it here, and an owner sets it on the page or over the REST API. The documentation carries an agent skill, `skills/delire/SKILL.md`, which covers curating a list.
 
 ## 6. Web UI
 
@@ -431,7 +441,7 @@ The options have a list select (all my lists, or one, by its id) and a sort sele
 - Any agent through the API or MCP
 - A known URL opens the existing item with "Already in *list*"
 
-**Lists page**: My lists and Shared lists, as in the sidebar; create, rename, set TTLs, edit the description (hint: what the list is for, instructions for curators), choose the icon (a button before the name opens a grid of pictures, or None; saved with the form; it takes the place of the initial on this page, and comes before the name on the list's own page), manage members (add by email, for owners only; permission), leave, delete. A list opens its own page, which links to its queue and has four tabs, each with its own address: **General** (name, description, icon, expiry, statistics (§2.11), Delete), **Members**, **Sources** (owners only) and **Follow**. Members who do not own it read its description, expiry and statistics in General. A changed permission applies at once. Removing a member or leaving asks first: their statuses, favourites and notes on the list are deleted. **Sources**: each feed with its address, importance, tags, last check and what went wrong, if anything, and what became of its last 30 items to leave the queue (§2.9); Change (importance and tags) and Remove, which asks first; and a form to add one, which reads the feed at once. Its first entries follow within moments: the page says how many are about to be added. A "!" on the tab says that the last check of a source failed. **Follow**: "Follow this list in a feed reader" makes my feed address (§2.8), shown once; Replace and Remove ask first. A member added by someone else sees a one-time alert on their next visit, linking to the list.
+**Lists page**: My lists and Shared lists, as in the sidebar; create, rename, set TTLs, edit the description (hint: what the list is for, instructions for curators), choose the icon (a button before the name opens a grid of pictures, or None; saved with the form; it takes the place of the initial on this page, and comes before the name on the list's own page), manage members (add by email, for owners only; permission), leave, delete. A list opens its own page, which links to its queue and has four tabs, each with its own address: **General** (name, description, icon, expiry, focuses, statistics (§2.11), Delete), **Members**, **Sources** (owners only) and **Follow**. Members who do not own it read its description, expiry, focuses and statistics in General. **Focus** comes below the settings: each with its text and last day; for owners, Change, End, which asks first, and a form to set one. A changed permission applies at once. Removing a member or leaving asks first: their statuses, favourites and notes on the list are deleted. **Sources**: each feed with its address, importance, tags, last check and what went wrong, if anything, and what became of its last 30 items to leave the queue (§2.9); Change (importance and tags) and Remove, which asks first; and a form to add one, which reads the feed at once. Its first entries follow within moments: the page says how many are about to be added. A "!" on the tab says that the last check of a source failed. **Follow**: "Follow this list in a feed reader" makes my feed address (§2.8), shown once; Replace and Remove ask first. A member added by someone else sees a one-time alert on their next visit, linking to the list.
 
 **Log in, sign-up and setup**: the logo, the instance's name and a line on what délire is, above one panel. With both login modes on, SSO comes first, then the password form. Choosing a password there, or in Settings, takes typing it twice. After an error, the email is kept and the focus goes to the field to correct.
 
@@ -487,9 +497,9 @@ Two tabs: General (the instance settings) and Users.
 ## 8. Backup, export, import
 
 - **Backup** (v1): `delire backup <file>` writes a consistent SQLite snapshot while the server runs, readable by its owner only. It refuses a file that exists unless `--force`, which replaces it only once the new copy is complete, and always refuses the live database's own files.
-- **Export** (v1): `GET /api/v1/export`, or the button in Settings, gives one JSON file, `delire-<date>.json`: `version` (1; it goes up when a field changes meaning or goes away, not when one is added), `delire_version` (for information), `exported_at` and `lists`. Each list I am a member of has its settings, my permission, its `sources` if I own it (address, name, importance, tags; null otherwise) and all its `items`, archived and expired ones included; each item has its fields and my status, reason, deadline, favourite, note and snoozes, named as in the API. The file never says what another member did or who added an item, and holds no account detail, email, password, token or feed address. A source's address is there as given, even if it holds a secret. Thumbnails are left out: `image_url` is there to make them again.
+- **Export** (v1): `GET /api/v1/export`, or the button in Settings, gives one JSON file, `delire-<date>.json`: `version` (1; it goes up when a field changes meaning or goes away, not when one is added), `delire_version` (for information), `exported_at` and `lists`. Each list I am a member of has its settings, my permission, its `focuses` (text and end), its `sources` if I own it (address, name, importance, tags; null otherwise) and all its `items`, archived and expired ones included; each item has its fields and my status, reason, deadline, favourite, note and snoozes, named as in the API. The file never says what another member did or who added an item, and holds no account detail, email, password, token or feed address. A source's address is there as given, even if it holds a secret. Thumbnails are left out: `image_url` is there to make them again.
 - **Import** (v1): `POST /api/v1/import`, or `/settings/import`, takes a file of at most 20 MB, tells its format from its content and stores it in one transaction. No page is fetched. A link the list already has is skipped and left as it is; what is not valid is counted, not fatal. The form asks for the source (Bookmarks at first, or délire), then the list and importance unless it is délire, then the file, and refuses a file of the other source, naming the right one. Two formats:
-  - *A délire export.* Each list goes into the one with the same id if I am a member (skipped if only a viewer), else into one of the same name that I can edit, else into a new one that I own, with its settings. Items keep their creation date, expiry and importance; my status, archive date, favourite, note, snoozes and own deadline come back, and only breaks after the import push that deadline further. Sources come back on lists I own, without being read: their next check counts as the first (5 entries, §2.9). A higher `version` is refused, naming the `delire_version` that wrote the file.
+  - *A délire export.* Each list goes into the one with the same id if I am a member (skipped if only a viewer), else into one of the same name that I can edit, else into a new one that I own, with its settings and the focuses that are not over, which end when they would have; one that ends later than a focus can is not valid. A list already there keeps its own. Items keep their creation date, expiry and importance; my status, archive date, favourite, note, snoozes and own deadline come back, and only breaks after the import push that deadline further. Sources come back on lists I own, without being read: their next check counts as the first (5 entries, §2.9). A higher `version` is refused, naming the `delire_version` that wrote the file.
   - *Bookmarks* (Netscape HTML). Into one list I can edit, with one importance, added as of now. Address, title and `TAGS` are kept.
 
 ## 9. Background jobs

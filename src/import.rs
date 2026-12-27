@@ -26,8 +26,9 @@ use crate::{
     auth::{self, User},
     breaks::Breaks,
     db,
-    export::{self, ExportedItem, ExportedSource},
+    export::{self, ExportedFocus, ExportedItem, ExportedSource},
     fetch::{cut, squash},
+    focus,
     i18n::Lang,
     items::{self, Importance, NewItem, Reason, Status, Valid, writable_lists},
     lists::{self, ListView, Settings, my_lists},
@@ -124,9 +125,11 @@ struct FileList {
     /// On the instance it comes from.
     id: String,
     settings: Settings,
+    /// Those that are not over.
+    focuses: Vec<ExportedFocus>,
     sources: Vec<ExportedSource>,
     entries: Vec<Entry>,
-    /// How many of its items and sources cannot be read.
+    /// How many of its items, focuses and sources cannot be read.
     invalid: usize,
 }
 
@@ -160,6 +163,9 @@ struct RawList {
     ttl_high_days: Option<i64>,
     ttl_normal_days: Option<i64>,
     ttl_low_days: Option<i64>,
+    /// Absent before 0.4.0.
+    #[serde(default)]
+    focuses: Vec<Lenient<ExportedFocus>>,
     sources: Option<Vec<Lenient<ExportedSource>>>,
     items: Vec<Lenient<ExportedItem>>,
 }
@@ -226,6 +232,17 @@ fn read_export(body: &[u8], now: Timestamp) -> std::result::Result<Vec<FileList>
                     })
                 })
                 .collect();
+            let mut focuses = Vec::new();
+            for focus in list.focuses {
+                match focus {
+                    Lenient::Good(focus) => match exported_focus(*focus, now) {
+                        Some((end, focus)) if end > now => focuses.push(focus),
+                        Some(_) => {}
+                        None => invalid += 1,
+                    },
+                    Lenient::Bad(_) => invalid += 1,
+                }
+            }
             let mut sources = Vec::new();
             for source in list.sources.unwrap_or_default() {
                 match source {
@@ -236,6 +253,7 @@ fn read_export(body: &[u8], now: Timestamp) -> std::result::Result<Vec<FileList>
             Ok(FileList {
                 id: list.id,
                 settings,
+                focuses,
                 sources,
                 entries,
                 invalid,
@@ -247,6 +265,16 @@ fn read_export(body: &[u8], now: Timestamp) -> std::result::Result<Vec<FileList>
 /// An expiry further off than this is not délire's: times to live are ten years at most, and
 /// reading breaks have to add up to it without leaving the calendar.
 const FAR: SignedDuration = SignedDuration::from_hours(100 * 366 * 24);
+
+/// A focus as it was exported, and when it ends; None if something in it is not valid.
+fn exported_focus(given: ExportedFocus, now: Timestamp) -> Option<(Timestamp, ExportedFocus)> {
+    let end: Timestamp = given.ends_at.parse().ok()?;
+    // Compared as text once stored, so to the second like every other time.
+    let end = Timestamp::from_second(end.as_second()).ok()?;
+    let text = focus::checked_text(given.text).ok()?;
+    let ends_at = end.to_string();
+    (end <= now + focus::LONGEST).then_some((end, ExportedFocus { text, ends_at }))
+}
 
 /// An item as it was exported; None if something in it is not valid.
 fn exported(item: ExportedItem, now: Timestamp) -> Option<Entry> {
@@ -544,7 +572,13 @@ async fn import(
                         // Lists are shown in the order I joined them: a second apart keeps it, after
                         // those I have.
                         let joined = now + SignedDuration::from_secs(i as i64 + 1);
-                        lists::create_in(&mut tx, &user.id, &list.settings, joined).await?
+                        let id =
+                            lists::create_in(&mut tx, &user.id, &list.settings, joined).await?;
+                        // Like the settings: a list already there keeps its own.
+                        for f in &list.focuses {
+                            focus::insert(&mut tx, &id, &f.text, &f.ends_at).await?;
+                        }
+                        id
                     }
                 };
                 if !one.read_only {

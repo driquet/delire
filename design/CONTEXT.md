@@ -45,6 +45,10 @@ _Avoid_: Score, rating, performance
 What a list is for, written by its owners. Agents read it with the list, so it also holds instructions to curators, such as where to look.
 _Avoid_: Brief, prompt
 
+**Focus**:
+What to look for in a list for a while, on top of its description: a short text with a last day, set by an owner and seen by every member. It ends on its own, at the same moment for everyone. A list can have several at once, and all of them apply.
+_Avoid_: Request, goal, theme, campaign
+
 ## Items
 
 **Item**:

@@ -56,6 +56,71 @@
 </section>
 {% endif %}
 
+{% if list.owned() || !focuses.is_empty() %}
+<section class="panel">
+  <h2>{{ ctx.t("focus-title") }}</h2>
+  {% if list.owned() %}<p class="hint" id="focus-hint">{{ ctx.t("focus-hint") }}</p>{% endif %}
+  {% if !focuses.is_empty() %}
+  <ul class="rows focuses">
+    {% for f in focuses %}
+    <li>
+      <div>
+        <p class="summary" id="focus-{{ f.id }}">{{ f.text }}</p>
+        <small>{{ ctx.lang.t_args("focus-until", [("date", f.last_day.as_str())]) }}</small>
+      </div>
+      {% if list.owned() %}
+      <div class="row-actions">
+        <button class="quiet" type="button" popovertarget="change-{{ f.id }}" aria-describedby="focus-{{ f.id }}">{{ ctx.t("focus-change") }}</button>
+        <button class="quiet" type="button" popovertarget="end-{{ f.id }}" aria-describedby="focus-{{ f.id }}">{{ ctx.t("focus-end") }}</button>
+      </div>
+      <div class="panel ask" id="change-{{ f.id }}" popover role="dialog" aria-labelledby="change-{{ f.id }}-title">
+        <h2 id="change-{{ f.id }}-title">{{ ctx.t("focus-change-title") }}</h2>
+        <form method="post" action="/lists/{{ list.id }}/focuses/{{ f.id }}">
+          <input type="hidden" name="csrf" value="{{ ctx.csrf }}">
+          <label>{{ ctx.t("focus-text") }}
+            <textarea name="text" rows="3" maxlength="500" required>{{ f.text }}</textarea>
+          </label>
+          <label>{{ ctx.t("focus-last-day") }}
+            <input name="last_day" type="date" min="{{ focus_days.0 }}" max="{{ f.last_day.clone().max(focus_days.1.to_string()) }}" value="{{ f.last_day }}" placeholder="YYYY-MM-DD" required>
+          </label>
+          <div class="form-actions">
+            <button type="button" popovertarget="change-{{ f.id }}" popovertargetaction="hide">{{ ctx.t("cancel") }}</button>
+            <button class="primary" type="submit">{{ ctx.t("settings-save") }}</button>
+          </div>
+        </form>
+      </div>
+      <div class="panel ask" id="end-{{ f.id }}" popover role="dialog" aria-labelledby="end-{{ f.id }}-title">
+        <h2 id="end-{{ f.id }}-title">{{ ctx.t("focus-end-title") }}</h2>
+        <p>{{ ctx.t("focus-end-warning") }}</p>
+        <form class="form-actions" method="post" action="/lists/{{ list.id }}/focuses/{{ f.id }}/end">
+          <input type="hidden" name="csrf" value="{{ ctx.csrf }}">
+          <button type="button" popovertarget="end-{{ f.id }}" popovertargetaction="hide">{{ ctx.t("cancel") }}</button>
+          <button class="primary destroy" type="submit">{{ ctx.t("focus-end") }}</button>
+        </form>
+      </div>
+      {% endif %}
+    </li>
+    {% endfor %}
+  </ul>
+  {% endif %}
+  {% if list.owned() %}
+  <details class="fold new"{% if focus_form.is_some() %} open{% endif %}>
+    <summary>{{ ctx.t("focus-add") }}</summary>
+    <form method="post" action="/lists/{{ list.id }}/focuses">
+      <input type="hidden" name="csrf" value="{{ ctx.csrf }}">
+      <label>{{ ctx.t("focus-text") }}
+        <textarea name="text" rows="2" maxlength="500" required aria-describedby="focus-hint">{% if let Some(typed) = focus_form %}{{ typed.text }}{% endif %}</textarea>
+      </label>
+      <label>{{ ctx.t("focus-last-day") }}
+        <input name="last_day" type="date" min="{{ focus_days.0 }}" max="{{ focus_days.1 }}" value="{% if let Some(typed) = focus_form %}{{ typed.last_day }}{% endif %}" placeholder="YYYY-MM-DD" required>
+      </label>
+      <div class="form-actions"><button class="primary" type="submit">{{ ctx.t("focus-add") }}</button></div>
+    </form>
+  </details>
+  {% endif %}
+</section>
+{% endif %}
+
 {% if let Some((since, stats)) = stats %}
 <section class="panel">
   <h2>{{ ctx.t("stats-title") }}</h2>

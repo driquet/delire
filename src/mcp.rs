@@ -36,7 +36,7 @@ pub const PATH: &str = "/mcp";
 const INSTRUCTIONS: &str = "\
 délire is a reading queue. Items live in lists shared between members; each member archives, \
 stars and annotates items for themselves, and unread items expire on their own. To curate a \
-list: read its description with list_lists, see what members did with list_items \
+list: read its description and focuses with list_lists, see what members did with list_items \
 (updated_since, include_states), then add a few well-chosen items with add_item.";
 
 /// How a tool reaches the REST API.
@@ -207,7 +207,10 @@ impl Tools {
 impl Tools {
     /// The lists you are a member of, with your permission on each (viewer, editor or owner;
     /// adding and updating need editor) and its description: what the list is for, and often
-    /// instructions for curators, such as where to look. Read it before adding anything.
+    /// instructions for curators, such as where to look. `focuses` say what to look for at the
+    /// moment, on top of the description: they come first, all of them apply, and what the
+    /// description leaves out stays out. Each ends on its own (`ends_at`). Read both before
+    /// adding anything.
     #[tool(annotations(read_only_hint = true))]
     async fn list_lists(&self, call: Extensions) -> Result<CallToolResult, CallToolResult> {
         let (_, lists) = self.call(Method::GET, "/api/v1/lists", None, &call).await?;
