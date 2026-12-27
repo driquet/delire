@@ -52,15 +52,6 @@ Most tools in this space help you keep things. délire helps you let go of them.
 
 Choose one of the others if you want a reader view, offline reading, highlights, or a copy that outlives the original page. délire does none of that: a link opens the original. The two also work side by side, délire for what to read next and another for what to keep.
 
-## Built with AI
-
-AI wrote most of délire's code, and I'm comfortable saying so. I had two reasons:
-
-- **I wanted to see for myself** how far I could take a project without being too involved in the coding.
-- **It's a side project.** My days are already full, and they only have 24 hours. Without AI, délire would probably still be an idea.
-
-If that matters to you, take it into account before you host délire. The code, the [design decisions](design/adr/) and the tests are all here to read, and [issues](https://github.com/driquet/delire/issues) are welcome.
-
 ## About the name
 
 « Délire » is French for a frenzy; « dé-lire » would be to un-read.
@@ -83,6 +74,15 @@ DELIRE_PUBLIC_URL=http://127.0.0.1:8080 ./target/release/delire serve
 ```
 
 Open <http://127.0.0.1:8080> and create the first account. Data goes to `./data`.
+
+## Built with AI
+
+AI wrote most of délire's code, and I'm comfortable saying so. I had two reasons:
+
+- **I wanted to see for myself** how far I could take a project without being too involved in the coding, except for the critical parts.
+- **It's a side project.** My days are already full, and they only have 24 hours. Without AI, délire would probably still be an idea.
+
+If that matters to you, take it into account before you host délire. The code, the [design decisions](design/adr/) and the tests are all here to read, and [issues](https://github.com/driquet/delire/issues) are welcome.
 
 ## Licence
 
