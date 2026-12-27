@@ -38,7 +38,7 @@ What a feed holds. An entry of a source becomes an item once, or is skipped for 
 _Avoid_: Item (until it is one), post, article
 
 **Outcome**:
-What became of an item for the list as a whole: read, not interesting, expired, or still unread. Read by one member is read. Shown per source, over its last 30 items to leave the queue.
+What became of an item for the list as a whole: read, not interesting, expired, or still unread. Read by one member is read. Shown per source, over its last 30 items to leave the queue, and counted by importance in the list's statistics.
 _Avoid_: Score, rating, performance
 
 **Description**:

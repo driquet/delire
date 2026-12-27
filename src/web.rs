@@ -87,7 +87,7 @@ fn here(path: &str, q: Option<&str>, list: &str) -> String {
     if path == "/add" || (path.starts_with("/items/") && path.ends_with("/edit")) {
         return path.rsplit('/').next().unwrap_or_default().into();
     }
-    ["lists", "tags", "settings", "admin", "about"]
+    ["lists", "tags", "stats", "settings", "admin", "about"]
         .into_iter()
         .find(|p| under(&format!("/{p}")))
         .unwrap_or_default()
@@ -135,6 +135,7 @@ impl Ctx {
             "browse" => "browse-title",
             "lists" => "lists-title",
             "tags" => "tags-title",
+            "stats" => "stats-title",
             "settings" => "settings-title",
             "admin" => "admin-title",
             "about" => "about-title",
@@ -338,6 +339,7 @@ mod tests {
         assert_eq!(here("/lists/L1", None, ""), "lists");
         assert_eq!(here("/listsx", None, ""), "");
         assert_eq!(here("/tags", None, ""), "tags");
+        assert_eq!(here("/stats", None, ""), "stats");
         assert_eq!(here("/settings", None, ""), "settings");
         assert_eq!(here("/about", None, ""), "about");
         assert_eq!(here("/admin/users", None, ""), "admin");

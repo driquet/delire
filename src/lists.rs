@@ -30,6 +30,7 @@ use crate::{
     i18n::Lang,
     items::{Importance, Permission, access, api_error, text},
     sources::{self, Outcomes, SourceForm, SourceView},
+    stats::{self, ListStats},
     web::{Ctx, Result, render},
 };
 
@@ -874,6 +875,8 @@ struct ListPage {
     feed: Option<String>,
     /// The address just made, shown this once.
     new_feed: Option<String>,
+    /// The first day of the statistics, and what they say. Only on the General tab.
+    stats: Option<(String, Vec<ListStats>)>,
 }
 
 /// Importance code and name, the days typed, the days that apply, the instance's.
@@ -1043,6 +1046,14 @@ pub(crate) async fn list_page(
     } else {
         HashMap::new()
     };
+    let stats = if tab == Tab::General {
+        let now = state.clock.now();
+        let (day, since) = stats::last_month(user, now)?;
+        let stats = stats::of_list(&state.db, id, since, now).await?;
+        Some((day.to_string(), stats))
+    } else {
+        None
+    };
     let status = error.map_or(StatusCode::OK, |(status, _)| status);
     let members = members(&state.db, id, user).await?;
     let page = ListPage {
@@ -1053,6 +1064,7 @@ pub(crate) async fn list_page(
         source_form: source,
         feed: atom::created_at(&state.db, id, &user.id).await?,
         new_feed,
+        stats,
         form: form.unwrap_or_else(|| ListForm::from_list(&list)),
         list,
         owners: members

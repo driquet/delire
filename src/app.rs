@@ -28,7 +28,7 @@ use utoipa_axum::{
 
 use crate::{
     account, admin, atom, auth, breaks, config::Config, export, fetch::Fetcher, guide, import,
-    items, lists, mcp, oidc, sources, tokens, web,
+    items, lists, mcp, oidc, sources, stats, tokens, web,
 };
 
 #[derive(Clone)]
@@ -117,6 +117,7 @@ pub fn router(state: AppState) -> Router {
             lists::patch_list,
             lists::remove_list
         ))
+        .routes(routes!(stats::get_list_stats))
         .routes(routes!(sources::list_sources, sources::post_source))
         .routes(routes!(sources::patch_source, sources::delete_source))
         .routes(routes!(items::list_items, items::add_item))
@@ -198,6 +199,7 @@ pub fn router(state: AppState) -> Router {
         .route("/favourites", get(items::favourites))
         .route("/archive", get(items::archive))
         .route("/tags", get(items::tags_page))
+        .route("/stats", get(stats::page))
         .route("/tags/complete", get(items::complete_tags))
         .route("/random", get(items::random))
         .route(items::ONE, get(items::one))

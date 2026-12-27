@@ -6,7 +6,7 @@ A list holds items on one topic. You get a first one, "Reading", when you first 
 
 Open a list from there. Its page has four tabs:
 
-- **General**: name, icon, description, and how long unread items stay
+- **General**: name, icon, description, how long unread items stay, and [what became of them](statistics.md#a-lists-statistics)
 - **Members**: who is on the list
 - **Sources**: [feeds délire reads into the list](feeds.md#read-feeds-into-a-list), for owners only
 - **Follow**: [the list as a feed](feeds.md#follow-a-list-in-a-feed-reader), for your feed reader

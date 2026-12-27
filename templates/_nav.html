@@ -26,6 +26,7 @@
   {% endfor %}
   <ul>
     <li><a href="/tags"{% if nav.here == "tags" %} aria-current="page"{% endif %}>{{ ctx.t("nav-tags") }}</a></li>
+    <li><a href="/stats"{% if nav.here == "stats" %} aria-current="page"{% endif %}>{{ ctx.t("stats-title") }}</a></li>
   </ul>
 </nav>
 {%- endif %}

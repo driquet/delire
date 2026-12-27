@@ -34,10 +34,10 @@ use crate::{
     fetch::{Download, Fault, Validators, cut, squash},
     i18n::Lang,
     items::{
-        self, Importance, ItemType, MemberState, NewItem, Permission, Reason, access, api_error,
-        canonical_url,
+        self, Importance, ItemType, NewItem, Permission, Reason, access, api_error, canonical_url,
     },
     lists::{self, CsrfForm, Refused, Tab},
+    stats,
     web::{Ctx, Result},
 };
 
@@ -189,21 +189,6 @@ impl Outcomes {
     }
 }
 
-/// An item's outcome for the whole list: read if anyone read it, else not interesting if anyone
-/// said so, else expired once it is for everyone. None while it is unread.
-fn outcome(states: &[MemberState]) -> Option<Reason> {
-    let any = |reason| states.iter().any(|s| s.reason == Some(reason));
-    [Reason::Read, Reason::NotInteresting]
-        .into_iter()
-        .find(|reason| any(*reason))
-        .or_else(|| {
-            states
-                .iter()
-                .all(|s| s.reason.is_some())
-                .then_some(Reason::Expired)
-        })
-}
-
 /// What became of the items of each source of list `list_id`, by source id. A source none of whose
 /// items left the queue is absent. Items moved to another list do not count: its members are not
 /// this list's.
@@ -228,7 +213,8 @@ pub async fn outcomes(
             let states = states.get(&id)?;
             let at = states.iter().filter_map(|s| s.archived_at).max();
             let favourite = states.iter().any(|s| s.favourite);
-            Some((at, id, title, source, outcome(states)?, favourite))
+            let outcome = stats::of_item(states, &(Timestamp::MIN..Timestamp::MAX))?;
+            Some((at, id, title, source, outcome, favourite))
         })
         .collect();
     // The last to leave first.

@@ -1,0 +1,45 @@
+{% extends "base.html" %}
+{% block title %}{{ ctx.t("stats-title") }}{% endblock %}
+{% macro cells(ctx, t) %}<td>{{ t.came_in }}<small>{{ t.came_in_length.text(ctx) }}</small></td><td>{{ t.outcomes.read }}<small>{{ t.read_length.text(ctx) }}</small></td><td>{{ t.outcomes.not_interesting }}</td><td>{{ t.outcomes.expired }}</td><td>{{ t.outcomes.favourite }}</td>{% endmacro %}
+{% block content %}
+<h1 class="page-title">{{ ctx.t("stats-title") }}</h1>
+{% if stats.is_none() %}<p class="error" role="alert">{{ ctx.t("error-period") }}</p>{% endif %}
+<section class="panel">
+  <form method="get" action="/stats">
+    <div class="field-grid">
+      <label>{{ ctx.t("stats-from") }}
+        <input name="from" type="date" value="{{ from }}" placeholder="YYYY-MM-DD">
+      </label>
+      <label>{{ ctx.t("stats-to") }}
+        <input name="to" type="date" value="{{ to }}" placeholder="YYYY-MM-DD">
+      </label>
+    </div>
+    <div class="form-actions"><button class="primary" type="submit">{{ ctx.t("stats-show") }}</button></div>
+  </form>
+</section>
+{% if let Some((total, lists)) = stats %}
+{% if lists.is_empty() %}
+<p class="empty">{{ ctx.t("stats-empty") }}</p>
+{% else %}
+<section class="panel">
+  <table class="stats mine">
+    <thead><tr><th scope="col">{{ ctx.t("field-list") }}</th><th scope="col">{{ ctx.t("stats-in") }}</th><th scope="col">{{ ctx.t("reason-read") }}</th><th scope="col">{{ ctx.t("reason-not-interesting") }}</th><th scope="col">{{ ctx.t("reason-expired") }}</th><th scope="col">{{ ctx.t("nav-favourites") }}</th></tr></thead>
+    <tbody>
+      <tr class="total"><th scope="row">{{ ctx.t("lists-all") }}</th>{% call cells(ctx, total) %}{% endcall %}</tr>
+      {% for (name, t) in lists %}
+      <tr><th scope="row">{{ name }}{% if t.far_more() %}<small>{{ ctx.t("stats-far-more") }}</small>{% endif %}</th>{% call cells(ctx, t) %}{% endcall %}</tr>
+      {% endfor %}
+    </tbody>
+  </table>
+  {% if total.came_in_length.unknown + total.read_length.unknown > 0 %}
+  <p>{{ ctx.lang.t_args("stats-unknown", [("in", total.came_in_length.unknown.to_string().as_str()), ("read", total.read_length.unknown.to_string().as_str())]) }}</p>
+  {% endif %}
+  <ul class="hint">
+    <li>{{ ctx.t("stats-hint-now") }}</li>
+    <li>{{ ctx.t("stats-hint-links") }}</li>
+    <li>{{ ctx.t("stats-hint-favourites") }}</li>
+  </ul>
+</section>
+{% endif %}
+{% endif %}
+{% endblock %}
