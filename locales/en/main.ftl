@@ -561,8 +561,8 @@ source-waiting = { $n ->
    *[other] { $n } entries about to be added
 }
 source-last = { $n ->
-    [one] Last item to leave the queue:
-   *[other] Last { $n } items to leave the queue:
+    [one] Last item to leave the queue
+   *[other] Last { $n } items to leave the queue
 }
 source-read = { $n } read
 source-not-interesting = { $n } not for me

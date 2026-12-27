@@ -8592,6 +8592,15 @@ async fn the_list_page_adds_changes_and_removes_sources() {
     assert_eq!(alice.sources(&list).await, json!([]));
 }
 
+/// The text of what became of a source's items, on the Sources tab of a list with one source.
+fn shelf(body: &str) -> String {
+    let (_, html) = body.split_once(r#"<div class="outcomes">"#).unwrap();
+    let (html, _) = html.split_once("</ul>").unwrap();
+    let text = html.split('<').filter_map(|part| part.split_once('>'));
+    let text: Vec<&str> = text.flat_map(|(_, t)| t.split_whitespace()).collect();
+    text.join(" ")
+}
+
 #[tokio::test]
 async fn the_sources_tab_says_what_became_of_the_items() {
     let state = state(Config::default()).await;
@@ -8613,10 +8622,7 @@ async fn the_sources_tab_says_what_became_of_the_items() {
     check(&state).await;
     let shows = async |alice: &mut Browser, outcomes: &str| {
         let body = alice.get(&page).await.body;
-        assert!(
-            body.contains(&format!("<small>{outcomes}</small>")),
-            "{body}"
-        );
+        assert_eq!(shelf(&body), outcomes);
         assert!(!body.contains("Nobody has read"));
     };
     // Still unread, they do not count.
@@ -8640,21 +8646,21 @@ async fn the_sources_tab_says_what_became_of_the_items() {
     let body = json!({"favourite": true});
     let res = bob.json(Method::PUT, &star, body, true).await;
     assert_eq!(res.status, StatusCode::OK, "{}", res.body);
-    let some = "Last 2 items to leave the queue: 1 read · 1 not for me · 0 expired · 0 favourites";
+    let some = "Last 2 items to leave the queue 1 read 1 not for me";
     shows(&mut alice, some).await;
 
     // Expired once it is for everyone: Bob keeps one.
     state.clock.advance(days(4));
     bob.set_status(one, "unread").await;
     state.clock.advance(days(2));
-    let some = "Last 3 items to leave the queue: 1 read · 1 not for me · 1 expired · 1 favourite";
+    let some = "Last 3 items to leave the queue 1 read 1 not for me 1 expired ★ 1 favourite";
     shows(&mut alice, some).await;
 
     // On another list, it is no longer this list's.
     let uri = format!("/api/v1/items/{four}");
     let to = |list: &str| json!({ "list_id": list });
     alice.json(Method::PATCH, &uri, to(&other), true).await;
-    let left = "Last 2 items to leave the queue: 0 read · 1 not for me · 1 expired · 1 favourite";
+    let left = "Last 2 items to leave the queue 1 not for me 1 expired ★ 1 favourite";
     shows(&mut alice, left).await;
     alice.json(Method::PATCH, &uri, to(&list), true).await;
     shows(&mut alice, some).await;
@@ -8680,27 +8686,15 @@ async fn a_source_nobody_reads_says_so() {
     check(&state).await;
     let ignored = async |alice: &mut Browser, outcomes: &str| {
         let body = alice.get(&page).await.body;
-        assert!(body.contains(outcomes), "{body}");
+        assert!(shelf(&body).contains(outcomes), "{body}");
         body.contains("Nobody has read any of these items.")
     };
     // Too few, then too many that may still be read.
     state.clock.advance(days(6));
-    assert!(
-        !ignored(
-            &mut alice,
-            "Last 5 items to leave the queue: 0 read · 0 not for me · 5 expired"
-        )
-        .await
-    );
+    assert!(!ignored(&mut alice, "Last 5 items to leave the queue 5 expired").await);
     state.fetcher.serve(FEED, feed(&down_from(10)));
     check(&state).await;
-    assert!(
-        !ignored(
-            &mut alice,
-            "Last 5 items to leave the queue: 0 read · 0 not for me · 5 expired"
-        )
-        .await
-    );
+    assert!(!ignored(&mut alice, "Last 5 items to leave the queue 5 expired").await);
     state.clock.advance(days(6));
     assert!(ignored(&mut alice, "10 expired").await);
 
@@ -8716,17 +8710,17 @@ async fn a_source_nobody_reads_says_so() {
         assert_eq!(ignored(&mut alice, "10 expired").await, !favourite);
     }
     alice.set_status(&ten, "read").await;
-    assert!(!ignored(&mut alice, "1 read · 0 not for me · 9 expired").await);
+    assert!(!ignored(&mut alice, "1 read 9 expired").await);
 
     // Only the last 30 to leave count: not what is unread, nor the one read before them.
     for n in [30, 40] {
         state.fetcher.serve(FEED, feed(&down_from(n)));
         next_check(&state).await;
     }
-    let before = "Last 10 items to leave the queue: 1 read · 0 not for me · 9 expired";
+    let before = "Last 10 items to leave the queue 1 read 9 expired";
     assert!(!ignored(&mut alice, before).await);
     state.clock.advance(days(6));
-    let after = "Last 30 items to leave the queue: 0 read · 0 not for me · 30 expired";
+    let after = "Last 30 items to leave the queue 30 expired";
     assert!(ignored(&mut alice, after).await);
 }
 

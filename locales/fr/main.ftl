@@ -573,8 +573,8 @@ source-waiting = { $n ->
    *[other] { $n } entrées sur le point d'être ajoutées
 }
 source-last = { $n ->
-    [one] Dernier élément sorti de la file :
-   *[other] { $n } derniers éléments sortis de la file :
+    [one] Dernier élément sorti de la file
+   *[other] { $n } derniers éléments sortis de la file
 }
 source-read = { $n ->
     [one] { $n } lu

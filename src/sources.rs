@@ -42,9 +42,9 @@ use crate::{
 };
 
 /// How many of a source's items its [`Outcomes`] count: the last that left the queue.
-const COUNTED: i64 = 30;
+const COUNTED: usize = 30;
 /// From how many of those délire says that nobody reads them.
-const SETTLED: i64 = 10;
+const SETTLED: usize = 10;
 /// How many entries the first check adds.
 const FIRST: usize = 5;
 /// How many entries a later check adds at most.
@@ -157,18 +157,35 @@ pub async fn of_owner(
 /// the number of members, but for the favourites, which are counted apart.
 #[derive(Default)]
 pub struct Outcomes {
-    /// How many items these are, [`COUNTED`] at most.
-    pub items: i64,
-    pub read: i64,
-    pub not_interesting: i64,
-    pub expired: i64,
+    /// The title and the outcome of each, the last to leave first, [`COUNTED`] at most.
+    pub items: Vec<(String, Reason)>,
     pub favourite: i64,
 }
 
 impl Outcomes {
+    pub fn total(&self) -> i64 {
+        self.items.len() as i64
+    }
+
+    fn count(&self, reason: Reason) -> i64 {
+        self.items.iter().filter(|(_, r)| *r == reason).count() as i64
+    }
+
+    /// How many have each outcome, but for those that none has, with its translation key.
+    pub fn counts(&self) -> impl Iterator<Item = (Reason, &'static str, i64)> {
+        [
+            (Reason::Read, "source-read"),
+            (Reason::NotInteresting, "source-not-interesting"),
+            (Reason::Expired, "source-expired"),
+        ]
+        .into_iter()
+        .map(|(reason, key)| (reason, key, self.count(reason)))
+        .filter(|(_, _, n)| *n > 0)
+    }
+
     /// Whether there are enough items to say that nobody reads them.
     pub fn ignored(&self) -> bool {
-        self.read == 0 && self.favourite == 0 && self.items >= SETTLED
+        self.count(Reason::Read) == 0 && self.favourite == 0 && self.items.len() >= SETTLED
     }
 }
 
@@ -191,8 +208,8 @@ pub async fn outcomes(
     list_id: &str,
     now: Timestamp,
 ) -> sqlx::Result<HashMap<String, Outcomes>> {
-    let items: Vec<(String, String)> = sqlx::query_as(
-        "SELECT id, source_id FROM items WHERE list_id = ?1 \
+    let items: Vec<(String, String, String)> = sqlx::query_as(
+        "SELECT id, title, source_id FROM items WHERE list_id = ?1 \
          AND source_id IN (SELECT id FROM sources WHERE list_id = ?1)",
     )
     .bind(list_id)
@@ -201,28 +218,22 @@ pub async fn outcomes(
     let states = items::states(&mut *db.acquire().await?, list_id, None, now).await?;
     let mut left: Vec<_> = items
         .into_iter()
-        .filter_map(|(id, source)| {
+        .filter_map(|(id, title, source)| {
             // None if it was deleted or moved meanwhile.
             let states = states.get(&id)?;
             let at = states.iter().filter_map(|s| s.archived_at).max();
             let favourite = states.iter().any(|s| s.favourite);
-            Some((at, id, source, outcome(states)?, favourite))
+            Some((at, id, title, source, outcome(states)?, favourite))
         })
         .collect();
     // The last to leave first.
     left.sort_unstable_by(|a, b| (b.0, &b.1).cmp(&(a.0, &a.1)));
     let mut outcomes: HashMap<String, Outcomes> = HashMap::new();
-    for (_, _, source, outcome, favourite) in left {
-        let counts = outcomes.entry(source).or_default();
-        if counts.items == COUNTED {
-            continue;
-        }
-        counts.items += 1;
-        counts.favourite += i64::from(favourite);
-        match outcome {
-            Reason::Read => counts.read += 1,
-            Reason::NotInteresting => counts.not_interesting += 1,
-            Reason::Expired => counts.expired += 1,
+    for (_, _, title, source, outcome, favourite) in left {
+        let of_source = outcomes.entry(source).or_default();
+        if of_source.items.len() < COUNTED {
+            of_source.items.push((title, outcome));
+            of_source.favourite += i64::from(favourite);
         }
     }
     Ok(outcomes)
