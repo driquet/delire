@@ -6,6 +6,7 @@ What changes for the people who use or run délire, newest version first. Versio
 
 - **Before updating**, [back up](https://driquet.github.io/delire/administration/backup/): the update changes the database, and 0.3.0 cannot open it afterwards.
 - **Is a feed worth keeping?** Under each source of a list, the **Sources** tab now says what became of its last 30 items to leave the queue: read, not for me or expired, and how many are favourites. Each is a book on a small shelf, tall if it was read, short if it expired; hold the pointer over one for its title. When there are at least 10 and nobody read or starred any, it says that too. délire never removes a feed by itself. Items added before this version are not counted.
+- **One at a time**: a button next to the search box goes through your queue, or any search, one item per page: Open, Done, Snooze, Not for me or Skip, and the next one comes. Undo goes back to the item before. It also goes through what fits in the time you have. In the mode, `j` skips and `k` goes back.
 
 ## 0.3.0
 

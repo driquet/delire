@@ -317,10 +317,10 @@ header {
 main { flex: 1 0 auto; }
 footer { margin: var(--space-xl) 0 var(--space-m); text-align: center; font-size: .82rem; }
 footer a { color: var(--muted); }
-footer button { margin-left: var(--space-s); padding: 0 .5rem; background: none; color: var(--muted); font-size: inherit; font-weight: inherit; text-decoration: underline; }
-footer button:hover { color: var(--fg); }
+:is(footer, .one-foot) button { margin-left: var(--space-s); padding: 0 .5rem; background: none; color: var(--muted); font-size: inherit; font-weight: inherit; text-decoration: underline; }
+:is(footer, .one-foot) button:hover { color: var(--fg); }
 /* No keyboard shortcuts to look up on a phone; `?` still opens them. */
-@media (hover: none) { footer button { display: none; } }
+@media (hover: none) { :is(footer, .one-foot) button { display: none; } }
 
 /* ---------- Buttons ---------- */
 button, a.button {
@@ -1074,6 +1074,26 @@ dd { margin: 0 0 .75rem; }
 .hint { color: var(--muted); font-size: var(--text-sm); }
 :where(label, .field-grid, .chips) + .hint { margin-top: -.6rem; }
 
+/* One at a time: a page without the sidebar; the answers stay at hand under a long text. */
+body:has(.one) { max-width: 46rem; }
+/* What Tab reaches does not stop under the answers. */
+html:has(.one) { scroll-padding-bottom: 6rem; }
+.one-head { display: flex; align-items: baseline; justify-content: space-between; margin-block: var(--space-xs); }
+.one-head p { margin-block: 0; }
+.one-head p:not(.back) { margin-inline: .25rem; color: var(--muted); font-size: var(--text-sm); }
+.one .previous { display: flex; align-items: center; justify-content: space-between; gap: var(--space-m); }
+.previous p { margin: 0; overflow-wrap: anywhere; }
+.previous :is(button, .button) { flex: none; }
+.one .item { margin-top: 0; }
+.one h1:focus { outline: none; }
+.one h1 a { color: inherit; text-decoration: none; }
+.one h1 a:hover { text-decoration: underline; }
+.one .feedback { position: sticky; bottom: var(--space-s); z-index: 2; padding: var(--space-s) var(--space-m); }
+.one .form-actions { gap: var(--space-xs); margin: 0; }
+.one .next { margin-right: auto; padding-inline: .5rem; background: none; color: var(--muted); }
+.one-foot { text-align: center; font-size: .82rem; }
+@media (max-width: 22.4rem) { .one .feedback { padding-inline: var(--space-s); } .one .feedback button { padding-inline: .9rem; } }
+
 /* ---------- Dense list and Grid ---------- */
 :root:is([data-layout="dense"], [data-layout="grid"]) {
   /* Feedback beside the item. The last row takes what the item's height leaves. */
@@ -1084,9 +1104,9 @@ dd { margin: 0 0 .75rem; }
     main > .feedback { grid-area: 2 / 2; }
     main > :is(.item, .feedback) { margin-top: var(--space-l); }
     /* Saving the note under it, then the two ways out, whatever their words' length. */
-    .feedback .form-actions { gap: var(--space-xs) var(--space-s); margin-top: 0; }
-    .feedback .form-actions button { flex: 1; }
-    .feedback .form-actions .save-note { flex: 0 0 100%; text-align: left; }
+    main > .feedback .form-actions { gap: var(--space-xs) var(--space-s); margin-top: 0; }
+    main > .feedback .form-actions button { flex: 1; }
+    main > .feedback .form-actions .save-note { flex: 0 0 100%; text-align: left; }
     main > .feedback + .panel { grid-area: 3 / 2; }
     main > .editing { grid-area: 4 / 2; }
   }

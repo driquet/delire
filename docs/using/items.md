@@ -32,6 +32,17 @@ The dice, next to the search box, picks what to read:
 - **Surprise me** opens a random unread item.
 - **I have** 5, 10, 20 or 40 minutes keeps what you can read in that time.
 
+### One at a time
+
+The button with a stack of cards, next to the search box, shows your queue one item at a time. It follows the list, search and sort you are on, and leaves out what is already archived.
+
+- **Done**, **Not for me** and **Snooze** answer the item and bring the next one.
+- **Skip** leaves the item as it is and brings the next one. What you skip or snooze does not come again until you start over.
+- **Undo** takes back Done or Not for me and shows that item again. After Skip or Snooze, **Go back** shows the item again, but a snooze stays.
+- **Open** leads to the original page, in a new tab, and a click on the title to the item's page, with your note.
+
+After "I have 20 minutes", it goes through the items picked at the start, without adding others as you answer.
+
 ### A link in several lists
 
 When several of your lists have the same link, it shows once, with the names of the lists. What you do with it counts in all of them: **Done**, **Not for me**, **Snooze**, **Undo**, **Unarchive** and **★**, even from the page of one list, where the item says "also in" and the others' names. So the members of each list see that you read it.
@@ -109,6 +120,8 @@ An item gets to your archive because you marked it Done or Not for me, or becaus
 | `f` | Add to favourites, or remove |
 | `/` | Search |
 | `?` | List the shortcuts |
+
+In [One at a time](#one-at-a-time), `j` is Skip, `k` is Undo or Go back, and `o` opens the original.
 
 ## Make it yours
 

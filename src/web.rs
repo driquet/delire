@@ -258,9 +258,10 @@ impl FromRequestParts<AppState> for Ctx {
         // htmx partials do not extend the base template, so they need no sidebar.
         // Loaded for every other request taking a Ctx, POSTs that redirect included;
         // load it per page if it ever shows in timings.
-        // The guide has none, and leaves my alerts for the page after it.
-        let full = !parts.headers.contains_key("hx-request")
-            && parts.uri.path().split('/').nth(1) != Some("guide");
+        // The guide and One at a time have none, and leave my alerts for the page after them.
+        let path = parts.uri.path();
+        let bare = path.split('/').nth(1) == Some("guide") || path == items::ONE;
+        let full = !parts.headers.contains_key("hx-request") && !bare;
         let nav = match &user {
             Some(u) if full => {
                 let Query(query) = Query::<HereQuery>::try_from_uri(&parts.uri).unwrap_or_default();

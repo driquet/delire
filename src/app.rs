@@ -200,6 +200,7 @@ pub fn router(state: AppState) -> Router {
         .route("/tags", get(items::tags_page))
         .route("/tags/complete", get(items::complete_tags))
         .route("/random", get(items::random))
+        .route(items::ONE, get(items::one))
         .route("/add", get(items::quick_add))
         .route(guide::PATH, get(guide::first))
         .route("/guide/{screen}", get(guide::screen))

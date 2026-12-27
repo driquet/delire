@@ -26,19 +26,7 @@
     {% include "_star.html" %}
     {% include "_snooze.html" %}
   </div>
-  {% if let Some(why) = card.item.why %}
-  <h2>{{ why_by }}</h2>
-  <p class="why">{{ why }}</p>
-  {% endif %}
-  {% if let Some(summary) = card.item.summary %}
-  <h2>{{ ctx.t("field-summary") }}</h2>
-  <p class="summary">{{ summary }}</p>
-  {% endif %}
-  {% if !card.tags.is_empty() %}
-  <ul class="tags small">
-    {% for (tag, href) in card.tags %}<li><a href="{{ href }}">{{ tag }}</a></li>{% endfor %}
-  </ul>
-  {% endif %}
+  {% include "_item_text.html" %}
   {% if let Some((text, href)) = more_from %}<p class="more-from"><a href="{{ href }}">{{ text }}</a></p>{% endif %}
 </article>
 {#- One form: Done keeps what is typed in the note. The note also saves as I type (app.js shows how

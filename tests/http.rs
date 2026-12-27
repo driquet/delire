@@ -411,6 +411,7 @@ async fn pages_have_no_inline_styles_or_scripts() {
         "/?q=is:fav",
         "/?q=is:archived",
         "/?q=",
+        "/one-at-a-time",
         "/settings",
         "/settings/security",
         "/settings/tokens",
@@ -3012,6 +3013,221 @@ async fn items_are_picked_to_fit_a_time() {
     assert_eq!(alice.find(&list, query).await, ["Seven", "Eight"]);
     let query = "q=is:archived+importance:normal+fits:8&sort=archived";
     assert_eq!(alice.find(&list, query).await, ["Eight"]);
+}
+
+/// The title One at a time shows, or None at the end.
+fn one(page: &str) -> Option<&str> {
+    let (_, rest) = page.split_once("<article class=\"panel item\">")?;
+    let (_, rest) = rest.split_once("<h1 ")?;
+    let (title, _) = rest.split_once("</a></h1>")?;
+    Some(title.rsplit_once('>')?.1)
+}
+
+/// Presses a button of One at a time as a browser without JavaScript does: sends the form that holds
+/// `button`, with its hidden fields, and gives the page this leads to.
+async fn press(who: &mut Browser, page: &str, button: &str) -> String {
+    let label = format!(">{button}</button>");
+    let at = page.find(&label).unwrap_or_else(|| panic!("no {button}"));
+    let form = &page[page[..at].rfind("<form ").unwrap()..at + 1];
+    let attribute = |tag: &str, name: &str| {
+        let (_, rest) = tag.split_once(&format!(" {name}=\""))?;
+        Some(rest.split_once('"')?.0.replace("&#38;", "&"))
+    };
+    let mut fields = Vec::new();
+    for tag in form.split('<').filter(|t| t.starts_with("input ")) {
+        fields.push((
+            attribute(tag, "name").unwrap(),
+            attribute(tag, "value").unwrap(),
+        ));
+    }
+    let pressed = &form[form.rfind("<button").unwrap()..];
+    fields.push((
+        attribute(pressed, "name").unwrap(),
+        attribute(pressed, "value").unwrap(),
+    ));
+    let fields: Vec<(&str, &str)> = fields.iter().map(|(k, v)| (&**k, &**v)).collect();
+    let res = who
+        .post_raw(&attribute(form, "action").unwrap(), &fields)
+        .await;
+    assert_eq!(res.status, StatusCode::SEE_OTHER);
+    let next = res.location().to_owned();
+    assert!(next.starts_with("/one-at-a-time?"), "{next}");
+    who.get(&next).await.body
+}
+
+/// Follows the link called `label`.
+async fn follow(who: &mut Browser, page: &str, label: &str) -> String {
+    let at = page
+        .find(&format!(">{label}</a>"))
+        .unwrap_or_else(|| panic!("no {label}"));
+    let (_, href) = page[..at].rsplit_once("href=\"").unwrap();
+    let href = href.split_once('"').unwrap().0.replace("&#38;", "&");
+    who.get(&href).await.body
+}
+
+#[tokio::test]
+async fn one_at_a_time_goes_through_the_queue() {
+    let state = state(Config::default()).await;
+    let app = router(state.clone());
+    let mut alice = setup(&app).await;
+    let list = default_list(&state, "alice").await;
+    let must = add(&mut alice, &list, "Must", "must").await;
+    let high = add(&mut alice, &list, "High", "high").await;
+    let normal = add(&mut alice, &list, "Normal", "normal").await;
+    let low = add(&mut alice, &list, "Low", "low").await;
+    state.clock.advance(days(2));
+    // A viewer answers for themselves, and is told nothing about editing.
+    let mut bob = bob(&app, &state, &list, "viewer").await;
+
+    assert!(
+        !bob.get("/?q=is:archived")
+            .await
+            .body
+            .contains("One at a time")
+    );
+    let page = bob.get("/").await.body;
+    assert!(page.contains(r#"href="/one-at-a-time?q=is%3Aunread" aria-label="One at a time""#));
+    let first = bob.get("/one-at-a-time").await.body;
+    assert_eq!(one(&first), Some("Must"));
+    assert!(first.contains("4 left") && first.contains(r#"<h1 tabindex="-1" autofocus>"#));
+    assert!(!first.contains(r#"class="sidebar""#) && !first.contains(">Undo<"));
+    // A must cannot be snoozed: Skip leaves it.
+    assert!(!first.contains(">Snooze<"));
+    let page = follow(&mut bob, &first, "Skip").await;
+    assert_eq!(one(&page), Some("High"));
+    assert!(page.contains("Still unread: Must") && page.contains("3 left"));
+    let page = follow(&mut bob, &page, "Go back").await;
+    assert_eq!(one(&page), Some("Must"));
+    let page = follow(&mut bob, &page, "Skip").await;
+    assert!(!page.contains(&format!("{must}.{must}")));
+
+    // Snoozed, it ranks first again, but is not shown again.
+    let page = press(&mut bob, &page, "Snooze").await;
+    assert_eq!(bob.item(&high).await["snoozes"], 1);
+    assert_eq!(one(&page), Some("Normal"));
+    assert!(page.contains("Still unread: High"));
+
+    // Undo brings the item before, with its deadline.
+    let deadline = bob.item(&normal).await["deadline"].clone();
+    let page = press(&mut bob, &page, "Not for me").await;
+    assert_eq!(bob.item(&normal).await["reason"], "not_interesting");
+    assert_eq!(one(&page), Some("Low"));
+    assert!(page.contains("Archived: Normal"));
+    let page = press(&mut bob, &page, "Undo").await;
+    assert_eq!(one(&page), Some("Normal"));
+    assert_eq!(bob.item(&normal).await["deadline"], deadline);
+    let page = press(&mut bob, &page, "Done").await;
+    assert_eq!(bob.item(&normal).await["reason"], "read");
+
+    // Done elsewhere, then deleted: the mode goes on.
+    let shown = page.clone();
+    bob.set_status(&low, "read").await;
+    let end = press(&mut bob, &shown, "Done").await;
+    assert!(one(&end).is_none() && end.contains("That was the last one."));
+    // The last answer can be undone too.
+    assert_eq!(one(&press(&mut bob, &end, "Undo").await), Some("Low"));
+    let path = format!("/api/v1/items/{low}");
+    alice.json(Method::DELETE, &path, Value::Null, true).await;
+    let end = press(&mut bob, &shown, "Done").await;
+    assert!(one(&end).is_none() && !end.contains(">Undo<"));
+    // Elsewhere, still a 404.
+    let form = [("status", "archived"), ("reason", "read"), ("back", "/")];
+    let res = bob.post(&format!("/items/{low}/status"), &form).await;
+    assert_eq!(res.status, StatusCode::NOT_FOUND);
+
+    // Hers did not move, and an item of a list one is not on is not named.
+    assert_eq!(one(&alice.get("/one-at-a-time").await.body), Some("Must"));
+    let mine = bob.create_list(json!({"name": "Mine"})).await;
+    let secret = add(&mut bob, &mine, "Secret", "low").await;
+    let uri = format!("/one-at-a-time?last={secret}&item={secret}");
+    assert!(!alice.get(&uri).await.body.contains("Secret"));
+    // From the start, what was skipped is there again.
+    assert_eq!(one(&bob.get("/one-at-a-time").await.body), Some("Must"));
+    assert_eq!(bob.item(&must).await["status"], "unread");
+    let back = [
+        ("status", "archived"),
+        ("reason", "read"),
+        ("back", "/one-at-a-time"),
+    ];
+    let res = bob.post_raw(&format!("/items/{must}/status"), &back).await;
+    assert_eq!(res.status, StatusCode::FORBIDDEN);
+    let res = get(app, "/one-at-a-time").await;
+    assert_eq!(res.status, StatusCode::SEE_OTHER);
+}
+
+#[tokio::test]
+async fn one_at_a_time_follows_the_search() {
+    let state = state(Config::default()).await;
+    let app = router(state.clone());
+    let (mut alice, [reading, work, _]) = three_lists(&app, &state).await;
+    // Of 5 minutes each.
+    for title in ["A", "B", "C", "D"] {
+        add(&mut alice, &reading, title, "normal").await;
+        state.clock.advance(days(1));
+    }
+    add(&mut alice, &work, "Elsewhere", "high").await;
+
+    // Its list and sort, on every page; archived items are not for answering.
+    let query = format!("?q=-title:b&list={reading}&sort=date");
+    let mut page = alice.get(&format!("/one-at-a-time{query}")).await.body;
+    for title in ["D", "C", "A"] {
+        assert_eq!(one(&page), Some(title));
+        page = press(&mut alice, &page, "Done").await;
+    }
+    assert!(one(&page).is_none());
+    let queue = format!("/?q=-title%3Ab&#38;list={reading}&#38;sort=date");
+    assert!(page.contains(&format!(r#"href="{queue}">Back to the queue"#)));
+
+    // What fits: picked once, not anew after each answer.
+    for title in ["E", "F"] {
+        add(&mut alice, &reading, title, "normal").await;
+        state.clock.advance(days(1));
+    }
+    let page = alice.get("/one-at-a-time?q=fits:10+is:unread").await.body;
+    assert_eq!(one(&page), Some("Elsewhere"));
+    assert!(page.contains("2 left"));
+    let page = press(&mut alice, &page, "Done").await;
+    assert_eq!(one(&page), Some("F"));
+    let page = press(&mut alice, &page, "Snooze").await;
+    assert!(one(&page).is_none());
+    assert_eq!(one(&follow(&mut alice, &page, "Go back").await), Some("F"));
+
+    // On Last call, a snoozed item no longer matches: no way back to it.
+    state.clock.advance(days(11));
+    let page = alice.get("/one-at-a-time?q=expires:%3C3d").await.body;
+    assert_eq!(one(&page), Some("E"));
+    let page = press(&mut alice, &page, "Snooze").await;
+    assert!(page.contains("Still unread: E") && !page.contains("Go back"));
+}
+
+#[tokio::test]
+async fn one_at_a_time_shows_a_link_once() {
+    let state = state(Config::default()).await;
+    let app = router(state.clone());
+    let (mut alice, [reading, work, _]) = three_lists(&app, &state).await;
+    let a = copy(&mut alice, &reading, "Old", json!({"importance": "high"})).await;
+    state.clock.advance(days(25));
+    let b = copy(&mut alice, &work, "New", json!({"importance": "normal"})).await;
+    add(&mut alice, &work, "Other", "low").await;
+
+    // Another copy stands for the link once both are snoozed.
+    state.clock.advance(days(1));
+    let page = alice.get("/one-at-a-time").await.body;
+    assert_eq!(one(&page), Some("New"));
+    let page = press(&mut alice, &page, "Snooze").await;
+    assert_eq!(card_titles(&alice.get("/").await.body), ["Old", "Other"]);
+    assert_eq!(one(&page), Some("Other"));
+    let page = follow(&mut alice, &page, "Go back").await;
+    assert_eq!(one(&page), Some("Old"));
+    let page = press(&mut alice, &page, "Done").await;
+    assert_eq!(one(&page), Some("Other"));
+    for id in [&a, &b] {
+        assert_eq!(alice.item(id).await["reason"], "read");
+    }
+    press(&mut alice, &page, "Undo").await;
+    for id in [&a, &b] {
+        assert_eq!(alice.item(id).await["status"], "unread");
+    }
 }
 
 /// Adds an item called `title`, and gives its id.

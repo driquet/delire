@@ -231,6 +231,9 @@ if (shortcuts) {
     d: ".done, #feedback-form button:is([value=read], [value=unread])",
     s: ".countdown button",
     f: ".star button",
+    // One at a time: Skip, and back to the item before.
+    j: ".next",
+    k: ".previous :is(button, a)",
   };
   let last = null; // The card j and k go on from.
   const focus = (card) => {
@@ -256,8 +259,8 @@ if (shortcuts) {
     const { key } = event;
     if (event.ctrlKey || event.metaKey || event.altKey) return;
     if (event.target.closest("input, select, textarea") || document.querySelector(":popover-open, .menu[open]")) return;
-    if (key === "j" || key === "k") {
-      const cards = [...document.querySelectorAll(".card")];
+    const cards = [...document.querySelectorAll(".card")];
+    if (cards.length && (key === "j" || key === "k")) {
       focus(cards[cards.indexOf(last) + (key === "j" ? 1 : -1)]);
     } else if (event.repeat) {
       // A key held down must not go through the whole list.
@@ -272,7 +275,7 @@ if (shortcuts) {
     } else if (Object.hasOwn(clicks, key)) {
       // On a list, only the card whose focus shows.
       const card = document.querySelector(".card:has(:focus-visible)");
-      const button = (card ?? document.querySelector("main:has(> .item)"))?.querySelector(clicks[key]);
+      const button = (card ?? document.querySelector("main:has(> :is(.item, .one))"))?.querySelector(clicks[key]);
       if (!button?.checkVisibility({ visibilityProperty: true })) return;
       focus(card); // The button may be about to go.
       button.click();
