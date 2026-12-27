@@ -166,7 +166,7 @@ if (grid) {
 
 // My note saves as I type (the hx- attributes of its field). Here: how that went, and never losing
 // text. Only a 204 is a save: a lost session answers with the login page.
-const note = document.querySelector(".feedback textarea[name=note]");
+const note = document.querySelector("textarea[name=note]");
 if (note) {
   const state = document.querySelector(".note-state");
   let unsaved = false;
@@ -197,18 +197,20 @@ if (note) {
     const button = held;
     held = null;
     // After a failure the page stays, with the text; the same button then sends it itself.
-    if (saved && button) note.form.requestSubmit(button);
+    if (saved && button) button.form.requestSubmit(button);
   });
-  note.form.addEventListener("submit", (event) => {
+  document.addEventListener("submit", (event) => {
+    if (event.defaultPrevented) return; // htmx sends it.
     if (event.submitter?.matches(".save-note")) {
       event.preventDefault();
       unsaved = true;
       htmx.trigger(note, "save");
     } else if (sent !== null) {
       // Done and Move send the note too: they wait their turn, or the older text could land after it.
+      // Snooze and the star do not send it, but would leave before it is saved.
       event.preventDefault();
       held = event.submitter;
-    } else {
+    } else if (event.target === note.form) {
       unsaved = false;
     }
   });

@@ -45,12 +45,16 @@
     </div>
     {% include "_item_text.html" %}
   </article>
-  <form class="panel feedback" method="post" action="/items/{{ id }}/status" tabindex="-1">
+  <div class="panel my-note">
+    {% include "_note.html" %}
+  </div>
+  {#- Each button keeps what is typed in the note. -#}
+  <form class="panel feedback" id="feedback-form" method="post" action="/items/{{ id }}/status" tabindex="-1">
     <input type="hidden" name="csrf" value="{{ ctx.csrf }}">
     <input type="hidden" name="back" value="{{ next }}">
     <input type="hidden" name="status" value="archived">
     <div class="form-actions">
-      <a class="button next" href="{{ later }}">{{ ctx.t("one-skip") }}</a>
+      <button class="next" formaction="/items/{{ id }}/note" name="later" value="{{ later }}">{{ ctx.t("one-skip") }}</button>
       <button name="reason" value="not_interesting">{{ ctx.t("item-not-interesting") }}</button>
       <button class="primary done" name="reason" value="read">{{ ctx.t("item-done") }}</button>
     </div>

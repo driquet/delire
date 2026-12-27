@@ -39,7 +39,8 @@ The button with a stack of cards, next to the search box, shows your queue one i
 - **Done**, **Not for me** and **Snooze** answer the item and bring the next one.
 - **Skip** leaves the item as it is and brings the next one. What you skip or snooze does not come again until you start over.
 - **Undo** takes back Done or Not for me and shows that item again. After Skip or Snooze, **Go back** shows the item again, but a snooze stays.
-- **Open** leads to the original page, in a new tab, and a click on the title to the item's page, with your note.
+- **Open** leads to the original page, in a new tab, and a click on the title to the item's page.
+- **My note**, under the item, saves as you type.
 
 After "I have 20 minutes", it goes through the items picked at the start, without adding others as you answer.
 

@@ -1894,7 +1894,9 @@ async fn set_note(
 ) -> sqlx::Result<()> {
     sqlx::query(
         "INSERT INTO statuses (item_id, user_id, status, note, changed_at) \
-         VALUES (?, ?, 'unread', ?, ?) ON CONFLICT (item_id, user_id) DO UPDATE SET \
+         SELECT ?1, ?2, 'unread', ?3, ?4 WHERE ?3 IS NOT NULL \
+         OR EXISTS (SELECT 1 FROM statuses WHERE item_id = ?1 AND user_id = ?2) \
+         ON CONFLICT (item_id, user_id) DO UPDATE SET \
          note = excluded.note, changed_at = excluded.changed_at \
          WHERE statuses.note IS NOT excluded.note",
     )
@@ -3543,10 +3545,13 @@ pub struct NoteForm {
     csrf: String,
     #[serde(default)]
     note: String,
+    /// From Skip, in One at a time: the next item.
+    later: Option<String>,
 }
 
-/// The item page's note form; saving it empty clears the note. htmx, saving as I type, gets a 204:
-/// nothing to swap in, and not to be taken for the login page a redirect would lead to.
+/// The note form of the item page and of One at a time; saving it empty clears the note. htmx, saving
+/// as I type, gets a 204: nothing to swap in, and not to be taken for the login page a redirect
+/// would lead to.
 pub async fn note_form(
     State(state): State<AppState>,
     user: User,
@@ -3557,8 +3562,13 @@ pub async fn note_form(
     if !auth::csrf_ok(&headers, Some(&form.csrf)) {
         return Ok(StatusCode::FORBIDDEN.into_response());
     }
+    let next = form.later.map(|later| Redirect::to(back(&later)));
     let Some((item, _)) = item_for(&state.db, &id, &user.id).await? else {
-        return Ok(StatusCode::NOT_FOUND.into_response());
+        // One at a time goes on when the item is gone.
+        return Ok(next.map_or(
+            StatusCode::NOT_FOUND.into_response(),
+            Redirect::into_response,
+        ));
     };
     let Ok(note) = note(form.note) else {
         return Ok(StatusCode::UNPROCESSABLE_ENTITY.into_response());
@@ -3567,7 +3577,8 @@ pub async fn note_form(
     if headers.contains_key("hx-request") {
         return Ok(StatusCode::NO_CONTENT.into_response());
     }
-    Ok(Redirect::to(&format!("/items/{}", item.id)).into_response())
+    let next = next.unwrap_or_else(|| Redirect::to(&format!("/items/{}", item.id)));
+    Ok(next.into_response())
 }
 
 #[derive(Deserialize)]

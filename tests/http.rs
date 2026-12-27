@@ -3055,6 +3055,17 @@ async fn press(who: &mut Browser, page: &str, button: &str) -> String {
     who.get(&next).await.body
 }
 
+/// Presses Skip on the item `id`, with `note` typed in.
+async fn skip(who: &mut Browser, page: &str, id: &str, note: &str) -> String {
+    let (_, button) = page.split_once(r#"<button class="next""#).unwrap();
+    let path = format!("/items/{id}/note");
+    assert!(button.starts_with(&format!(r#" formaction="{path}" name="later" value=""#)));
+    let later = button.split('"').nth(5).unwrap().replace("&#38;", "&");
+    let res = who.post(&path, &[("note", note), ("later", &later)]).await;
+    assert_eq!(res.status, StatusCode::SEE_OTHER);
+    who.get(res.location()).await.body
+}
+
 /// Follows the link called `label`.
 async fn follow(who: &mut Browser, page: &str, label: &str) -> String {
     let at = page
@@ -3093,12 +3104,12 @@ async fn one_at_a_time_goes_through_the_queue() {
     assert!(!first.contains(r#"class="sidebar""#) && !first.contains(">Undo<"));
     // A must cannot be snoozed: Skip leaves it.
     assert!(!first.contains(">Snooze<"));
-    let page = follow(&mut bob, &first, "Skip").await;
+    let page = skip(&mut bob, &first, &must, "").await;
     assert_eq!(one(&page), Some("High"));
     assert!(page.contains("Still unread: Must") && page.contains("3 left"));
     let page = follow(&mut bob, &page, "Go back").await;
     assert_eq!(one(&page), Some("Must"));
-    let page = follow(&mut bob, &page, "Skip").await;
+    let page = skip(&mut bob, &page, &must, "").await;
     assert!(!page.contains(&format!("{must}.{must}")));
 
     // Snoozed, it ranks first again, but is not shown again.
@@ -3153,6 +3164,42 @@ async fn one_at_a_time_goes_through_the_queue() {
     assert_eq!(res.status, StatusCode::FORBIDDEN);
     let res = get(app, "/one-at-a-time").await;
     assert_eq!(res.status, StatusCode::SEE_OTHER);
+}
+
+#[tokio::test]
+async fn one_at_a_time_takes_notes() {
+    let state = state(Config::default()).await;
+    let app = router(state.clone());
+    let mut alice = setup(&app).await;
+    let list = default_list(&state, "alice").await;
+    let a = add(&mut alice, &list, "A", "must").await;
+    let b = add(&mut alice, &list, "B", "high").await;
+    add(&mut alice, &list, "C", "normal").await;
+    let mut bob = bob(&app, &state, &list, "viewer").await;
+
+    // Skip keeps what is typed, and shows it on the way back.
+    let first = bob.get("/one-at-a-time").await.body;
+    let page = skip(&mut bob, &first, &a, "For later").await;
+    assert_eq!(one(&page), Some("B"));
+    assert!(!page.contains("For later"));
+    assert_eq!(bob.item(&a).await["note"], "For later");
+    let page = follow(&mut bob, &page, "Go back").await;
+    assert!(page.contains(">For later</textarea>"));
+
+    // Without a note, it leaves no trace.
+    let page = skip(&mut bob, &page, &a, "For later").await;
+    skip(&mut bob, &page, &b, "").await;
+    let rows: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM statuses WHERE item_id = ?")
+        .bind(&b)
+        .fetch_one(&state.db)
+        .await
+        .unwrap();
+    assert_eq!(rows, 0);
+
+    // Deleted meanwhile: on to the next.
+    let path = format!("/api/v1/items/{b}");
+    alice.json(Method::DELETE, &path, Value::Null, true).await;
+    assert_eq!(one(&skip(&mut bob, &page, &b, "Lost").await), Some("C"));
 }
 
 #[tokio::test]
