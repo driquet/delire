@@ -196,7 +196,12 @@ fn outcome(states: &[MemberState]) -> Option<Reason> {
     [Reason::Read, Reason::NotInteresting]
         .into_iter()
         .find(|reason| any(*reason))
-        .or_else(|| (states.iter().all(|s| s.reason.is_some())).then_some(Reason::Expired))
+        .or_else(|| {
+            states
+                .iter()
+                .all(|s| s.reason.is_some())
+                .then_some(Reason::Expired)
+        })
 }
 
 /// What became of the items of each source of list `list_id`, by source id. A source none of whose
