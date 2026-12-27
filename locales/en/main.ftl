@@ -561,13 +561,12 @@ source-waiting = { $n ->
    *[other] { $n } entries about to be added
 }
 source-last = { $n ->
-    [one] Last item:
-   *[other] Last { $n } items:
+    [one] Last item to leave the queue:
+   *[other] Last { $n } items to leave the queue:
 }
 source-read = { $n } read
 source-not-interesting = { $n } not for me
 source-expired = { $n } expired
-source-unread = { $n } unread
 source-favourite = { $n ->
     [one] 1 favourite
    *[other] { $n } favourites

@@ -14,13 +14,13 @@ When a source cannot be read, the tab shows a "!" and the source says why. déli
 
 ### Is a feed worth keeping?
 
-Under each source, the tab says what became of the last 30 items it added:
+Under each source, the tab says what became of its last 30 items to leave the queue:
 
-> Last 30 items: 4 read · 6 not for me · 18 expired · 2 unread · 1 favourite
+> Last 30 items to leave the queue: 4 read · 6 not for me · 20 expired · 1 favourite
 
 - On a shared list, each item counts once: as read if anyone read it, else as not for me if anyone said so. It is expired once it has left everyone's queue. Favourites are counted apart.
-- **Nobody has read any of these items** shows when at least 10 of them have left the queue, none of them read or starred.
-- Items moved to another list or deleted are not counted, nor are those added before version 0.4.0.
+- **Nobody has read any of these items** shows when there are at least 10, none of them read or starred.
+- Items still unread, moved to another list or deleted are not counted, nor are those added before version 0.4.0.
 
 délire only tells you: it never removes a feed or changes its importance by itself.
 

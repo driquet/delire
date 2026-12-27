@@ -573,8 +573,8 @@ source-waiting = { $n ->
    *[other] { $n } entrées sur le point d'être ajoutées
 }
 source-last = { $n ->
-    [one] Dernier élément :
-   *[other] { $n } derniers éléments :
+    [one] Dernier élément sorti de la file :
+   *[other] { $n } derniers éléments sortis de la file :
 }
 source-read = { $n ->
     [one] { $n } lu
@@ -584,10 +584,6 @@ source-not-interesting = { $n } pas pour moi
 source-expired = { $n ->
     [one] { $n } expiré
    *[other] { $n } expirés
-}
-source-unread = { $n ->
-    [one] { $n } non lu
-   *[other] { $n } non lus
 }
 source-favourite = { $n ->
     [one] { $n } favori

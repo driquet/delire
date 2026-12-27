@@ -5,7 +5,7 @@ What changes for the people who use or run délire, newest version first. Versio
 ## 0.4.0
 
 - **Before updating**, [back up](https://driquet.github.io/delire/administration/backup/): the update changes the database, and 0.3.0 cannot open it afterwards.
-- **Is a feed worth keeping?** Under each source of a list, the **Sources** tab now says what became of the last 30 items it added: read, not for me, expired, still unread, and how many are favourites. When at least 10 have left the queue and nobody read or starred any, it says that too. délire never removes a feed by itself. Items added before this version are not counted.
+- **Is a feed worth keeping?** Under each source of a list, the **Sources** tab now says what became of its last 30 items to leave the queue: read, not for me or expired, and how many are favourites. When there are at least 10 and nobody read or starred any, it says that too. délire never removes a feed by itself. Items added before this version are not counted.
 
 ## 0.3.0
 

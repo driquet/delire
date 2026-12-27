@@ -85,8 +85,8 @@
         <small>{{ ctx.t(s.importance.key()) }}{% for tag in s.tags %} · {{ tag }}{% endfor %}</small>
         {% if let Some(problem) = s.problem(ctx.lang) %}<small class="problem">{{ problem }}</small>{% endif %}
         {% if let Some(o) = outcomes.get(s.id.as_str()) %}
-        <small>{{ ctx.lang.t_n("source-last", *o.items) }} {{ ctx.lang.t_n("source-read", *o.read) }} · {{ ctx.lang.t_n("source-not-interesting", *o.not_interesting) }} · {{ ctx.lang.t_n("source-expired", *o.expired) }} · {{ ctx.lang.t_n("source-unread", *o.unread) }} · {{ ctx.lang.t_n("source-favourite", *o.favourite) }}</small>
-        {% if o.ignored() %}<small class="problem">{{ ctx.t("source-ignored") }}</small>{% endif %}
+        <small>{{ ctx.lang.t_n("source-last", *o.items) }} {{ ctx.lang.t_n("source-read", *o.read) }} · {{ ctx.lang.t_n("source-not-interesting", *o.not_interesting) }} · {{ ctx.lang.t_n("source-expired", *o.expired) }} · {{ ctx.lang.t_n("source-favourite", *o.favourite) }}</small>
+        {% if o.ignored() %}<small>{{ ctx.t("source-ignored") }}</small>{% endif %}
         {% endif %}
         {% if s.waiting > 0 %}<small>{{ ctx.lang.t_n("source-waiting", *s.waiting) }}</small>{% endif %}
         <small>{{ ctx.t("source-checked") }} {% call w::when(ctx, s.checked_at) %}{% endcall %}</small>

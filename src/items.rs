@@ -1786,6 +1786,9 @@ pub struct MemberState {
     /// Not told to the others: it would show their breaks and snoozes.
     #[serde(skip)]
     deadline: Option<Timestamp>,
+    /// When they archived it, or its deadline if it expired; None unless archived.
+    #[serde(skip)]
+    pub(crate) archived_at: Option<Timestamp>,
 }
 
 /// A member's status row on an item, or its absence, with what [`effective`] needs.
@@ -1801,32 +1804,33 @@ struct StateRow {
     reason: Option<Reason>,
     deadline: Option<String>,
     reset_at: String,
+    archived_at: Option<String>,
     favourite: bool,
     note: Option<String>,
 }
 
-/// Every member's state on the items of `list_id`, or on those of `only`, by item id.
+/// Every member's state on the items of `list_id`, or only on item `only`, by item id.
 /// Members are ordered by name.
-// For the API, reads every member's state on the whole list; narrow to the items asked for if
+// Reads every member's state on the whole list; narrow to the items asked for if
 // lists reach thousands of items.
 pub(crate) async fn states(
     conn: &mut SqliteConnection,
     list_id: &str,
-    only: Option<&[String]>,
+    only: Option<&str>,
     now: Timestamp,
 ) -> sqlx::Result<HashMap<String, Vec<MemberState>>> {
     let rows: Vec<StateRow> = sqlx::query_as(
         "SELECT items.id AS item_id, items.importance, items.created_at, items.expires_at, \
          m.user_id, u.display_name AS name, s.status, s.reason, s.deadline, \
-         COALESCE(s.reset_at, items.created_at) AS reset_at, \
+         COALESCE(s.reset_at, items.created_at) AS reset_at, s.archived_at, \
          COALESCE(s.favourite, 0) AS favourite, s.note FROM items \
          JOIN memberships m ON m.list_id = items.list_id JOIN users u ON u.id = m.user_id \
          LEFT JOIN statuses s ON s.item_id = items.id AND s.user_id = m.user_id \
-         WHERE items.list_id = ?1 AND (?2 IS NULL OR items.id IN (SELECT value FROM json_each(?2))) \
+         WHERE items.list_id = ?1 AND (?2 IS NULL OR items.id = ?2) \
          ORDER BY u.display_name, m.user_id",
     )
     .bind(list_id)
-    .bind(only.map(SqlJson))
+    .bind(only)
     .fetch_all(&mut *conn)
     .await?;
     let breaks = Breaks::of_members(conn, list_id).await?;
@@ -1846,6 +1850,11 @@ pub(crate) async fn states(
             favourite: r.favourite,
             note: r.note,
             deadline,
+            archived_at: match reason {
+                Some(Reason::Expired) => deadline,
+                Some(_) => r.archived_at.as_deref().map(parse_time),
+                None => None,
+            },
         });
     }
     Ok(states)
@@ -2087,7 +2096,7 @@ async fn detail(
     let states = states(
         &mut *db.acquire().await?,
         &item.list_id,
-        Some(std::slice::from_ref(&item.id)),
+        Some(&item.id),
         now,
     )
     .await?
