@@ -3156,7 +3156,10 @@ pub async fn one(
             continue;
         };
         let just_left = id == query.last;
-        let reason = view(&state.db, id, &user.id, now).await?.reason;
+        let reason = match just_left {
+            true => view(&state.db, id, &user.id, now).await?.reason,
+            false => None,
+        };
         // Only the last answer can be undone. One that expired meanwhile was not my doing.
         let archived = just_left && reason.is_some_and(|r| r != Reason::Expired);
         let there = archived
