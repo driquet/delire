@@ -51,6 +51,27 @@
       <span class="days"><input id="session" name="session_days" type="number" min="1" max="3650" inputmode="numeric" value="{{ form.session_days }}" placeholder="{{ config_session_days }}" aria-describedby="session-hint"> {{ ctx.t("days") }}</span>
     </div>
   </section>
+  <section>
+    <h2>{{ ctx.t("instance-papers") }}</h2>
+    <p class="hint" id="openalex-hint">{{ ctx.t("instance-openalex-hint") }}</p>
+    <div id="openalex-key">
+      <label>{{ ctx.t("instance-openalex-key") }}
+        <input name="openalex_key" type="password" maxlength="200" autocomplete="off" spellcheck="false" aria-describedby="openalex-hint{% if openalex_key.is_some() %} openalex-set{% endif %}"{% if let Some(key) = openalex_key %} placeholder="{{ key }}"{% endif %}{% if key_state == Some("openalex-key-removed") %} autofocus{% endif %}>
+      </label>
+      {% if openalex_key.is_some() %}
+      <p class="hint" id="openalex-set">{{ ctx.t("instance-openalex-set") }}</p>
+      <div class="form-actions">
+        <button class="danger" form="key-form" formaction="/admin/openalex-key/remove" hx-post="/admin/openalex-key/remove" hx-target="#openalex-key" hx-select="#openalex-key" hx-select-oob="#openalex-state:innerHTML" hx-swap="outerHTML">{{ ctx.t("instance-openalex-remove") }}</button>
+        <button form="key-form" hx-post="/admin/openalex-key/test" hx-include="[name=openalex_key]" hx-sync="this:drop" hx-select-oob="#openalex-state:innerHTML" hx-swap="none">{{ ctx.t("instance-openalex-test") }}</button>
+      </div>
+      {% endif %}
+    </div>
+    <p class="key-state" id="openalex-state" role="status">{% if let Some(went) = key_state %}{{ ctx.t(went) }}{% endif %}</p>
+  </section>
   <div class="form-actions"><button class="primary" type="submit">{{ ctx.t("settings-save") }}</button></div>
 </form>
+{% if openalex_key.is_some() %}
+{# Its buttons are up there: in the form above, Enter would press the first of them. #}
+<form id="key-form" method="post" action="/admin/openalex-key/test"><input type="hidden" name="csrf" value="{{ ctx.csrf }}"></form>
+{% endif %}
 {% endblock %}

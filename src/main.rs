@@ -9,7 +9,7 @@ use delire::{
     config::{Config, LogFormat},
     db,
     i18n::Lang,
-    mcp, sources, tokens,
+    mcp, papers, sources, tokens,
 };
 use sqlx::SqlitePool;
 use tracing_subscriber::{EnvFilter, fmt::writer::BoxMakeWriter};
@@ -236,6 +236,7 @@ async fn serve(config: Config) -> anyhow::Result<()> {
     let state = AppState::new(db.clone(), config);
     tokio::spawn(auth::clean_sessions_daily(state.clone()));
     let checks = tokio::spawn(sources::check_hourly(state.clone()));
+    let lookups = tokio::spawn(papers::keep_looking_up(state.clone(), papers::RETRY));
     let server = axum::serve(
         listener,
         router(state).into_make_service_with_connect_info::<SocketAddr>(),
@@ -253,8 +254,9 @@ async fn serve(config: Config) -> anyhow::Result<()> {
             tokio::time::sleep(Duration::from_secs(5)).await;
         } => tracing::warn!("requests still open after 5 s, stopping without them"),
     }
-    // What it leaves undone waits in the database for the next start.
+    // What they leave undone waits in the database for the next start.
     checks.abort();
+    lookups.abort();
     db.close().await;
     Ok(())
 }

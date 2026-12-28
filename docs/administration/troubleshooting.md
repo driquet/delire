@@ -28,6 +28,16 @@ The log has a line with the reason. Usual ones:
 
 The page could not be read: it was too slow, over 1 MB, asks for a login, or is on a private network, which délire refuses to visit. Try **Refresh** on the item's page, or fill it in with **Edit**.
 
+## The lookup of a paper fails
+
+The log has a line `paper lookup failed` with the reason:
+
+- **`http_401` or `http_403`**: OpenAlex refuses the [API key](users.md#papers). Replace it or remove it.
+- **`http_429`**: too many requests from your network. Set a key. Papers just added wait, and délire tries again every minute.
+- **`unreachable`**: the server cannot reach `api.openalex.org`, or got no answer within 5 seconds.
+
+Then press **Refresh** on the item's page: délire does not try a failed lookup again by itself.
+
 ## délire is not in my phone's share sheet
 
 It has to be installed from Chrome on Android, from an https address: see [Adding links](../using/adding.md#from-your-phone).

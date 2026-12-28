@@ -281,7 +281,9 @@ impl Tools {
         Ok(success(&json!({"as_of": reply.as_of, "items": items})))
     }
 
-    /// One item, with every member's status, favourite and note.
+    /// One item, with every member's status, favourite and note. For an item of type paper, `paper`
+    /// has its authors, year, venue, whether it was `retracted` and its BibTeX entry, once its
+    /// `state` is `found`.
     #[tool(annotations(read_only_hint = true))]
     async fn get_item(
         &self,

@@ -8,6 +8,8 @@ The length is a reading time estimated from the words on the page or, for a vide
 
 You need to be an editor or owner of the list.
 
+An arXiv link gets the type **Paper** on its own, unless you chose another than Other or Feed entry. For any other scientific paper, choose **Paper** under **More details**. délire then finds [its authors, its abstract, where it was published, whether it was retracted, and its BibTeX](items.md#papers).
+
 ## From your phone
 
 On Android:

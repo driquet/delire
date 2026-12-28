@@ -29,6 +29,26 @@ curl -H "Authorization: Bearer $DELIRE_TOKEN" -H "Content-Type: application/json
 
 The answer is the item, with status 201, or 200 if the list already had it: it is then returned unchanged.
 
+## Read a paper's details
+
+`GET /api/v1/items/$ITEM_ID` gives an item of type `paper` a `paper` object, which lists leave out:
+
+```json
+{
+  "state": "found",
+  "doi": "10.1038/nature14539",
+  "venue": "Nature",
+  "archive": false,
+  "authors": ["Yann LeCun", "Yoshua Bengio", "Geoffrey Hinton"],
+  "year": 2015,
+  "retracted": false,
+  "bibtex": "@article{lecun2015deep, …}",
+  "looked_up_at": "2027-01-02T08:00:00Z"
+}
+```
+
+[It comes from OpenAlex](../using/items.md#papers), soon after the item is added: `state` is then `waiting`. Unless it is `found`, `retracted` is `null`, which does not mean that the paper is sound. `archive` is `true` when the venue is an archive such as arXiv: the paper may also have been published elsewhere. The other states are `not_found`, `failed`, `no_id` (no arXiv id or DOI in the address) and `never` (not looked up yet). `POST /api/v1/items/$ITEM_ID/refresh` looks it up again. `authors` has the first 100. The abstract is the item's `summary`, unless somebody wrote one.
+
 ## Search items
 
 `q` takes the same [filters](../using/search.md#filters) as the search box:

@@ -164,6 +164,19 @@ if (grid) {
   for (const card of grid.children) sizes.observe(card);
 }
 
+// Copies the text of the element a button names. Browsers only allow it over https or on this
+// machine; elsewhere the button does not show.
+if (navigator.clipboard) document.documentElement.classList.add("can-copy");
+document.addEventListener("click", async (event) => {
+  const button = event.target.closest("[data-copy]");
+  if (!button) return;
+  const state = button.parentElement.querySelector("[role=status]");
+  state.textContent = "";
+  const text = document.getElementById(button.dataset.copy).textContent;
+  const copied = await navigator.clipboard.writeText(text).then(() => true, () => false);
+  state.textContent = copied ? button.dataset.copied : button.dataset.failed;
+});
+
 // My note saves as I type (the hx- attributes of its field). Here: how that went, and never losing
 // text. Only a 204 is a save: a lost session answers with the login page.
 const note = document.querySelector("textarea[name=note]");

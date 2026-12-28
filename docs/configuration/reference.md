@@ -60,4 +60,4 @@ log_format = "json"
 
 ## Set in the browser
 
-The instance's name, open sign-up, default times to live, snooze duration and session duration are not in this file: administrators change them [under Admin](../administration/users.md#instance-settings).
+The instance's name, open sign-up, default times to live, snooze duration, session duration and OpenAlex API key are not in this file: administrators change them [under Admin](../administration/users.md#instance-settings).

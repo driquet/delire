@@ -10,7 +10,7 @@
 |---|---|
 | `info,rmcp=warn` | The default |
 | `info,rmcp=warn,delire::access=warn` | Changes, without a line per request |
-| `warn` | Problems only, such as failed logins and feeds that cannot be read |
+| `warn` | Problems only, such as failed logins, feeds that cannot be read and paper lookups that failed |
 | `info,rmcp=warn,delire=debug` | Also health checks, assets, archived items, favourites, notes and every feed check |
 
 ## Other commands
@@ -19,4 +19,4 @@ The other commands log problems only, to their standard error. What they change 
 
 ## What is never logged
 
-Email addresses, names, titles, notes, tokens, searches and feed addresses. At the `debug` level, the addresses of pages that could not be read may appear.
+Email addresses, names, titles, notes, tokens, searches, feed addresses and the OpenAlex API key. At the `debug` level, the addresses of pages that could not be read may appear.
