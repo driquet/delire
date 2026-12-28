@@ -7948,6 +7948,33 @@ async fn the_manifest_makes_it_installable_and_a_share_target() {
 }
 
 #[tokio::test]
+async fn the_installed_icon_has_shortcuts() {
+    let app = app().await;
+    let mut browser = Browser::new(&app);
+    let manifest = browser.get("/manifest.webmanifest").await.json();
+    let name = |i: usize| manifest["shortcuts"][i]["name"].as_str().unwrap();
+    assert_eq!(
+        [name(0), name(1), name(2)],
+        ["Add", "Surprise me", "Last call"]
+    );
+    browser.accept_language = Some("fr");
+    let french = browser.get("/manifest.webmanifest").await.json();
+    assert_eq!(french["shortcuts"][0]["name"], "Ajouter");
+
+    let mut alice = setup(&app).await;
+    let list = alice.create_list(json!({"name": "Papers"})).await;
+    alice
+        .add_item(&list, json!({"url": "https://example.org/post"}))
+        .await;
+    let url = |i: usize| manifest["shortcuts"][i]["url"].as_str().unwrap();
+    let add = alice.get(url(0)).await;
+    assert!(add.body.contains(r#"name="quick""#), "{}", add.body);
+    assert!(alice.get(url(1)).await.location().starts_with("/items/"));
+    let last_call = alice.get(url(2)).await;
+    assert!(last_call.body.contains("<h1>Last call</h1>"));
+}
+
+#[tokio::test]
 async fn sharing_opens_quick_add_which_adds_on_submit() {
     let state = state(Config::default()).await;
     let app = router(state.clone());

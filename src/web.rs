@@ -427,15 +427,17 @@ pub fn render(template: impl Template) -> Response {
     }
 }
 
-/// The web app manifest: makes délire installable and, on Android, a share target.
-/// Browsers fetch it without cookies.
-pub async fn manifest(State(state): State<AppState>) -> Result {
+/// The web app manifest: makes délire installable and, on Android, a share target with shortcuts
+/// on its icon. Browsers fetch it without cookies, so its language is the browser's.
+pub async fn manifest(State(state): State<AppState>, lang: Lang) -> Result {
     let name = Instance::load(&state.db).await?.name;
     let icon = |path: &str, sizes: &str, purpose: &str| {
         serde_json::json!({
             "src": asset_url(path), "sizes": sizes, "type": "image/png", "purpose": purpose,
         })
     };
+    let shortcut = |key: &str, url: &str| serde_json::json!({ "name": lang.t(key), "url": url });
+    let last_call = format!("/?q={}", items::encode(items::LAST_CALL));
     let manifest = serde_json::json!({
         "id": "/",
         "name": name,
@@ -450,6 +452,11 @@ pub async fn manifest(State(state): State<AppState>) -> Result {
             icon("icon-192.png", "192x192", "any"),
             icon("icon-512.png", "512x512", "any"),
             icon("icon-maskable-512.png", "512x512", "maskable"),
+        ],
+        "shortcuts": [
+            shortcut("add-submit", "/add"),
+            shortcut("random", "/random"),
+            shortcut("last-call-title", &last_call),
         ],
         "share_target": {
             "action": "/add",

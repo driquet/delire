@@ -456,6 +456,7 @@ The options have a list select (all my lists, or one, by its id) and a sort sele
 
 **Capture**:
 - PWA share target ("Share → délire" on Android): opens the quick-add page `/add`, the add panel's form with the link filled in (importance `normal` by default). Opening it adds nothing, the Add button does. Logged out, the login comes back to it. No service worker: there is no offline reading
+- Shortcuts on the icon of the installed app (a long press on Android): Add, Surprise me and Last call, named in the browser's language. No badge on the icon: without a service worker, it would only change while délire is open, and be missing or out of date the rest of the time
 - Bookmarklet for desktop: opens the same page with the current page's URL
 - Any agent through the API or MCP
 - A known URL opens the existing item with "Already in *list*"
