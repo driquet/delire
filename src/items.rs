@@ -2644,7 +2644,7 @@ impl Card {
 }
 
 /// The search of Last call: what of my queue expires within [`SOON`].
-const LAST_CALL: &str = "expires:<3d";
+pub const LAST_CALL: &str = "expires:<3d";
 
 /// What a search on `/` is, by its words: Unread, Favourites, Archive and Last call are the search
 /// of their filter alone, with or without `fits:`; anything else is Browse. It names the page and

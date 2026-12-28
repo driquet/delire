@@ -19,6 +19,8 @@ On Android:
 
 délire then shows in the share sheet of other apps. Sharing a page opens the add form with the link filled in; nothing is added until you press **Add**.
 
+Press and hold the délire icon for shortcuts: **Add**, **Surprise me**, which opens a random unread item, and [**Last call**](items.md#last-call).
+
 ## From your computer
 
 Under Settings, Connections, drag the bookmarklet to your bookmarks bar. On any page, click it to open the add form with that page's address.
