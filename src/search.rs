@@ -23,6 +23,8 @@ pub enum Word {
     Tag(String),
     /// I wrote a note on it.
     HasNote,
+    /// It has a why, whoever wrote it.
+    HasWhy,
     /// Title contains.
     Title(String),
     /// URL contains.
@@ -145,6 +147,7 @@ fn filter(name: &str, value: &str) -> Option<Word> {
         "importance" => Word::Importance(Importance::ALL.into_iter().find(|i| i.code() == value)?),
         "type" => Word::Type(ItemType::ALL.into_iter().find(|t| t.code() == value)?),
         "has" if value == "note" => Word::HasNote,
+        "has" if value == "why" => Word::HasWhy,
         "age" => span(&value, Word::Newer, Word::Older)?,
         "expires" => span(&value, Word::Sooner, Word::Later)?,
         "length" => length(&value)?,
@@ -222,7 +225,7 @@ mod tests {
         let s = parse(
             "is:unread is:archived is:fav is:new reason:read reason:not_interesting \
              reason:expired importance:must tag:NLP source:arXiv by:Alice \
-             is:tagged has:note type:Paper title:Rust url:https://x.org age:<36h age:>2w \
+             is:tagged has:note has:why type:Paper title:Rust url:https://x.org age:<36h age:>2w \
              length:<20 length:>5 expires:<7d expires:>12h",
         );
         assert_eq!(
@@ -241,6 +244,7 @@ mod tests {
                 Word::By("alice".into()),
                 Word::Is(Is::Tagged),
                 Word::HasNote,
+                Word::HasWhy,
                 Word::Type(ItemType::Paper),
                 Word::Title("rust".into()),
                 Word::Url("https://x.org".into()),

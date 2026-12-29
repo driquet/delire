@@ -4791,6 +4791,21 @@ async fn items_are_searched() {
     bob.note(&rust, "Not mine to alice").await;
     assert_eq!(alice.search(&list, "has:note").await, ["Distilling"]);
     assert_eq!(bob.search(&list, "has:note").await, ["Async Rust"]);
+    // The item's why, the same for every member; an emptied one does not count.
+    for (item, why) in [(&distilling, "Short"), (&rust, "Good"), (&rust, "")] {
+        let uri = format!("/api/v1/items/{item}");
+        let res = alice
+            .json(Method::PATCH, &uri, json!({ "why": why }), true)
+            .await;
+        assert_eq!(res.status, StatusCode::OK);
+    }
+    for member in [&mut alice, &mut bob] {
+        assert_eq!(member.search(&list, "has:why").await, ["Distilling"]);
+        assert_eq!(
+            member.search(&list, "-has:why").await,
+            ["Async Rust", "Large language models"]
+        );
+    }
     assert_eq!(
         alice.search(&list, "-is:tagged").await,
         ["Large language models"]

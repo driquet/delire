@@ -17,6 +17,7 @@ The search is in the page's address, so you can bookmark it.
 | `is:unread`, `is:archived` | My status |
 | `is:fav` | My favourites |
 | `has:note` | Has a note of mine |
+| `has:why` | Has a why, the same for every member |
 | `is:new` | Added by others since my previous visit |
 | `reason:read`, `reason:not_interesting`, `reason:expired` | Why it left my queue |
 | `importance:must`, or `high`, `normal`, `low` | Importance |
