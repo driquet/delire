@@ -11,7 +11,7 @@ Open a list from there. Its page has four tabs:
 - **Sources**: [feeds délire reads into the list](feeds.md#read-feeds-into-a-list), for owners only
 - **Follow**: [the list as a feed](feeds.md#follow-a-list-in-a-feed-reader), for your feed reader
 
-The **description** says what the list is for. Agents read it too, so it is also the place for instructions to whoever curates the list, such as where to look and what to leave out.
+The **description** says what the list is for. Agents read it too, so it is also the place for instructions to whoever curates the list, such as where to look and what to leave out. It can have up to 5000 characters. On the list's page, members who do not own the list see the first lines of a long one: **Full description** shows the rest.
 
 ## Focus
 

@@ -290,7 +290,7 @@ error-already-member = Cet utilisateur est déjà membre.
 error-not-member = Cet utilisateur n'est pas membre de cette liste.
 error-last-owner = Une liste garde au moins un propriétaire : nommez d'abord quelqu'un d'autre.
 error-list-name = Les noms de liste font de 1 à 100 caractères.
-error-list-description = Les descriptions font au plus 500 caractères.
+error-list-description = Les descriptions font au plus 5000 caractères.
 error-ttl = Les durées de vie sont un nombre de jours de 1 à 3650, ou vides pour la valeur par défaut.
 error-focus-text = Dites ce qu’il faut chercher, en 1 à 500 caractères.
 error-focus-day = Donnez le dernier jour au format AAAA-MM-JJ, entre aujourd’hui et dans un an.
@@ -507,6 +507,7 @@ span-years = { $n ->
 }
 list-new = Nouvelle liste
 list-description-hint = À quoi sert la liste, et des consignes pour ceux qui l'alimentent, comme les endroits où chercher.
+list-description-whole = Description complète
 list-members = { $n } membres
 member-remove-title = Retirer { $name } ?
 member-remove-warning = Cette personne perd l'accès à la liste. Ses statuts, favoris et notes y sont supprimés définitivement.

@@ -284,7 +284,7 @@ error-already-member = That user is already a member.
 error-not-member = That user is not a member of this list.
 error-last-owner = A list keeps at least one owner: make someone else owner first.
 error-list-name = List names are 1 to 100 characters.
-error-list-description = Descriptions are up to 500 characters.
+error-list-description = Descriptions are up to 5000 characters.
 error-ttl = Times to live are a number of days from 1 to 3650, or blank for the default.
 error-focus-text = Say what to look for, in 1 to 500 characters.
 error-focus-day = Give the last day as YYYY-MM-DD, from today to a year from now.
@@ -492,6 +492,7 @@ span-years = { $n ->
 }
 list-new = New list
 list-description-hint = What the list is for, and instructions for those who curate it, such as where to look.
+list-description-whole = Full description
 list-members = { $n } members
 member-remove-title = Remove { $name }?
 member-remove-warning = They lose access to this list. Their statuses, favourites and notes on it are deleted for good.
