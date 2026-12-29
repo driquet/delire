@@ -5,6 +5,7 @@ What changes for the people who use or run délire, newest version first. Versio
 ## 0.5.0
 
 - **Search the items that have a why**: `has:why` finds them, and `-has:why` those without one. It works in the search box, in the API and over MCP.
+- **Agents can write notes**: over MCP, the new `set_note` tool sets the note of the agent's account on an item, or clears it. Every member of the list sees it. The agent skill covers it: if you saved it, [save it again](https://driquet.github.io/delire/integrations/agents/#agent-skill).
 
 ## 0.4.0
 

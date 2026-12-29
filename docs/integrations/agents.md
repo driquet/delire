@@ -59,6 +59,7 @@ An agent can curate your lists over [MCP](https://modelcontextprotocol.io): it f
 | `list_items` | Searches a list, or returns what changed since the last look |
 | `get_item` | One item, with every member's status, favourite and note and, for a paper, its venue, whether it was retracted and its BibTeX |
 | `update_item` | Changes an item, or moves it to another list |
+| `set_note` | Sets the account's own note on an item, which every member sees, or clears it |
 
 ## Agent skill
 
