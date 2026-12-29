@@ -5660,7 +5660,7 @@ async fn lists_are_created_changed_and_deleted() {
     for bad in [
         json!({"name": ""}),
         json!({"name": "x".repeat(101)}),
-        json!({"name": "x", "description": "x".repeat(501)}),
+        json!({"name": "x", "description": "x".repeat(5001)}),
         json!({"name": "x", "ttl_normal_days": 0}),
         json!({"name": "x", "ttl_high_days": 3651}),
     ] {
@@ -6289,6 +6289,82 @@ async fn list_pages_create_change_and_delete() {
     assert_eq!(res.location(), "/lists");
     assert!(!alice.get("/lists").await.body.contains("ML papers"));
     assert_eq!(alice.get(&uri).await.status, StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn a_list_description_has_up_to_5000_characters() {
+    let state = state(Config::default()).await;
+    let app = router(state.clone());
+    let mut alice = setup(&app).await;
+    let (most, over) = ("é".repeat(5000), "é".repeat(5001));
+
+    let list = alice
+        .create_list(json!({"name": "Papers", "description": most}))
+        .await;
+    let uri = format!("/api/v1/lists/{list}");
+    let short = json!({"description": "Short"});
+    alice.json(Method::PATCH, &uri, short, true).await;
+    let long = json!({"description": most});
+    let res = alice.json(Method::PATCH, &uri, long, true).await;
+    assert_eq!(res.json()["description"], most);
+
+    let page = format!("/lists/{list}");
+    for uri in ["/lists", &page] {
+        let res = alice
+            .post(uri, &[("name", "Papers"), ("description", &most)])
+            .await;
+        assert_eq!(res.status, StatusCode::SEE_OTHER, "{uri}");
+        let res = alice
+            .post(uri, &[("name", "Papers"), ("description", &over)])
+            .await;
+        assert_eq!(res.status, StatusCode::UNPROCESSABLE_ENTITY, "{uri}");
+        assert!(res.body.contains("Descriptions are up to 5000 characters."));
+    }
+    // A form sends its line breaks as CRLF; each counts as one character, as in the browser.
+    let lines = "a\r\n".repeat(2499) + "aa";
+    for uri in ["/lists", &page] {
+        let res = alice
+            .post(uri, &[("name", "Papers"), ("description", &lines)])
+            .await;
+        assert_eq!(res.status, StatusCode::SEE_OTHER, "{uri}");
+    }
+    let kept = &alice.get(&uri).await.json()["description"];
+    assert_eq!(*kept, lines.replace('\r', ""));
+
+    let export = |description: &str| {
+        json!({"version": 1, "lists": [
+            {"id": "x", "name": "Moved", "description": description, "items": []}]})
+    };
+    let moved = id(&alice.import_export(&export(&most)).await[0]);
+    let uri = format!("/api/v1/lists/{moved}");
+    assert_eq!(alice.get(&uri).await.json()["description"], most);
+    let res = alice.import("", export(&over).to_string()).await;
+    assert_eq!(res.status, StatusCode::UNPROCESSABLE_ENTITY);
+}
+
+#[tokio::test]
+async fn a_long_list_description_is_folded_for_those_who_read_it() {
+    let state = state(Config::default()).await;
+    let app = router(state.clone());
+    let mut alice = setup(&app).await;
+    let list = alice.create_list(json!({"name": "Papers"})).await;
+    let mut bob = bob(&app, &state, &list, "viewer").await;
+    let (uri, page) = (format!("/api/v1/lists/{list}"), format!("/lists/{list}"));
+    let control = "Full description";
+    for (description, folded) in [
+        ("Small models".to_owned(), false),
+        ("x".repeat(500), false),
+        ("x".repeat(501), true),
+        ("a\nb\nc\nd\ne".to_owned(), false),
+        ("a\nb\nc\nd\ne\nf".to_owned(), true),
+    ] {
+        let change = json!({"description": description});
+        alice.json(Method::PATCH, &uri, change, true).await;
+        let body = bob.get(&page).await.body;
+        assert!(body.contains(&format!(r#"<p class="summary">{description}</p>"#)));
+        assert_eq!(body.contains(control), folded, "{description}");
+        assert!(!alice.get(&page).await.body.contains(control));
+    }
 }
 
 #[tokio::test]

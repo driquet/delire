@@ -439,6 +439,7 @@ label > textarea {
   resize: vertical;
 }
 label > textarea[rows="3"] { min-height: calc(3lh + 1.1rem + 2px); }
+label > textarea[rows="6"] { min-height: calc(6lh + 1.1rem + 2px); }
 label > textarea.line { min-height: var(--tap); resize: none; }
 
 .field-grid { display: grid; gap: 0 var(--space-m); }
@@ -1049,6 +1050,11 @@ body:has(.about) > footer { display: none; }
 .list-head h1 .icon { width: .85em; height: .85em; vertical-align: -.08em; color: var(--accent); }
 .list-head .button { background: var(--surface); box-shadow: var(--shadow); }
 .summary + h2 { margin-top: var(--space-l); }
+/* A long description: its first lines, until the control below it is opened. */
+.summary:has(+ .whole:not([open])) { display: -webkit-box; overflow: hidden; -webkit-box-orient: vertical; -webkit-line-clamp: 5; }
+.panel > .summary + .fold.whole { margin: var(--space-xs) 0 var(--space-s); padding: 0; border: 0; }
+.whole > summary { justify-content: flex-start; width: fit-content; color: var(--accent); font-size: .92rem; }
+.whole[open] > summary { margin: 0; }
 .facts { display: flex; flex-wrap: wrap; gap: var(--space-xs) var(--space-l); margin: 0; padding: 0; list-style: none; font-size: .92rem; font-weight: 600; }
 .facts li::before { content: ""; display: inline-block; width: .55rem; height: .55rem; margin-right: .5rem; border-radius: 50%; background: var(--imp); }
 .facts span { color: var(--muted); font-weight: 400; }
@@ -1099,7 +1105,7 @@ label:has(+ .note-state) { margin-bottom: 0; }
 .refresh-state:empty { margin: 0; }
 .welcome::before { margin-inline: auto; }
 .welcome p { margin: 0 0 var(--space-m); }
-.summary { margin: 0; line-height: 1.5; white-space: pre-line; }
+.summary { margin: 0; line-height: 1.5; white-space: pre-line; overflow-wrap: anywhere; }
 .members p { margin: .25rem 0 0; white-space: pre-line; }
 .members .fav { color: var(--star); }
 

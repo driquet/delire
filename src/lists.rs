@@ -170,7 +170,9 @@ impl Settings {
         icon: Option<String>,
     ) -> std::result::Result<Self, &'static str> {
         let name = text(name, 100).ok().flatten().ok_or("error-list-name")?;
-        let description = text(description, 500).map_err(|_| "error-list-description")?;
+        // A form sends its line breaks as CRLF, the API as LF: one text, one length.
+        let description = description.map(|d| d.replace("\r\n", "\n"));
+        let description = text(description, 5000).map_err(|_| "error-list-description")?;
         if ttl.iter().flatten().any(|d| !(1..=3650).contains(d)) {
             return Err("error-ttl");
         }

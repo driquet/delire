@@ -32,7 +32,7 @@
       <input type="hidden" name="csrf" value="{{ ctx.csrf }}">
       {% include "_list_name.html" %}
       <label>{{ ctx.t("field-description") }}
-        <textarea name="description" rows="2" maxlength="500" aria-describedby="description-hint">{{ form.description }}</textarea>
+        <textarea name="description" rows="6" maxlength="5000" aria-describedby="description-hint">{{ form.description }}</textarea>
       </label>
       <p class="hint" id="description-hint">{{ ctx.t("list-description-hint") }}</p>
       <div class="form-actions"><button class="primary" type="submit">{{ ctx.t("list-create") }}</button></div>
