@@ -2,6 +2,10 @@
 
 What changes for the people who use or run délire, newest version first. Versions follow [semantic versioning](https://semver.org); before 1.0.0, any `0.X.0` can change how things work.
 
+## 0.5.0
+
+- **Search the items that have a why**: `has:why` finds them, and `-has:why` those without one. It works in the search box, in the API and over MCP.
+
 ## 0.4.0
 
 - **Before updating**, [back up](https://driquet.github.io/delire/administration/backup/): the update changes the database, and 0.3.0 cannot open it afterwards.

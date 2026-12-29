@@ -594,8 +594,8 @@ pub struct ItemsQuery {
     /// The search box's syntax: words AND-ed, matching the title, URL, source or tags; `-`
     /// excludes; quotes keep a phrase. Filters: `is:unread`, `is:archived`, `is:fav`, `is:new`,
     /// `reason:read|not_interesting|expired`, `importance:must|high|normal|low`, `tag:`,
-    /// `is:tagged`, `has:note` (my own), `type:article|paper|post|video|rss|other`, `title:`,
-    /// `url:`, `source:` and `by:` (display name) (contain), `age:<7d` and `age:>2w` (time since
+    /// `is:tagged`, `has:note` (my own), `has:why`, `type:article|paper|post|video|rss|other`,
+    /// `title:`, `url:`, `source:` and `by:` (display name) (contain), `age:<7d` and `age:>2w` (time since
     /// added: a whole number of `h`, `d` or `w`; percent-encode `<` and `>`), `expires:<7d` and
     /// `expires:>2w` (time until my `deadline`; must and archived items match neither),
     /// `length:<20` and `length:>20` (`read_minutes`; an item without one matches neither).
@@ -650,6 +650,7 @@ impl Filter {
                 Word::Is(Is::New) => is_new(item, seen, me),
                 Word::Is(Is::Tagged) => !item.tags.is_empty(),
                 Word::HasNote => view.note.is_some(),
+                Word::HasWhy => item.why.is_some(),
                 Word::Reason(r) => view.reason == Some(*r),
                 Word::Importance(i) => item.importance == *i,
                 Word::Type(t) => item.kind == *t,

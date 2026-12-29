@@ -311,6 +311,7 @@ search-help-not = Un - devant un mot ou un filtre exclut ce qu’il trouve.
 search-help-status = Mon statut
 search-help-fav = Mes favoris
 search-help-note = Porte une note de moi
+search-help-why = Dit pourquoi le lire
 search-help-new = Ajouté par d’autres depuis ma visite précédente
 search-help-reason = Pourquoi il a quitté ma file
 search-help-importance = Importance

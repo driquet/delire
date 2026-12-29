@@ -249,8 +249,8 @@ impl Tools {
     /// `q` words must all match the title, URL, source or tags; quotes keep a phrase; a `-`
     /// before a word or filter excludes it. Filters: `is:unread`, `is:archived`, `is:fav`,
     /// `is:new`, `reason:read`, `reason:not_interesting`, `reason:expired` (all about your own
-    /// status, not other members'), `has:note` (your own note), `importance:must` (or high,
-    /// normal, low), `type:paper` (or article, post, video, rss, other), `tag:nlp`,
+    /// status, not other members'), `has:note` (your own note), `has:why`, `importance:must`
+    /// (or high, normal, low), `type:paper` (or article, post, video, rss, other), `tag:nlp`,
     /// `is:tagged` (has any tag), `title:rust`, `url:github.com` and `source:arxiv` (contain),
     /// `by:alice` (who added it), `age:<7d` or `age:>2w` (time since added, in `h`, `d` or
     /// `w`), `expires:<7d` or `expires:>2w` (unread, and leaves your own queue in less or more than

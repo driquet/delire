@@ -305,6 +305,7 @@ search-help-not = A - before a word or filter excludes what it matches.
 search-help-status = My status
 search-help-fav = My favourites
 search-help-note = Has a note of mine
+search-help-why = Has a why
 search-help-new = Added by others since my previous visit
 search-help-reason = Why it left my queue
 search-help-importance = Importance
