@@ -25,6 +25,10 @@ The same link can go in several lists if it fits each. Someone who is on them se
 
 `created: false` means the list already has the item. Do not retry. If it matters more now, raise its importance with `update_item`.
 
+## Write a note
+
+`set_note` sets your own account's note on an item (délire 0.5.0 or later). Every member sees it. It replaces your previous note, so to add to one, read it first with `get_item`.
+
 ## Look something up
 
 Call `list_items` with a search in `q`, such as `tag:nlp is:unread "small models"`. It covers archived items too, so narrow it on an old list. `is:` and `reason:` filters are about your own account's status, not other members'. `length:<20` keeps what takes less than 20 minutes, and `is:unread fits:20` picks what to read in 20 minutes from your own queue, best ranked first. `expires:<7d` finds what leaves your own queue within a week.
@@ -40,7 +44,7 @@ For a run on a schedule. délire keeps no curation state: save the `as_of` value
    - favourites, and archived as read: more like this;
    - archived as not interesting: less like this;
    - expired untouched: a weaker sign than not interesting, as it may only mean a busy week. Count it only when it keeps happening with the same kind of item;
-   - notes: follow them;
+   - notes from other members: follow them;
    - unread says nothing: they may be away, on a break during which their items wait.
 3. Go through the sources for what is new since your last run.
 4. Add at most 5 items, unless told otherwise. Fewer is better, and none is fine.

@@ -374,6 +374,7 @@ Same binary, two transports, both authenticated with the user's API token:
 | `list_items` | GET /lists/{id}/items | Search with the §6 syntax, avoid duplicates, see what members did (`updated_since`, `include_states`); returns `items` and `as_of`, the next `updated_since` |
 | `get_item` | GET /items/{id} | One item with every member's status, favourite and note, and a paper's details |
 | `update_item` | PATCH /items/{id} | Change importance, tags, title, summary; move |
+| `set_note` | PUT /items/{id}/note | Set the agent's own note, or clear it with an empty one |
 
 The `add_item` description says `created: false` (the API's 200) means the URL is already known and must not be retried. A tool call is a REST request made with the caller's token, so permissions, validation and the write limit are the API's own; `/mcp` takes tokens only, never a browser session. No tool sets a focus: an agent reads it here, and an owner sets it on the page or over the REST API. The documentation carries an agent skill, `skills/delire/SKILL.md`, which covers curating a list.
 

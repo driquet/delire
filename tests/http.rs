@@ -7090,7 +7090,7 @@ async fn mcp_needs_a_live_token() {
 }
 
 #[tokio::test]
-async fn mcp_describes_its_five_tools() {
+async fn mcp_describes_its_six_tools() {
     let app = app().await;
     let secret = setup(&app).await.new_token(json!({"name": "agent"})).await;
     let params = json!({
@@ -7115,6 +7115,7 @@ async fn mcp_describes_its_five_tools() {
             "get_item",
             "list_items",
             "list_lists",
+            "set_note",
             "update_item"
         ]
     );
@@ -7223,6 +7224,41 @@ async fn mcp_tools_curate_a_shared_list() {
     for bad in ["../tokens", "", "01"] {
         let err = tool(&app, &token, "get_item", json!({"item_id": bad})).await;
         assert!(err.unwrap_err().starts_with("not an id"));
+    }
+}
+
+#[tokio::test]
+async fn mcp_sets_and_clears_your_own_note() {
+    let state = state(Config::default()).await;
+    let app = router(state.clone());
+    let mut alice = setup(&app).await;
+    let list = default_list(&state, "alice").await;
+    let item = json!({"url": "https://example.com/a", "title": "A"});
+    let id = id(&alice.add_item(&list, item).await.json());
+    let uri = format!("/api/v1/items/{id}/note");
+    let note = json!({"note": "Mine"});
+    alice.json(Method::PUT, &uri, note, true).await;
+
+    // A viewer may annotate.
+    add_user(&state, "scout", PASSWORD).await;
+    add_membership(&state, &list, "scout", "viewer").await;
+    let mut scout = Browser::new(&app);
+    scout.login("scout", PASSWORD).await;
+    let token = scout.new_token(json!({"name": "agent"})).await;
+    for (note, seen) in [
+        ("First", json!("First")),
+        ("Second", json!("Second")),
+        ("", Value::Null),
+    ] {
+        let args = json!({"item_id": id, "note": note});
+        let item = tool(&app, &token, "set_note", args).await.unwrap();
+        assert_eq!(item["note"], seen);
+        let args = json!({"item_id": id});
+        let item = tool(&app, &token, "get_item", args).await.unwrap();
+        let states = item["states"].as_array().unwrap();
+        let of = |user: &str| &states.iter().find(|s| s["name"] == user).unwrap()["note"];
+        assert_eq!(*of("scout"), seen);
+        assert_eq!(*of("alice"), "Mine");
     }
 }
 

@@ -2216,7 +2216,7 @@ pub async fn put_favourite(
 }
 
 /// My note on an item.
-#[derive(Debug, Deserialize, ToSchema)]
+#[derive(Debug, Serialize, Deserialize, ToSchema, JsonSchema)]
 pub struct NoteChange {
     /// Plain text, up to 2000 characters; empty clears it.
     pub note: String,

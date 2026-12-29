@@ -1,4 +1,4 @@
-//! MCP server: five tools over the REST API, at `/mcp` and through `delire mcp`. Each call
+//! MCP server: six tools over the REST API, at `/mcp` and through `delire mcp`. Each call
 //! becomes a REST request made with the caller's token, so permissions, validation and limits
 //! are the API's own.
 
@@ -28,7 +28,7 @@ use tower::ServiceExt as _;
 use tracing::{Instrument, Span};
 use ulid::Ulid;
 
-use crate::items::{AS_OF_HEADER, ItemPatch, NewItem, Sort, encode};
+use crate::items::{AS_OF_HEADER, ItemPatch, NewItem, NoteChange, Sort, encode};
 
 /// Where the MCP endpoint is served.
 pub const PATH: &str = "/mcp";
@@ -150,6 +150,14 @@ struct UpdateItem {
     item_id: String,
     #[serde(flatten)]
     patch: ItemPatch,
+}
+
+#[derive(Deserialize, JsonSchema)]
+struct SetNote {
+    /// The item's id.
+    item_id: String,
+    #[serde(flatten)]
+    change: NoteChange,
 }
 
 #[derive(Clone)]
@@ -308,6 +316,21 @@ impl Tools {
         let path = format!("/api/v1/items/{}", id(&args.item_id)?);
         let (_, item) = self
             .call(Method::PATCH, &path, Some(json!(args.patch)), &call)
+            .await?;
+        Ok(success(&item))
+    }
+
+    /// Set your own note on an item. It replaces your previous note, and an empty one clears
+    /// it. Every member of the list sees it.
+    #[tool(annotations(destructive_hint = true, idempotent_hint = true))]
+    async fn set_note(
+        &self,
+        Parameters(args): Parameters<SetNote>,
+        call: Extensions,
+    ) -> Result<CallToolResult, CallToolResult> {
+        let path = format!("/api/v1/items/{}/note", id(&args.item_id)?);
+        let (_, item) = self
+            .call(Method::PUT, &path, Some(json!(args.change)), &call)
             .await?;
         Ok(success(&item))
     }
