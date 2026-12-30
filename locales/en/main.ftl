@@ -106,7 +106,6 @@ field-source = Source
 field-importance = Importance
 field-why = Why
 field-summary = Summary
-item-why-by = Why, by { $name }
 field-tags = Tags (comma-separated)
 field-read-minutes = Length (minutes)
 importance-must = Must
