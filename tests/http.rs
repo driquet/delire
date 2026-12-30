@@ -5433,7 +5433,7 @@ async fn star_note_and_item_page() {
     // The item page: its star without htmx, my note, then every member.
     let page = alice.get(&format!("/items/{x}")).await.body;
     assert!(page.contains(&"All about X. ".repeat(20).trim_end().to_owned()));
-    assert!(page.contains("Why, by alice</h2>"));
+    assert!(page.contains("<h2>Why</h2>"));
     assert!(page.contains(&star));
     // Only the note saves itself, and Refresh leaves it alone.
     assert_eq!(page.matches("hx-post").count(), 2);
@@ -7578,7 +7578,7 @@ async fn deleting_a_user_hands_over_shared_lists() {
     assert_eq!(owners, ["carol"]);
     // Bob's item stays, without him.
     let page = carol.get(&format!("/items/{}", id(&item))).await.body;
-    assert!(page.contains("Why, by a deleted user"));
+    assert!(page.contains("Added by a deleted user"));
     assert_eq!(carol.item(&id(&item)).await["added_by"], Value::Null);
 }
 

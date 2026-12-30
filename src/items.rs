@@ -503,7 +503,7 @@ pub struct NewItem {
     pub source: Option<String>,
     /// Defaults to `normal`.
     pub importance: Option<Importance>,
-    /// The adder's one-line reason.
+    /// The one-line reason to read it.
     pub why: Option<String>,
     /// Defaults to the page's `og:description`.
     pub summary: Option<String>,
@@ -3083,8 +3083,6 @@ struct OnePage {
 
 /// Where an item comes from and until when it stays, on its page and in One at a time.
 struct Facts {
-    /// "Why, by *adder*".
-    why_by: String,
     /// "Added by *adder* 3 days ago".
     added: String,
     /// Its list's name.
@@ -3125,7 +3123,6 @@ async fn facts(
     .collect();
     let ago = ctx.ago(&item.created_at);
     Ok(Facts {
-        why_by: ctx.lang.t_args("item-why-by", &[("name", &adder)]),
         added: ctx
             .lang
             .t_args("item-added", &[("name", &*adder), ("ago", &*ago)]),

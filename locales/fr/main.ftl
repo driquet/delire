@@ -106,7 +106,6 @@ field-source = Source
 field-importance = Importance
 field-why = Pourquoi
 field-summary = Résumé
-item-why-by = Pourquoi, par { $name }
 field-tags = Étiquettes (séparées par des virgules)
 field-read-minutes = Durée (minutes)
 importance-must = Incontournable

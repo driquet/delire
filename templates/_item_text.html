@@ -1,5 +1,5 @@
 {% if let Some(why) = card.item.why %}
-<h2>{{ facts.why_by }}</h2>
+<h2>{{ ctx.t("field-why") }}</h2>
 <p class="why">{{ why }}</p>
 {% endif %}
 {% if let Some(summary) = card.item.summary %}
