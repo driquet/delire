@@ -376,7 +376,7 @@ Same binary, two transports, both authenticated with the user's API token:
 | `update_item` | PATCH /items/{id} | Change importance, tags, title, summary; move |
 | `set_note` | PUT /items/{id}/note | Set the agent's own note, or clear it with an empty one |
 
-The `add_item` description says `created: false` (the API's 200) means the URL is already known and must not be retried. A tool call is a REST request made with the caller's token, so permissions, validation and the write limit are the API's own; `/mcp` takes tokens only, never a browser session. No tool sets a focus: an agent reads it here, and an owner sets it on the page or over the REST API. The documentation carries an agent skill, `skills/delire/SKILL.md`, which covers curating a list.
+The `add_item` description says `created: false` (the API's 200) means the URL is already known and must not be retried. A tool call is a REST request made with the caller's token, so permissions, validation and the write limit are the API's own; `/mcp` takes tokens only, never a browser session. No tool sets a focus: an agent reads it here, and an owner sets it on the page or over the REST API. The documentation carries an agent skill, `skills/delire/SKILL.md`, which covers curating a list in two routines, each of which first learns from what members did: **Review** gives the items that came in by themselves a why, an importance and a better summary, and **Scout** looks for new ones. What was learned stays in the agent's memory ([ADR 0002](adr/0002-no-curation-logic-on-the-server.md)).
 
 ## 6. Web UI
 

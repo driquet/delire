@@ -24,6 +24,7 @@ nav = [
     { "Search" = "using/search.md" },
     { "Feeds" = "using/feeds.md" },
     { "Statistics" = "using/statistics.md" },
+    { "Curate with an agent" = "using/agents.md" },
   ] },
   { "Integrations" = [
     { "API and tokens" = "integrations/api.md" },

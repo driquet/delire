@@ -63,20 +63,20 @@ An agent can curate your lists over [MCP](https://modelcontextprotocol.io): it f
 
 ## Agent skill
 
-A skill is a file of instructions that an agent loads when a task calls for it. This one teaches it to add links well, search a list and curate one. Save it as `delire/SKILL.md` in your agent's skills folder, or paste its text into the instructions of an agent without skills.
+A skill is a file of instructions that an agent loads when a task calls for it. This one teaches it to add links well, search a list, and curate one: review what came in, scout for more, and learn from what members did. Save it as `delire/SKILL.md` in your agent's skills folder, or paste its text into the instructions of an agent without skills.
 
 ```markdown
 --8<-- "skills/delire/SKILL.md"
 ```
 
-## Curate on a schedule
+## Put it to work
 
-With the skill in place and the agent connected, a short prompt is enough. Run it once a day for example:
+With the skill in place and the agent connected, a short prompt is enough:
 
 ```text
 Curate the délire list "ML papers".
 ```
 
-délire keeps no curation state, so the agent needs somewhere to keep the `as_of` value between runs.
+[Curate with an agent](../using/agents.md) follows an example from start to finish, with prompts to copy and how often to run them. délire keeps no curation state, so the agent needs somewhere to keep what it learned between runs.
 
 The agent can do more over the [REST API](api.md), with the same token.

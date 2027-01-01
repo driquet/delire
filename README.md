@@ -37,7 +37,7 @@ I built délire for myself first, and this is how I mean to use it: agents look 
 
 To steer the agent for a while, give the list a **focus**, such as "mostly prompt injection", and its last day. It ends on its own.
 
-An agent is an ordinary user, with the permissions you give it on each list. What it learns stays with the agent: délire only stores the links and what you did with them. To set one up, see [agents over MCP](https://driquet.github.io/delire/integrations/agents/).
+An agent is an ordinary user, with the permissions you give it on each list. What it learns stays with the agent: délire only stores the links and what you did with them. [Curate with an agent](https://driquet.github.io/delire/using/agents/) follows an example, with prompts to copy. To set one up, see [agents over MCP](https://driquet.github.io/delire/integrations/agents/).
 
 ## How it compares
 
@@ -60,7 +60,7 @@ Choose one of the others if you want a reader view, offline reading, highlights,
 
 - **Install**: [Docker](https://driquet.github.io/delire/installation/docker/), [binary](https://driquet.github.io/delire/installation/binary/), [reverse proxy](https://driquet.github.io/delire/installation/reverse-proxy/)
 - **Configure**: [every setting](https://driquet.github.io/delire/configuration/reference/), [single sign-on](https://driquet.github.io/delire/configuration/sso/)
-- **Use**: [lists and sharing](https://driquet.github.io/delire/using/lists/), [items and expiry](https://driquet.github.io/delire/using/items/), [adding links](https://driquet.github.io/delire/using/adding/), [search](https://driquet.github.io/delire/using/search/), [feeds](https://driquet.github.io/delire/using/feeds/)
+- **Use**: [lists and sharing](https://driquet.github.io/delire/using/lists/), [items and expiry](https://driquet.github.io/delire/using/items/), [adding links](https://driquet.github.io/delire/using/adding/), [search](https://driquet.github.io/delire/using/search/), [feeds](https://driquet.github.io/delire/using/feeds/), [curating with an agent](https://driquet.github.io/delire/using/agents/)
 - **Integrate**: [REST API](https://driquet.github.io/delire/integrations/api/), [agents over MCP](https://driquet.github.io/delire/integrations/agents/), [command line](https://driquet.github.io/delire/integrations/cli/)
 - **Administer**: [users and settings](https://driquet.github.io/delire/administration/users/), [backup and upgrade](https://driquet.github.io/delire/administration/backup/), [logs](https://driquet.github.io/delire/administration/logs/), [security](https://driquet.github.io/delire/administration/security/), [troubleshooting](https://driquet.github.io/delire/administration/troubleshooting/)
 

@@ -15,7 +15,7 @@ délire is a self-hosted reading queue that cleans itself. Add links to lists, o
 - **Add from anywhere**: the page, a [bookmarklet, or your phone's share sheet](using/adding.md). Title, summary, length and image are read from the page.
 - **Feeds in and out**: délire [reads RSS, Atom and JSON feeds](using/feeds.md) into a list, and any list can be followed in a feed reader.
 - **One search box**, with [filters](using/search.md) for tags, sources, status, age and more.
-- **Agents welcome, never needed**: an [agent](integrations/agents.md) is an ordinary user that adds items over MCP or the [REST API](integrations/api.md), and sees what members did with them.
+- **Agents welcome, never needed**: an [agent](integrations/agents.md) is an ordinary user that adds items over MCP or the [REST API](integrations/api.md), and sees what members did with them. See [what it can do for a list](using/agents.md).
 - **Easy to host**: one binary or one container, one SQLite file, [backed up](administration/backup.md) with one command.
 - **Single sign-on** with any [OpenID Connect](configuration/sso.md) provider, next to local accounts or instead of them.
 - English and French, light and dark, three layouts, six palettes, keyboard shortcuts.
