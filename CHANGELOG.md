@@ -5,8 +5,10 @@ What changes for the people who use or run délire, newest version first. Versio
 ## 0.5.0
 
 - **Search the items that have a why**: `has:why` finds them, and `-has:why` those without one. It works in the search box, in the API and over MCP.
-- **Agents can write notes**: over MCP, the new `set_note` tool sets the note of the agent's account on an item, or clears it. Every member of the list sees it. The agent skill covers it: if you saved it, [save it again](https://driquet.github.io/delire/integrations/agents/#agent-skill).
+- **Agents can write notes**: over MCP, the new `set_note` tool sets the note of the agent's account on an item, or clears it. Every member of the list sees it.
 - **Longer list descriptions**: up to 5000 characters instead of 500, to leave room for instructions to whoever curates the list. On the list's page, members who do not own it see the first lines of a long one, and **Full description** shows the rest. délire 0.4.0 and older refuse an export with a description over 500 characters.
+- **A better agent skill**: it now reviews what your feeds bring, scouts for more, and says how to keep what it learned between two runs, what makes a good why, how to behave on the web and what to do on errors. If you saved it, [save it again](https://driquet.github.io/delire/integrations/agents/#agent-skill).
+- **Documentation**: [Curate with an agent](https://driquet.github.io/delire/using/agents/) shows who does what, with an example and prompts to copy.
 
 ## 0.4.0
 

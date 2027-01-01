@@ -4,3 +4,41 @@
 
 /* Setting and variable names stay whole; a table too wide scrolls. */
 .md-typeset td code { white-space: nowrap; }
+
+/* images/agent-loop.svg, put inline in a page so that it follows the theme. */
+.loop-box { margin: 1.5em 0; overflow-x: auto; }
+.loop {
+  --ink: #1f1d1a; --soft: #6b665e; --violet: #5a4ec2; --ground: #f1ede5; --paper: #fff; --line: #d9d2c5;
+  --must: #a8261b; --high: #9a5200; --normal: #2a5f88; --low: #5c6668; --on: #fff; --gold: #b97800;
+  display: block; width: 100%; min-width: 32rem; max-width: 40rem; height: auto; margin: auto;
+  font-family: var(--md-text-font-family, system-ui), system-ui, sans-serif; font-size: 15px;
+}
+[data-md-color-scheme="slate"] .loop {
+  --ink: #ece8e1; --soft: #aaa49a; --violet: #aaa1f4; --ground: #2a2824; --paper: #211f1c; --line: #4a463f;
+  --must: #f2836f; --high: #e9a54e; --normal: #82b4e3; --low: #a5adaf; --on: #171614; --gold: #ffb703;
+}
+.loop text { fill: var(--ink); }
+.loop .name { font-size: 18px; font-weight: 700; }
+.loop .strong { font-weight: 700; }
+.loop .small { font-size: 13px; }
+.loop .label { font-size: 13px; fill: var(--violet); }
+.loop .soft { fill: var(--soft); }
+.loop .why { fill: var(--violet); }
+.loop .on { font-size: 12px; font-weight: 700; fill: var(--on); }
+.loop .card, .loop .feed { fill: var(--paper); stroke: var(--line); stroke-width: 1.5; }
+.loop .list { fill: var(--ground); stroke: var(--violet); stroke-width: 2; }
+.loop .agent { fill: var(--violet); fill-opacity: .12; stroke: var(--violet); stroke-width: 2; stroke-dasharray: 7 5; }
+.loop .panel { fill: var(--ink); fill-opacity: .05; }
+.loop .item, .loop .step { fill: var(--paper); stroke: var(--line); }
+.loop .raw { stroke: var(--soft); stroke-dasharray: 4 3; }
+.loop .done { stroke: var(--violet); }
+.loop .bar { fill: var(--soft); opacity: .45; }
+.loop .must { fill: var(--must); }
+.loop .high { fill: var(--high); }
+.loop .normal { fill: var(--normal); }
+.loop .low { fill: var(--low); }
+.loop .person, .loop .spark, .loop .tip { fill: var(--violet); }
+.loop .star { fill: var(--gold); }
+.loop .arrow { fill: none; stroke: var(--violet); stroke-width: 2; stroke-linecap: round; }
+.loop .rss circle { fill: var(--high); }
+.loop .rss path { fill: none; stroke: var(--high); stroke-width: 2.5; stroke-linecap: round; }

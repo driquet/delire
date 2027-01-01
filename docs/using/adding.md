@@ -37,7 +37,7 @@ An export of délire goes through the same page: see [Move to another instance](
 
 - [Sources](feeds.md#read-feeds-into-a-list) add the new entries of a feed.
 - The [REST API](../integrations/api.md) adds items from a script.
-- An [agent](../integrations/agents.md) can look for things worth reading and add them.
+- An [agent](agents.md) can look for things worth reading and add them, and review what your feeds bring.
 
 ## The same link twice
 
