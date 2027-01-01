@@ -61,3 +61,12 @@ jobs:
           esac
           gh release create "$TAG" --verify-tag --title "délire ${TAG#v}" \
             --notes-file "$RUNNER_TEMP/notes.md" "$kind" dist/delire-linux-*
+
+  docs:
+    needs: publish
+    if: ${{ !contains(github.ref_name, '-') }} # not for 1.0.0-rc.1
+    permissions:
+      contents: read
+      pages: write
+      id-token: write
+    uses: ./.github/workflows/docs.yml

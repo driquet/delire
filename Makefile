@@ -48,6 +48,8 @@ docs: ## Build the documentation into site/, failing on any problem
 	@odd=$$({ grep -o '"[a-z/-]*\.md"' zensical.toml | tr -d '"'; \
 		cd docs && find * -name '*.md'; } | sort | uniq -u); \
 		test -z "$$odd" || { echo "Not both in docs/ and in the nav of zensical.toml:" $$odd; exit 1; }
+	@grep -qF "délire $(VERSION)<" zensical.toml || \
+		{ echo "The copyright in zensical.toml does not name version $(VERSION)"; exit 1; }
 	$(ZENSICAL) build --clean --strict
 
 docs-serve: ## Serve the documentation on http://127.0.0.1:8000, reloading on changes
