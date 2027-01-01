@@ -3,7 +3,7 @@ site_name = "délire"
 site_url = "https://driquet.github.io/delire/"
 site_description = "A self-hosted reading queue that cleans itself"
 # At the foot of every page. `make docs` fails if the version is not the one in Cargo.toml.
-copyright = "Documentation of <a href='https://github.com/driquet/delire/releases'>délire 0.4.0</a>, by Damien Riquet, AGPL-3.0-or-later"
+copyright = "Documentation of <a href='https://github.com/driquet/delire/releases'>délire 0.5.0</a>, by Damien Riquet, AGPL-3.0-or-later"
 extra_css = ["stylesheets/extra.css"]
 # Reload `make docs-serve` when a file the pages show changes too.
 watch = ["examples", "skills"]

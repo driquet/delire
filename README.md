@@ -9,7 +9,7 @@ You save more links than you will ever read. In délire, each one has an importa
 ## Try it
 
 ```sh
-docker run --rm -p 127.0.0.1:8080:8080 -e DELIRE_PUBLIC_URL=http://127.0.0.1:8080 ghcr.io/driquet/delire:0.4
+docker run --rm -p 127.0.0.1:8080:8080 -e DELIRE_PUBLIC_URL=http://127.0.0.1:8080 ghcr.io/driquet/delire:0.5
 ```
 
 Open <http://127.0.0.1:8080> and create the first account. Everything is forgotten when you stop it with Ctrl+C. For an instance to keep, install it [with Docker](https://driquet.github.io/delire/installation/docker/) or as a [binary](https://driquet.github.io/delire/installation/binary/).
