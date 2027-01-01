@@ -18,7 +18,8 @@ Pushing the tag `v0.1.0` runs `.github/workflows/release.yml`, which:
 2. runs the same checks as every push;
 3. builds the binaries for amd64 and arm64;
 4. pushes the image to `ghcr.io/driquet/delire`;
-5. creates the GitHub release, with the binaries, their checksums and the changelog section.
+5. creates the GitHub release, with the binaries, their checksums and the changelog section;
+6. publishes the documentation, unless the version is a release candidate such as `1.0.0-rc.1`. Between two releases, the site stays that of the last one.
 
 If a step fails, the later ones do not run. All of this is free for a public repository, and there is no password or key to set up.
 
@@ -34,6 +35,7 @@ If a step fails, the later ones do not run. All of this is free for a public rep
 
 2. **Write it down.**
     - `Cargo.toml`: the new `version`. Then run `cargo check`, which updates `Cargo.lock`; the build fails without that.
+    - `zensical.toml`: the version in `copyright`, shown at the foot of the documentation. `make docs` fails without that.
     - `CHANGELOG.md`: a new `## X.Y.Z` section above the others. Say what changes for users, and first what they must do when updating.
     - For a new minor or major version: the image tag in `README.md`, `examples/compose.yaml` and `docs/installation/docker.md`, and `VERSION` in `docs/installation/binary.md`.
 3. **Check, commit and push.**
@@ -51,7 +53,7 @@ If a step fails, the later ones do not run. All of this is free for a public rep
     git push origin vX.Y.Z
     ```
 
-5. **Check the result**: the release page, then `docker pull ghcr.io/driquet/delire:X.Y.Z`.
+5. **Check the result**: the release page, `docker pull ghcr.io/driquet/delire:X.Y.Z`, then the version at the foot of the [documentation](https://driquet.github.io/delire/).
 
 Which image tags a version gets:
 

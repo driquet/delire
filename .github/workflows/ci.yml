@@ -25,6 +25,14 @@ jobs:
       - run: cargo clippy --all-targets -- -D warnings
       - run: cargo test
 
+  docs:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      # The Makefile runs Zensical with uv, at the version it pins.
+      - run: pipx install uv
+      - run: make docs
+
   deny:
     runs-on: ubuntu-latest
     steps:

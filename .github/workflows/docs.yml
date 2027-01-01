@@ -1,11 +1,11 @@
-# Publishes the documentation on GitHub Pages.
-# Needs, once: Settings > Pages > Source: GitHub Actions.
+# Publishes the documentation on GitHub Pages, for each release. CI builds it on every pull request.
+# Needs, once: Settings > Pages > Source: GitHub Actions, and Settings > Environments >
+# github-pages > Deployment branches and tags: the tags v*.
 name: Documentation
 
 on:
-  push:
-    branches: [main]
-  workflow_dispatch:
+  workflow_call: # by release.yml
+  workflow_dispatch: # to publish again: choose a tag, not a branch
 
 permissions:
   contents: read
